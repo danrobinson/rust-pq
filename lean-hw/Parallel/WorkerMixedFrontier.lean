@@ -1,6 +1,7 @@
 import Parallel.WorkerMixedSteps
 
 open Aeneas Aeneas.Std ParallelWorkerHeap ParallelWorkerRuntime ParallelDispatchWrites
+open ParallelWorkerCounterSafety
 namespace ParallelPhaseOne.Mixed
 
 def Frame.pending : Frame N n → List Key
@@ -66,10 +67,13 @@ theorem Frontier.retire {writes : Fin n → List (Publication N)} {h : Shared N}
     (old : Frontier writes h (l++.claim::r)) (exhausted : n≤h.counts .phase1Next)
     (room : h.counts .phase1Next+1<2^System.Platform.numBits) :
     Frontier writes (increment h .phase1Next 1#usize) (l++.retired::r) := by
-  have none (i : Nat) (far : n≤i) : futureKeys writes i=[] := by simp [futureKeys,List.drop_eq_nil_of_le (by simpa using far)]
+  have exhaustedKeys (i : Nat) (far : n ≤ i) : futureKeys writes i=[] := by
+    unfold futureKeys
+    rw [List.drop_eq_nil_of_le (by simpa using far : (List.ofFn (fun j => (writes j).map Publication.key)).length ≤ i)]
+    rfl
   have eq : pendingKeys writes ((increment h .phase1Next 1#usize).counts .phase1Next) (l++.retired::r)=
       pendingKeys writes (h.counts .phase1Next) (l++.claim::r) := by
-    simp [pendingKeys,increment_exact _ _ room,none _ exhausted,none _ (by omega : n≤h.counts .phase1Next+1),Frame.pending]
+    simp [pendingKeys,increment_exact _ _ room,exhaustedKeys _ exhausted,exhaustedKeys _ (by omega : n≤h.counts .phase1Next+1),Frame.pending]
   exact ⟨healthy_change old.healthy trivial,eq ▸ old.distinct,fun k m => old.vacant k (eq ▸ m)⟩
 
 theorem Frontier.next_empty {writes : Fin n → List (Publication N)} {h : Shared N} {l r i w ws}
@@ -96,6 +100,10 @@ theorem Frontier.store {writes : Fin n → List (Publication N)} {h : Shared N} 
 theorem Frontier.finish {writes : Fin n → List (Publication N)} {h : Shared N} {l r i}
     (old : Frontier writes h (l++.writing i []::r)) :
     Frontier writes (increment h .phase1Done 1#usize) (l++.claim::r) :=
-  ⟨healthy_change old.healthy trivial,old.distinct,old.vacant⟩
+  by
+    have eq : pendingKeys writes ((increment h .phase1Done 1#usize).counts .phase1Next) (l++.claim::r) =
+        pendingKeys writes (h.counts .phase1Next) (l++.writing i []::r) := by
+      simp [pendingKeys,increment,Frame.pending]
+    exact ⟨healthy_change old.healthy trivial,eq ▸ old.distinct,fun k m => old.vacant k (eq ▸ m)⟩
 
 end ParallelPhaseOne.Mixed
