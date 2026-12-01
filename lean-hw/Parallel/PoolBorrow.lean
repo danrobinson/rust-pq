@@ -27,6 +27,23 @@ private theorem word {n left count history} (h : Trace n left count history) :
   | flag _ ih => simpa [Nat.or_div_two] using ih
   | retire _ ih => simp_all; omega
 
+theorem Trace.count_workers (h : Trace n left count history) : count / 2 = left.length := word h
+
+/-- In a nonempty dispatch the transition to zero workers is a decrement
+whose old word satisfies the worker's notification test, with either panic bit. -/
+theorem last_decrement {n left count history} (h : Trace n left count history)
+    (positive : 0 < n) (done : left = []) :
+    ∃ w prior before, history = .decrement w :: prior ∧
+      Trace n [w] before prior ∧ 2 ≤ before ∧ before < 4 ∧ count = before - 2 := by
+  cases h with
+  | reset => simp at done; omega
+  | flag _ => simp at done
+  | @retire p q w count prior run =>
+    obtain ⟨rfl,rfl⟩ := List.append_eq_nil_iff.mp done
+    have packing := word run
+    simp only [List.nil_append,List.length_singleton] at packing
+    exact ⟨w,prior,count,rfl,run,by omega,by omega,rfl⟩
+
 private theorem issued {n left count history} (h : Trace n left count history) (w : Nat) (hw : w < n) :
     w ∈ left ∨ .decrement w ∈ history := by
   induction h with
@@ -187,6 +204,43 @@ def counterWindow (n : Nat) : List Modification → List Sample
   | [] => [⟨2*n, []⟩]
   | m :: older => counterWindow n older ++ [⟨counterValue n (m::older), m::older⟩]
 
+theorem counterWindow_prefix {older history : List Modification} (same : older <:+ history) :
+    counterWindow n older <+: counterWindow n history := by
+  obtain ⟨newer,rfl⟩ := same
+  induction newer with
+  | nil => exact List.prefix_rfl
+  | cons m ms ih => exact ih.trans ⟨[_],rfl⟩
+
+theorem Trace.sample_in_window (legal : Trace n left count history) :
+    ⟨count,history⟩ ∈ counterWindow n history := by
+  cases legal with
+  | reset => simp [counterWindow]
+  | flag prior => exact List.mem_append_right _ (by rw [trace_value (.flag prior)]; simp)
+  | retire prior => exact List.mem_append_right _ (by rw [trace_value (.retire prior)]; simp)
+
+/-- A same-generation read ordered after the final decrement must observe
+its exact word. The premise on the source index is the atomic coherence edge. -/
+theorem observes_final_decrement {n left count history} (h : Trace n left count history)
+    (positive : 0 < n) (done : left = []) (r : ReadWindow (counterWindow n history))
+    (lower : r.older.length + (counterWindow n history).length - 1 ≤ r.source)
+    (upper : r.source < r.older.length + (counterWindow n history).length) :
+    r.seen = ⟨count,history⟩ := by
+  obtain ⟨w,prior,_,historyEq,_⟩ := last_decrement h positive done
+  have value := trace_value h
+  have window : counterWindow n history =
+      counterWindow n prior ++ [⟨count,history⟩] := by
+    rw [historyEq, counterWindow, ←historyEq, value]
+  have rf := r.rf
+  simp only [window] at rf lower upper
+  simp only [List.length_append,List.length_singleton] at lower upper
+  rw [← List.append_assoc r.older (counterWindow n prior) [⟨count,history⟩]] at rf
+  rw [List.getElem?_append_left (by simp only [List.length_append,List.length_singleton]; omega),
+    List.getElem?_append_right (by simp only [List.length_append]; omega)] at rf
+  have index : r.source - (r.older ++ counterWindow n prior).length = 0 := by
+    simp only [List.length_append]; omega
+  rw [index] at rf
+  simpa using rf.symm
+
 private theorem prefix_legal {n left count history} (h : Trace n left count history)
     (sample : Sample) (hm : sample ∈ counterWindow n history) :
     ∃ remaining, Trace n remaining sample.count sample.mods := by
@@ -202,6 +256,90 @@ private theorem prefix_legal {n left count history} (h : Trace n left count hist
     rcases hm with earlier | rfl
     · exact ih earlier
     · simp only [counterValue, trace_value old]; exact ⟨_, .retire old⟩
+
+/-- The panic bit stays set through every later retirement in this epoch. -/
+theorem panic_bit {n left count mods} (legal : Trace n left count mods) :
+    count%2=1 ↔ ∃ w, Modification.flagPanic w∈mods := by
+  induction legal with
+  | reset => simp
+  | @flag p q w count history prior ih =>
+    exact ⟨fun _ => ⟨w,by simp⟩,fun _ => Nat.or_mod_two_eq_one.mpr (Or.inr rfl)⟩
+  | @retire p q w count history prior ih =>
+    have remaining := word prior
+    simp only [List.length_append,List.length_cons] at remaining
+    have parity : (count-2)%2=count%2 := by omega
+    simp [parity,ih]
+
+/-- Both terminal words read by PoolGuard::drop identify the final history,
+including the worker-panic path that returns the packed word one. -/
+theorem terminal_sample {n left count mods} (legal : Trace n left count mods) (sample : Sample)
+    (inside : sample∈counterWindow n mods) (terminal : sample.count<2) :
+    left=[] ∧ sample.count=count ∧ sample.mods=mods := by
+  have finalWord : sample.count=count ∧ sample.mods=mods := by
+    induction legal with
+    | reset => simp [counterWindow] at inside; subst sample; simp
+    | flag old ih =>
+      simp only [counterWindow,List.mem_append,List.mem_singleton] at inside
+      rcases inside with before | rfl
+      · have remaining := word old
+        have eq := (ih before).1
+        simp only [List.length_append,List.length_cons] at remaining
+        omega
+      · exact ⟨trace_value (.flag old),rfl⟩
+    | retire old ih =>
+      simp only [counterWindow,List.mem_append,List.mem_singleton] at inside
+      rcases inside with before | rfl
+      · have remaining := word old
+        have eq := (ih before).1
+        simp only [List.length_append,List.length_cons] at remaining
+        omega
+      · exact ⟨trace_value (.retire old),rfl⟩
+  have empty : left.length=0 := by have v := word legal;omega
+  exact ⟨List.length_eq_zero_iff.mp empty,finalWord⟩
+
+/-- The source of a low same-generation observation is the final
+modification. All older samples still have a helper left to retire. -/
+theorem terminal_source_index {n left count history} (h : Trace n left count history)
+    (positive : 0 < n) (r : ReadWindow (counterWindow n history))
+    (lower : r.older.length ≤ r.source)
+    (upper : r.source < r.older.length + (counterWindow n history).length)
+    (low : r.seen.count < 2) :
+    r.source = r.older.length + (counterWindow n history).length - 1 := by
+  have done := (terminal_sample h r.seen (r.origin lower upper) low).1
+  obtain ⟨w,prior,before,historyEq,last,_,_,_⟩ := last_decrement h positive done
+  have window : counterWindow n history = counterWindow n prior ++
+      [⟨count,history⟩] := by
+    rw [historyEq,counterWindow,←historyEq,trace_value h]
+  simp only [window,List.length_append,List.length_singleton] at upper ⊢
+  apply Classical.byContradiction
+  intro different
+  have earlier : r.source < (r.older ++ counterWindow n prior).length := by
+    simp only [List.length_append]; omega
+  have rf := r.rf
+  simp only [window] at rf
+  rw [← List.append_assoc r.older (counterWindow n prior) [⟨count,history⟩],
+    List.getElem?_append_left (by simp only [List.length_append,List.length_singleton]; omega),
+    List.getElem?_append_left earlier,
+    List.getElem?_append_right lower] at rf
+  have beforeLow := (terminal_sample last r.seen (List.mem_iff_getElem?.mpr ⟨_,rf⟩) low).1
+  simp at beforeLow
+
+theorem zero_sample {n left count mods} (legal : Trace n left count mods) (sample : Sample)
+    (inside : sample∈counterWindow n mods) (zero : sample.count=0) :
+    left=[] ∧ count=0 ∧ sample.mods=mods ∧ ∀ w, Modification.flagPanic w∉mods := by
+  obtain ⟨empty,eq,history⟩ := terminal_sample legal sample inside (by omega)
+  refine ⟨empty,eq.symm.trans zero,history,?_⟩
+  intro w member
+  have odd := (panic_bit legal).2 ⟨w,member⟩
+  omega
+
+/-- The flag decoded by the guard is exact for any terminal acquire sample. -/
+theorem terminal_panic_iff {n left count mods} (legal : Trace n left count mods)
+    (sample : Sample) (inside : sample∈counterWindow n mods) (terminal : sample.count<2) :
+    sample.count=1 ↔ ∃ w, Modification.flagPanic w∈mods := by
+  obtain ⟨_,eq,_⟩ := terminal_sample legal sample inside terminal
+  rw [←panic_bit legal]
+  omega
 
 /-- The caller's reset precedes its join load, and that join precedes the next
 owner's reset via busy. Coherence excludes stale zero from an earlier dispatch
@@ -326,14 +464,34 @@ theorem coherent_slot_source (epochs : (e : Nat) → Epoch e) (co : Coherent epo
     exact parked_source _ _ _ park afterCAS hi (by simpa [park] using ready)
   · exact slot_publication _ _ _ lo hi (by simpa [park] using ready)
 
-theorem coherent_counter_source (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
-    (e w : Nat) (h : w < (epochs e).workers) : ReleaseSequence w (epochs e).counter.seen.mods := by
-  apply counter_source (epochs e).legal (epochs e).counter _ _ (epochs e).low w h
+theorem coherent_counter_bounds (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e : Nat) :
+    (epochs e).counter.older.length ≤ (epochs e).counter.source ∧
+    (epochs e).counter.source < (epochs e).counter.older.length + (counterWindow (epochs e).workers (epochs e).modifications).length := by
+  constructor
   · rw [← co.count_start e, ← co.count_read e]
     exact co.write_read (loc := .remaining) rfl rfl (.single (.resetJoin e))
   · rw [← co.count_read e, ← co.count_end e]
     exact co.read_write (loc := .remaining) rfl rfl
       ((HB.single (.joinClear e)).trans ((clear_next epochs e).trans (.single (.writeReset _))))
+
+/-- At the acquire load ending a dispatch, every helper has retired. The
+guard starts a new panic exactly for a recorded helper panic when the
+dispatcher is not already unwinding. -/
+theorem guard_panic_iff (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
+    (e : Nat) (unwinding : Bool) :
+    (epochs e).left=[] ∧
+    ((decide ((epochs e).counter.seen.count=1) && !unwinding)=true ↔
+      (∃ w, Modification.flagPanic w∈(epochs e).modifications) ∧ unwinding=false) := by
+  obtain ⟨lo,hi⟩ := coherent_counter_bounds epochs co e
+  have inside := (epochs e).counter.origin lo hi
+  have empty := (terminal_sample (epochs e).legal _ inside (epochs e).low).1
+  have failed := terminal_panic_iff (epochs e).legal _ inside (epochs e).low
+  exact ⟨empty,by cases unwinding <;> simp [failed]⟩
+
+theorem coherent_counter_source (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
+    (e w : Nat) (h : w < (epochs e).workers) : ReleaseSequence w (epochs e).counter.seen.mods := by
+  obtain ⟨lo,hi⟩ := coherent_counter_bounds epochs co e
+  exact counter_source (epochs e).legal (epochs e).counter lo hi (epochs e).low w h
 
 theorem borrow_lifetime (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e w : Nat) (assigned : w < (epochs e).workers) :
     HB epochs (.initialize e) (.copyJob e w) ∧
@@ -481,7 +639,7 @@ private def clock : Event → Nat
   | .release e => 12*e+11
   | .endBorrow e => 12*e+12
 
-private theorem clock_mono {a b} (h : HB witness a b) : clock a < clock b := by
+private theorem clock_mono {epochs : (e : Nat) → Epoch e} {a b} (h : HB epochs a b) : clock a < clock b := by
   induction h with
   | single edge => cases edge <;> simp [clock] <;> omega
   | trans _ _ ab bc => omega
@@ -524,5 +682,96 @@ private def witnessCoherent : Coherent witness where
 theorem nonempty_reuse : ∃ (epochs : (e : Nat) → Epoch e), Nonempty (Coherent epochs) ∧
     ∀ e, (epochs e).workers = 1 ∧ (epochs e).counter.seen.count = 1 ∧
       (epochs e).parks 0 = true := ⟨witness, ⟨witnessCoherent⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+/-- Retire each remaining helper in queue order with no panic modifications. -/
+private theorem retire_all {n left mods} (live : Trace n left (2*left.length) mods) :
+    ∃ final, Trace n [] 0 final ∧ final.length=left.length+mods.length := by
+  induction left generalizing mods with
+  | nil => exact ⟨mods,live,by simp⟩
+  | cons w ws ih =>
+    have next := Trace.retire (p:=[]) (q:=ws) (w:=w) live
+    have normal : Trace n ws (2*ws.length) (.decrement w :: mods) := by
+      simpa [Nat.mul_succ] using next
+    obtain ⟨hist,h,size⟩ := ih normal
+    exact ⟨hist,h,by simpa [Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using size⟩
+
+private theorem normal_history (n : Nat) : ∃ mods, Trace n [] 0 mods ∧ mods.length=n := by
+  have init : Trace n (List.range n) (2*(List.range n).length) [] := by simpa using Trace.reset (workers:=n)
+  simpa using retire_all init
+
+private theorem counter_last {n left count mods} (legal : Trace n left count mods) :
+    (counterWindow n mods)[mods.length]?=some ⟨count,mods⟩ ∧
+    (counterWindow n mods).length=mods.length+1 := by
+  induction legal with
+  | reset => simp [counterWindow]
+  | flag old ih =>
+    simp [counterWindow, ih.2,trace_value (.flag old)]
+  | retire old ih =>
+    simp [counterWindow, ih.2,trace_value (.retire old)]
+
+private def completedEpoch (n : Nat) (mods : List Modification) (normal : Trace n [] 0 mods)
+    (size : mods.length=n) (e : Nat) : Epoch e where
+  workers := n
+  left := []
+  count := 0
+  modifications := mods
+  legal := normal
+  counter := {
+    older := before (fun _ => counterWindow n mods) e
+    later := []
+    source := (before (fun _ => counterWindow n mods) e).length+n
+    seen := ⟨0,mods⟩
+    rf := by simpa [List.getElem?_append_right,size] using (counter_last normal).1 }
+  low := by change 0 < 2; decide
+  parks := fun _ => true
+  slot := fun _ _ => third (fun k => slotWindow k true) e (.pending e) rfl
+  ready := fun _ _ => by change 2 ≠ 1; decide
+  busy := (busyHistory e).1
+  unlocked := (busyHistory e).2
+
+private def normalStamp (n : Nat) : Event → Nat
+  | .reset e => e*(n+1)
+  | .join e => e*(n+1)+n
+  | event => stamp event
+
+private theorem count_coherence (n a b : Nat) :
+    (a≤b → a*(n+1)≤b*(n+1)+n) ∧ (a<b → a*(n+1)+n<b*(n+1)) := by
+  constructor
+  · intro le; exact Nat.le_trans (Nat.mul_le_mul_right _ le) (Nat.le_add_right ..)
+  · intro lt
+    have h := Nat.mul_le_mul_right (n+1) (show a+1≤b by omega)
+    rw [Nat.succ_mul] at h
+    omega
+
+/-- A claimed pool of any size admits a coherent all-success history, including
+repeated reuse of the same worker slots by later dispatches. -/
+theorem normal_epochs (n : Nat) : ∃ (epochs : (e : Nat) → Epoch e), Nonempty (Coherent epochs) ∧
+    ∀ e, (epochs e).workers=n ∧ (epochs e).counter.seen.count=0 := by
+  obtain ⟨mods,normal,size⟩ := normal_history n
+  let epochs := completedEpoch n mods normal size
+  have width := (counter_last normal).2.trans (congrArg (·+1) size)
+  have pastLength (e : Nat) : (before (fun _ => counterWindow n mods) e).length=e*(n+1) := by
+    induction e with
+    | zero => simp [before]
+    | succ e ih => simp [before,ih,width,Nat.succ_mul]
+  refine ⟨epochs,⟨?_⟩,fun _ => ⟨rfl,rfl⟩⟩
+  refine ⟨normalStamp n,?_,?_,?_,?_,?_,?_,?_,?_,?_⟩
+  · intro a b loc aw br hab
+    have h := clock_mono hab
+    cases loc <;> cases a <;> simp [writes] at aw <;> cases b <;> simp_all [reads, clock, normalStamp, stamp]
+    all_goals first | omega | exact (count_coherence ..).1 (by omega)
+  · intro a b loc ar bw hab
+    have h := clock_mono hab
+    cases loc <;> cases a <;> simp [reads] at ar <;> cases b <;> simp_all [writes, clock, normalStamp, stamp]
+    all_goals first | omega | exact (count_coherence ..).2 (by omega)
+  · exact fun e => (pastLength e).symm
+  · intro e
+    change (e+1)*(n+1) = (before _ e).length + (counterWindow n mods).length
+    rw [pastLength,width,Nat.succ_mul]
+  · intro e;exact congrArg (·+n) (pastLength e).symm
+  · exact fun e _ _ => (before_length _ (fun _ => rfl) e).symm
+  · intro e w _ _;exact congrArg (·+1) (before_length _ (fun _ => rfl) e).symm
+  · intro e w _;exact congrArg (·+3) (before_length _ (fun _ => rfl) e).symm
+  · intro e w _;exact congrArg (·+2) (before_length _ (fun _ => rfl) e).symm
 
 end ParallelPool.Borrow

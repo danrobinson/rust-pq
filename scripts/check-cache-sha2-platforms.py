@@ -37,7 +37,7 @@ TARGETS = {
     "aarch64-apple-darwin": "AppleCached",
     "aarch64-unknown-linux-gnu": "LinuxArmCached.AppleCached",
     "x86_64-unknown-linux-gnu": "X86Cached",
-    "riscv64gc-unknown-none-elf": "PortableCached",
+    **dict.fromkeys(cache["facade"]["PORTABLE_TARGETS"], "PortableCached"),
 }
 
 
@@ -266,14 +266,15 @@ if __name__ == "__main__":
         "Cachepath.PlatformPortable",
         [
             f"PortableSession.CacheopsRust.Public.{name}"
-            for name in ("scalar_build_and_sign_many", "scalar_keygen_then_sign_many", "scalar_keygen_sign_verify")
+            for name in ("scalar_build_and_sign_many", "scalar_keygen_then_sign_many", "scalar_keygen_sign_verify",
+                         "scalar_keygen_sign_verify_using")
         ],
     )
     cache["facade"]["audit_theorems"](
         "Cachepath.PlatformSha2Linux",
         [
             f"{owner}.CacheopsRust.Public.{name}"
-            for owner in TARGETS.values()
+            for owner in dict.fromkeys(TARGETS.values())
             for name in (
                 "sign_cached_spec",
                 "sign_deterministic_cached_spec",

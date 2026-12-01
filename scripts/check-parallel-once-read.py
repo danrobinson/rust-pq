@@ -20,7 +20,24 @@ TARGETS = (
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "i686-unknown-linux-gnu",
+    "powerpc64-unknown-linux-gnu",
 )
+TOOLCHAIN = "nightly-2026-09-17"
+
+
+def layout(target, name, size):
+    apple = target.endswith("apple-darwin")
+    intel32 = target.startswith("i686-")
+    array = name.startswith("array")
+    width = 8 if apple else 4
+    if intel32 and not array:
+        size = 12
+    flag, payload = (0, width) if (apple and size == 24) or (intel32 and not array) else (size, 0)
+    align = 8 if not array and not intel32 else width
+    return size, width, align, flag, payload
 
 
 def body(ir, symbol):
@@ -36,19 +53,17 @@ def body(ir, symbol):
 
 
 def check(ir, target, name, size):
-    apple = target.startswith("aarch64-apple")
-    width = 8 if apple else 4
-    flag, payload = (0, 8) if apple and size == 24 else (size, 0)
-    scalar, zero = ("ptr", "null") if apple else ("i32", "0")
+    size, width, align, flag, payload = layout(target, name, size)
+    scalar, zero = ("ptr", "null") if width == 8 else ("i32", "0")
+    index = "i32" if target.startswith("i686-") else "i64"
 
     # Recognize every instruction and its SSA operands. Constructor and getter
     # use independent LLVM values for their pointers; bind each in its own body.
     def gep(base, offset):
-        return rf"(?P<addr>%[\w.]+) = getelementptr inbounds nuw i8, ptr {base}, i64 {offset}\s+"
+        return rf"(?P<addr>%[\w.]+) = getelementptr inbounds nuw i8, ptr {base}, {index} {offset}\s+"
 
     fptr = r"(?P=addr)" if flag else "%x"
     pptr = r"(?P=addr)" if payload else "%x"
-    align = max(width, 8 if "array" not in name else 1)
     load = rf"(?P<tag>%[\w.]+) = load atomic {scalar}, ptr {fptr} acquire, align {align}\s+"
     cmp = rf"(?P<eq>%[\w.]+) = icmp eq {scalar} (?P=tag), {zero}\s+"
     select = rf"(?P<ref>%[\w.]+) = select i1 (?P=eq), ptr {pptr}, ptr null\s+ret ptr (?P=ref)"
@@ -68,8 +83,8 @@ def check(ir, target, name, size):
     ) + rf"store i{8 * width} 0, ptr {fptr.replace('%x', '%_0')}, align {align}\s+"
     init += gep("%_0", payload) if payload else ""
     init += (
-        rf"tail call void @llvm\.memcpy\.p0\.p0\.i64\(ptr noundef nonnull align \d+ dereferenceable\({size}\) {pptr.replace('%x', '%_0')}, "
-        rf"ptr noundef nonnull align \d+ dereferenceable\({size}\) %x, i64 {size}, i1 false\)\s+ret void"
+        rf"tail call void @llvm\.memcpy\.p0\.p0\.{index}\(ptr noundef nonnull align \d+ dereferenceable\({size}\) {pptr.replace('%x', '%_0')}, "
+        rf"ptr noundef nonnull align \d+ dereferenceable\({size}\) %x, {index} {size}, i1 false\)\s+ret void"
     )
     for prefix, pattern in (("get_", getter), ("empty_", empty), ("full_", init)):
         if not re.fullmatch(pattern, body(ir, prefix + name)):
@@ -82,20 +97,28 @@ def check(ir, target, name, size):
 
 
 def check_getter_assembly(assembly, target, name, size):
+    _, _, _, flag, payload = layout(target, name, size)
     symbol = ("_" if "apple" in target else "") + "get_" + name
     alias = re.search(rf"^{symbol} = (\w+)$", assembly, re.M)
     if alias:
         symbol = alias[1]
-    match = re.search(rf"^{symbol}:\n(.*?)^\s*(retq?)\s*$", assembly, re.M | re.S)
+    if target.startswith("powerpc64-"):
+        descriptor = re.search(
+            rf"^{symbol}:\n\s*\.p2align[^\n]*\n\s*\.quad\s+(\.Lfunc_begin\d+)\s*\n"
+            r"\s*\.quad\s+\.TOC\.@tocbase\s*\n\s*\.quad\s+0$", assembly, re.M)
+        if not descriptor:
+            raise ValueError(f"missing PPC64 function descriptor for {symbol}")
+        symbol = descriptor[1]
+    match = re.search(rf"^{re.escape(symbol)}:\n(.*?)^[\t ]*(ret[ql]?|blr)[\t ]*$", assembly, re.M | re.S)
     if not match:
         raise ValueError(f"missing getter instructions for {target} {symbol}")
     lines = [
         line.strip()
         for line in match[1].splitlines()
-        if line.strip() and line.strip() != ".cfi_startproc"
+        if line.strip() and not line.strip().startswith(".cfi_")
     ]
-    if "apple" in target:
-        if size == 24:
+    if target == "aarch64-apple-darwin":
+        if payload:
             ops = [
                 "ldapr x8, [x0]",
                 "add x9, x0, #8",
@@ -103,24 +126,45 @@ def check_getter_assembly(assembly, target, name, size):
                 "csel x0, x9, xzr, eq",
             ]
         else:
-            ops = [f"ldapur x8, [x0, #{size}]", "cmp x8, #0", "csel x0, x0, xzr, eq"]
+            ops = [f"ldapur x8, [x0, #{flag}]", "cmp x8, #0", "csel x0, x0, xzr, eq"]
+        ret = "ret"
     elif target.startswith("aarch64"):
         ops = [
-            f"add x8, x0, #{size}",
+            f"add x8, x0, #{flag}",
             "ldar w8, [x8]",
             "cmp w8, #0",
             "csel x0, x0, xzr, eq",
         ]
-    else:
+        ret = "ret"
+    elif target == "x86_64-apple-darwin":
+        loaded = f"{flag}(%rdi)" if flag else "(%rdi)"
+        ops = ["pushq %rbp", "movq %rsp, %rbp", f"movq {loaded}, %rcx"]
+        if payload:
+            ops.append(f"leaq {payload}(%rdi), %rdx")
+        ops += ["xorl %eax, %eax", "testq %rcx, %rcx",
+                f"cmoveq {'%rdx' if payload else '%rdi'}, %rax", "popq %rbp"]
+        ret = "retq"
+    elif target.startswith("x86_64-"):
+        base, data = ("%rcx", "%edx") if target.endswith("windows-msvc") else ("%rdi", "%ecx")
         ops = [
-            f"movl {size}(%rdi), %ecx",
+            f"movl {flag}({base}), {data}",
             "xorl %eax, %eax",
-            "testl %ecx, %ecx",
-            "cmoveq %rdi, %rax",
+            f"testl {data}, {data}",
+            f"cmoveq {base}, %rax",
         ]
-    if [" ".join(line.split()) for line in lines] != ops or match[2] != (
-        "retq" if target.startswith("x86") else "ret"
-    ):
+        ret = "retq"
+    elif target.startswith("i686-"):
+        loaded = f"{flag}(%ecx)" if flag else "(%ecx)"
+        ops = ["movl 4(%esp), %ecx", "xorl %eax, %eax", f"movl {loaded}, %edx"]
+        if payload:
+            ops.append(f"addl ${payload}, %ecx")
+        ops += ["testl %edx, %edx", "cmovel %ecx, %eax"]
+        ret = "retl"
+    else:
+        ops = [f"lwz 4, {flag}(3)", "cmplwi 4, 0", "cmpd 7, 4, 4", "bne- 7, .+4",
+               "isync", "beqlr 0", "li 3, 0"]
+        ret = "blr"
+    if [" ".join(line.split()) for line in lines] != ops or match[2] != ret:
         raise ValueError(f"unexpected getter instructions on {target} for {symbol}")
 
 
@@ -132,7 +176,6 @@ def main():
             os.environ["PATH"],
         ]
     )
-    toolchain = ROOT / ".tools/aeneas/charon/charon"
     module = "Parallel.OnceRead"
     facade["run"](["lake", "build", module], LEAN)
     examples = [f"import {module}", "open ParallelOnceRead"]
@@ -154,6 +197,7 @@ def main():
             subprocess.run(
                 [
                     "rustc",
+                    "+" + TOOLCHAIN,
                     "-O",
                     "--crate-type=lib",
                     f"--emit=llvm-ir={out},asm={asm}",
@@ -161,7 +205,7 @@ def main():
                     target,
                     src,
                 ],
-                cwd=toolchain,
+                cwd=tmp,
                 check=True,
             )
             ir, assembly = out.read_text(), asm.read_text()
@@ -171,7 +215,7 @@ def main():
             for old, new in (
                 (" acquire,", " monotonic,"),
                 ("ret ptr %", "ret ptr null ; %"),
-                ("i64 16, i1 false", "i64 15, i1 false"),
+                (" 16, i1 false", " 15, i1 false"),
             ):
                 try:
                     check(ir.replace(old, new), target, "array16", 16)
@@ -186,7 +230,8 @@ def main():
         [f"ParallelOnceRead.{n}" for n in ("get_empty", "get_complete", "other_state")],
     )
     print(
-        "Checked 21 hosted OnceLock layouts, getter and constructor probes, and 9 negative controls."
+        f"Checked {len(TARGETS) * len(TYPES)} hosted OnceLock layouts, getter and constructor probes, "
+        f"and {3 * len(TARGETS)} negative controls."
     )
 
 

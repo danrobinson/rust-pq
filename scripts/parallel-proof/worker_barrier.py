@@ -337,6 +337,8 @@ def certified_phase1_witness(generated):
     )
     program = f"(certifiedOps N) (certifiedSync N) {operands} {tables} .phase1Next .phase1Done () () () {outputs}"
     plan = f"certifiedPlan {operands} {tables} {outputs}"
+    callback = f"(interpreted.flat_worker (certifiedOps N) (certifiedSync N) {operands} {tables} .phase1Next .phase1Done .phase2Next () () () {outputs} wots_sigs).raw"
+    second = "(fun b : Bool => if b then (interpreted.phase_two (certifiedOps N) (certifiedSync N) sk seed layers .phase2Next roots_cell wots_sigs).raw else pure ())"
     return f"""
 namespace slhdsa.WorkerEffects
 open Aeneas Aeneas.Std Result ControlFlow ParallelWorkerHeap ParallelWorkerRuntime
@@ -380,6 +382,49 @@ theorem certified_phase1_loop
   funext u
   cases u
   exact certified_phase1_body {operands} {tables} {outputs}
+
+def recordedPlan
+{params} (size : jobs.length=total_phase1.val) : Mixed.Dispatch ({plan}) where
+  job := receipted.dispatch fors_stride a fors_addr sk seed layers fors_indices {tables}
+  same := fun item => (dispatch_live fors_stride a fors_addr sk seed layers fors_indices {tables} item).symm
+  size := size
+
+theorem mixed_phase1_join
+{params} (size : jobs.length=total_phase1.val) (workers : Nat)
+    (positive : 0<total_phase1.val) (active : 0<workers)
+    (room : total_phase1.val+workers<2^System.Platform.numBits)
+    (h : Shared N) (out : List (Program (Shared N) Unit))
+    (run : Steps (fresh N) (List.replicate workers (interpreted.flat_worker_loop {program}).raw) h out)
+    (normal : ∀ x ∈ out, x=pure ()) :
+    ∃ mid ts, Steps (fresh N) (List.replicate workers (interpreted.flat_worker_loop {program}).raw) mid ts ∧
+      Mixed.ReadyToReduce (recordedPlan {operands} {tables} {outputs} size) mid ts ∧ Steps mid ts h out := by
+  rw [certified_phase1_loop] at run ⊢
+  exact Mixed.joined _ positive active room run normal
+
+theorem mixed_callback_eq
+{params} (wots_sigs : alloc.vec.Vec (Physical N (alloc.vec.Vec Std.U8))) :
+    {callback} = Mixed.throughWait ({plan}).worker {second} := by
+  unfold interpreted.flat_worker Mixed.throughWait Mixed.afterWait
+  simp only [raw_bind,certified_phase1_loop]
+  congr 1
+  funext u
+  cases u
+  congr 1
+  funext b
+  cases b <;> rfl
+
+theorem mixed_callback_join
+{params} (wots_sigs : alloc.vec.Vec (Physical N (alloc.vec.Vec Std.U8)))
+    (size : jobs.length=total_phase1.val) (workers : Nat) (positive : 0<total_phase1.val)
+    (active : 0<workers) (room : total_phase1.val+workers<2^System.Platform.numBits)
+    (h : Shared N) (out : List (Program (Shared N) Unit))
+    (run : Steps (fresh N) (List.replicate workers {callback}) h out)
+    (normal : ∀ x ∈ out, x=pure ()) :
+    ∃ mid ts, Steps (fresh N) (List.replicate workers {callback}) mid ts ∧
+      Mixed.ReadyAt (Mixed.throughWait · {second}) (recordedPlan {operands} {tables} {outputs} size) mid ts ∧
+      Steps mid ts h out := by
+  rw [mixed_callback_eq] at run ⊢
+  exact Mixed.callback_joined _ _ positive active room run normal
 
 end
 end slhdsa.WorkerEffects

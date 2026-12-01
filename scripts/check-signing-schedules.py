@@ -13,10 +13,51 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE / "parallel-proof"))
 import signer
 
+def setup_certificate(report, offset, leaves, direct, split, simd):
+    weights, shapes, order, xmss, forest = map(json.loads, report.removeprefix("SETUP ").split("|"))
+    names = ("xmss", "leaf", "low", "direct", "split", "batchLow", "batchDirect", "batchSplit")
+    typed = ", ".join("." + names[tag] + " " + " ".join(map(str, args)) for tag, *args in shapes)
+    def tuples(rows):
+        return "[" + ", ".join("(" + ",".join(map(str, row)) + ")" for row in rows) + "]"
+
+    return f"""
+private def xmssMetadata : List (Nat × Nat × Nat) := {tuples(xmss)}
+private def forestMetadata : List (Nat × Nat × Nat × Nat × Nat) := {tuples(forest)}
+private theorem xmssMetadataExact : xmssMetadata = (List.range (p.d.val*p.hp.val)).map
+    (fun q => (slhdsa.ParallelRawChunks.offset p.hp.val q,
+      slhdsa.ParallelXmssTicket.depth p.hp.val (q%p.hp.val), q%p.hp.val)) := by decide +kernel
+private theorem forestMetadataBounds : forestMetadata.all (fun (t,h,sub,_,count) =>
+    decide (t < p.k.val ∧ h < p.a.val ∧ sub < h ∧
+      sub = slhdsa.ForsMetadata.target {str(simd).lower()} p.a.val ∧ count = 2^(h-sub))) = true := by decide +kernel
+private theorem forestInputs : forestMetadata.flatMap (fun (_,_,_,start,count) =>
+    List.range' start count) = List.range {split} := by decide +kernel
+private theorem forestResults : forestMetadata.map (fun (t,h,_,_,_) =>
+    {offset}+{leaves}+t*(p.a.val+1)+1+h) = reducer := by decide +kernel
+private def original : Array slhdsa.WorkerSetup.Destination := #[{typed}]
+private def weights : Array Nat := #{weights}
+private def sortOrder : List Nat := {order}
+private theorem completePermutation : sortOrder.Perm (List.range original.size) :=
+  List.isPerm_iff.mp (by rfl)
+private def sortedWeights := sortOrder.map fun i => weights[i]!
+private theorem descendingWeights :
+    (sortedWeights.zipWith (fun x y => decide (y ≤ x)) sortedWeights.tail!).all id = true := by rfl
+private theorem actualQueue :
+    sortOrder.map (fun i => original[i]!.slots {offset} {leaves} {direct} (p.a.val+1)) = jobs := by decide +kernel
+private def beforeFields := (List.range original.size).map
+  (fun i => original[i]!.slots {offset} {leaves} {direct} (p.a.val+1))
+private def originalPlan : PhasePlan numForest numChunks numLeaves :=
+  physicalPlan.reorder (ParallelCached.Tickets.valued beforeFields (fun _ => ())) (by
+    have order := completePermutation.symm.map
+      (fun i => original[i]!.slots {offset} {leaves} {direct} (p.a.val+1))
+    rw [actualQueue] at order
+    exact order.map (List.map fun i => (i,())))
+"""
+
+
 def main():
     facade = runpy.run_path(str(HERE / "check-platform-facade.py"))
     os.environ["PATH"] = os.pathsep.join([str(Path.home()/".elan/bin"), str(Path.home()/".cargo/bin"), os.environ["PATH"]])
-    facade["run"](["lake", "build", "Parallel.MaximalCoverage", "Parallel.TicketProjection"], facade["LEAN"])
+    facade["run"](["lake", "build", "Parallel.MaximalCoverage", "Parallel.TicketProjection", "Parallel.WorkerSetup"], facade["LEAN"])
     template = signer.probe_source((facade["ROOT"] / "rust/src/cache.rs").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp, "sign.rs")
@@ -27,8 +68,9 @@ def main():
                             "overflow-checks=yes", "-Awarnings", src, "-o", exe], check=True)
             replay = subprocess.check_output([exe], text=True, env={**os.environ, "RUST_PQ_SIGNING_CERTIFICATE":"1"})
             ledgers = [s for s in replay.splitlines() if s.startswith("LEDGER ")]
+            setups = [s for s in replay.splitlines() if s.startswith("SETUP ")]
             ranges = [line.split()[1:] for line in replay.splitlines() if line.startswith("CELL_RANGES ")]
-            if len(ledgers) != 12 or len(ranges) != len(ledgers):
+            if len(ledgers) != 12 or len(ranges) != len(ledgers) or len(setups) != len(ledgers):
                 raise ValueError(f"expected six parameter geometries with SIMD on and off, got {len(ledgers)}")
             for idx, line in enumerate(ledgers):
                 _, lanes, total, fields = line.split(" ",3)
@@ -42,6 +84,8 @@ def main():
                 hosts = ("ParallelLinuxArmAPI",) if width == 3 else ("ParallelAppleAPI", "ParallelX86API")
                 proof = f"""import Parallel.MaximalPublic
 import Parallel.SigningSchedules
+import Parallel.WorkerSetup
+import Parallel.ForsMetaScalar
 import Parallel.TicketProjection
 set_option linter.defProp false
 set_option maxRecDepth 200000
@@ -88,6 +132,7 @@ private def initialSession : StartFor p := untouched physicalPlan 1 (by decide)
     (Nat.pow_le_pow_right (by decide) System.Platform.le_numBits))
 
 """
+                proof += setup_certificate(setups[idx], offset, leaves, direct, split, bool(idx % 2))
                 for host in hosts:
                     extra = " true" if host == "ParallelAppleAPI" else ""
                     # Apple exposes both public SHA3 feature decisions through its boolean parameter.

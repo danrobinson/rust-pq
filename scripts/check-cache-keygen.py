@@ -12,9 +12,10 @@ construction = runpy.run_path(str(Path(__file__).with_name("check-cache-construc
 facade, decls, lean = construction["facade"], construction["decls"], construction["lean"]
 
 
-def linked_caller(target, scratch, crate="rust"):
+def linked_caller(target, scratch, crate="rust", *, features="platform-sha2"):
     cuts = construction["constructor_cuts"]
-    package = facade["extract"](crate, target, "Keygen", scratch, ["crate::cache::keygen_with_cache"], cuts)
+    package = facade["extract"](crate, target, "Keygen", scratch, ["crate::cache::keygen_with_cache"], cuts,
+                                features=features)
     if set(decls(package / "Types.lean", "slhdsa")) - set(decls(lean / "Cacheops/Types.lean", "CacheopsRust")):
         raise ValueError(f"unexpected keygen type on {target}")
     (caller,) = decls(package / "Funs.lean", "slhdsa")
@@ -25,8 +26,8 @@ def linked_caller(target, scratch, crate="rust"):
     return caller, package
 
 
-def replay(target, scratch):
-    caller, package = linked_caller(target, scratch)
+def replay(target, scratch, *, features="platform-sha2"):
+    caller, package = linked_caller(target, scratch, features=features)
     cuts = construction["constructor_cuts"]
     if [caller] != decls(lean / "Cachepath/KeygenProgram.lean", "CacheopsRust.cache.generatedKeys"):
         raise ValueError(f"keygen_with_cache differs from the proved caller on {target}")
@@ -201,7 +202,7 @@ def reject_wrong_seed(scratch):
 def main():
     facade["run"](["lake", "build", "Cachepath.PlatformPortable"], lean)
     with tempfile.TemporaryDirectory() as directory:
-        for target in (*facade["TARGETS"], "riscv64gc-unknown-none-elf"):
+        for target in (*facade["TARGETS"], *facade["PORTABLE_TARGETS"]):
             scratch = Path(directory) / target
             scratch.mkdir()
             replay(target, scratch)

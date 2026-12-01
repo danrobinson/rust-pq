@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Follow rustc MIR operands across closure erasure, Job publication, capture and indirect call."""
 import argparse
+import os
 import re
 import runpy
 import subprocess
@@ -90,6 +91,7 @@ def project(mir, source):
 def certificate(prog):
     return """import Parallel.PoolClaimLease
 import Parallel.PoolVisibleLease
+import Parallel.PoolRetirementProgress
 open ParallelPool.Lease
 def actual : Program := ⟨""" + ",\n".join(prog) + """⟩
 example : actual = production := rfl
@@ -104,12 +106,12 @@ theorem workerLease (epochs : (e : Nat) → ParallelPool.Borrow.Epoch e)
   dispatched_closure epochs co object e w assigned source seen k
 """
 
-def worker_graph(body, caught, source):
+def worker_graph(mir, body, caught, source):
     blocks = {int(i): " ".join(text.split()) for i,text in
               re.findall(r"    bb(\d+)(?: \(cleanup\))?: \{(.*?)\n    \}",body,re.S)}
     def locate(pattern):
         return next_unique([(i,m) for i,text in blocks.items() for m in re.finditer(pattern,text)],pattern)
-    copy, _ = locate(rf"{reg} = copy \(\*{reg}\); {reg} = const \"pool job present\"; {reg} = Option::<pool::Job>::expect\(move \1, move \3\)")
+    copy, job = locate(rf"{reg} = copy \(\*{reg}\); {reg} = const \"pool job present\"; {reg} = Option::<pool::Job>::expect\(move \1, move \3\)")
     catch, call = locate(rf"{reg} = " + re.escape(caught) + r" -> \[return: bb(\d+), unwind continue\]")
     switch = int(call[2])
     branch = re.fullmatch(rf"{reg} = discriminant\({call[1]}\); switchInt\(move \1\) -> \[1: bb(\d+), 0: bb(\d+), otherwise: bb(\d+)\];",blocks[switch])
@@ -125,11 +127,37 @@ def worker_graph(body, caught, source):
     mark, ma = operation(counter,"Relaxed","usize","fetch_or","1_usize")
     idle, st = operation(status,"Release","u32","store","pool::IDLE_SPIN")
     decrement, dec = operation(counter,"SeqCst","usize","fetch_sub","2_usize")
+    if mark != int(branch[2]):
+        raise ValueError("the first panic does not reach its failure flag")
+    payload = one(rf"{reg} = move \(\({call[1]} as Err\)\.0: alloc::boxed::Box<dyn core::any::Any \+ core::marker::Send>\);", blocks[mark])[1]
+    cleanup = one(rf"{reg} = (\{{closure@[^}}]+\}}) \{{ payload: move {payload} \}}; "
+                  rf"{reg} = AssertUnwindSafe::<\2>\(move \1\); {reg} = std::panic::catch_unwind::<AssertUnwindSafe<\2>, \(\)>\(move \3\) -> \[return: bb(\d+),",
+                  blocks[int(ma[4])])
+    drop_payload = function(mir, rf"worker_once::\{{closure#\d+\}}\(_1: {re.escape(cleanup[2])}\) -> \(\)")
+    one(rf"(?s)bb0: \{{\s+{reg} = move \(_1\.0: alloc::boxed::Box<dyn core::any::Any \+ core::marker::Send>\);\s+"
+        rf"_0 = core::mem::drop::<Box<dyn Any \+ Send>>\(move \1\) -> \[return: bb1, unwind continue\];\s+\}}\s+bb1: \{{\s+return;\s+\}}\s*$", drop_payload)
+    payload_result = int(cleanup[5])
+    cleanup_branch = one(rf"^{reg} = discriminant\({cleanup[4]}\); switchInt\(move \1\) -> \[1: bb(\d+), 0: bb(\d+), otherwise: bb\d+\];$", blocks[payload_result])
+    forget_pc = int(cleanup_branch[2])
+    # A second panic payload is consumed by forget, never dropped again.
+    forget = one(rf"^{reg} = move \(\({cleanup[4]} as Err\)\.0: alloc::boxed::Box<dyn core::any::Any \+ core::marker::Send>\); "
+                 rf"{reg} = core::mem::forget::<Box<dyn Any \+ Send>>\((?:copy|move) \1\) -> \[return: bb(\d+),", blocks[forget_pc])
+    scrub_pc, scrub = locate(r"^_\d+ = scrub_worker_stack\(\) -> \[return: bb(\d+), unwind continue\];$")
+    test_scrub, _ = locate(rf"^{reg} = copy \({job[4]}\.2: bool\); switchInt\(move \1\) -> \[0: bb{idle}, otherwise: bb{scrub_pc}\];$")
+    if int(scrub[1]) != idle:
+        raise ValueError("scrub return does not reach the idle release")
+    wipe = function(mir, r"scrub_worker_stack\(\) -> \(\)")
+    one(rf"(?s)bb0: \{{\s+{reg} = \[const 0_u64; 8192\];\s+{reg} = &mut \1;\s+"
+        rf"_\d+ = <\[u64; 8192\] as Zeroize>::zeroize\(move \2\) -> \[return: bb1, unwind continue\];\s+\}}\s+bb1: \{{\s+return;\s+\}}\s*$", wipe)
     finish, _ = locate(r"^return;$")
     if not re.search(r"(?m)^const IDLE_SPIN: u32 = 0;$",source):
         raise ValueError("review worker idle encoding")
     labels = {(catch,switch):"catchReturn", (switch,int(branch[2])):"panic", (switch,int(branch[3])):"ok",
-              (mark,int(ma[4])):"markFailed", (idle,int(st[4])):"idle", (decrement,int(dec[4])):"decrement"}
+              (mark,int(ma[4])):"markFailed", (int(ma[4]),payload_result):"payloadReturn",
+              (payload_result,forget_pc):"payloadPanic", (payload_result,int(cleanup_branch[3])):"payloadOk",
+              (forget_pc,int(forget[3])):"forgetSecond", (test_scrub,idle):"skipScrub",
+              (test_scrub,scrub_pc):"needScrub", (scrub_pc,idle):"scrub",
+              (idle,int(st[4])):"idle", (decrement,int(dec[4])):"decrement"}
     edges=[]
     synthetic=max(blocks)+1
     for pc, text in blocks.items():
@@ -144,7 +172,7 @@ def worker_graph(body, caught, source):
             if dst not in blocks:
                 raise ValueError("unknown successor")
             edges.append((origin,labels.get((pc,dst),"other"),dst))
-    if len(labels)!=6 or not all(label in {a for _,a,_ in edges} for label in labels.values()):
+    if len(labels)!=13 or not all(label in {a for _,a,_ in edges} for label in labels.values()):
         raise ValueError("missing worker protocol edge")
     return edges
 
@@ -192,25 +220,57 @@ def worker_certificate(edges):
     transitions = {
         ("waiting","copy"):"copied", ("copied","catchReturn"):"caught",
         ("caught","ok"):"normal", ("caught","panic"):"panicked", ("panicked","markFailed"):"flagged",
-        ("normal","idle"):"idle false", ("flagged","idle"):"idle true",
-        ("idle false","decrement"):"retired false", ("idle true","decrement"):"retired true",
-        ("retired false","finish"):"finished false", ("retired true","finish"):"finished true",
+        ("flagged","payloadReturn"):"payloadCaught", ("payloadCaught","payloadOk"):"cleaned false",
+        ("payloadCaught","payloadPanic"):"secondPending", ("secondPending","forgetSecond"):"cleaned true",
     }
+    outcomes = {"normal": "none", "cleaned false": "(some false)", "cleaned true": "(some true)"}
+    for phase, result in outcomes.items():
+        transitions[phase,"skipScrub"] = f"ready {result} false"
+        transitions[phase,"needScrub"] = f"mustScrub {result}"
+        transitions[f"mustScrub {result}","scrub"] = f"ready {result} true"
+        for scrubbed in ("false", "true"):
+            outcome = f"{result} {scrubbed}"
+            transitions[f"ready {outcome}","idle"] = f"idle {outcome}"
+            transitions[f"idle {outcome}","decrement"] = f"retired {outcome}"
+            transitions[f"retired {outcome}","finish"] = f"finished {outcome}"
     visited=states_for(edges,0,"waiting",transitions)
     graph=",".join(f"({s},.{a},{d})" for s,a,d in edges)
     cert=",".join(f"({i},.{p})" for i,p in sorted(visited))
-    paths="".join(witness(visited,t,"Worker","graph","@Worker.Walk.start graph")
-                  for t in ("finished true","finished false"))
+    paths="".join(witness(visited,f"finished {result} {scrubbed}","Worker","graph","@Worker.Walk.start graph")
+                  for result in outcomes.values() for scrubbed in ("false", "true"))
+    mutants = "\n".join(
+        f"example : Worker.check (graph.map (fun e => (e.1,if e.2.1=.{action} then .other else e.2.1,e.2.2))) inv = false := by decide"
+        for action in ("markFailed", "forgetSecond", "scrub")
+    )
     return f"""
+section WorkerProof
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
 open ParallelPool.Lease.Worker
 def graph : List Edge := [{graph}]
 def inv : Certificate := [{cert}]
 theorem checked : Worker.check graph inv = true := by decide
+theorem workerRetirement {{pc p hist d}} (path : Walk graph pc p hist) (retire : (pc,.decrement,d)∈graph) :
+    ∃ cleanup scrubbed, hist.filter (· != .other) = .idle :: resultEvents cleanup scrubbed :=
+  retire_order checked path retire
 theorem workerExit {{pc p hist d}} (path : Walk graph pc p hist) (exit : (pc,.finish,d)∈graph) :
-    ∃ panicked, hist.filter (· != .other) = .decrement :: .idle :: resultEvents panicked :=
+    ∃ cleanup scrubbed, hist.filter (· != .other) = .decrement :: .idle :: resultEvents cleanup scrubbed :=
   finish_order checked path exit
+theorem normalRetirement {{workers word mods state}} (run : Interleaving graph workers state word mods)
+    (normal : ∀ w, ∃ scrubbed, (state w).2 = .retired none scrubbed ∨ (state w).2 = .finished none scrubbed) :
+    NormalRetirement workers word mods :=
+  ⟨⟨graph,inv,state,checked,run,normal⟩⟩
+theorem fairNormalRetirement {{workers left word mods}} {{trace : Nat → Snapshot workers}}
+    {{admitted returned : Fin workers → Nat → Prop}}
+    (schedule : RetirementSchedule graph trace admitted returned)
+    (persists : ∀ w t, returned w t → returned w (t+1))
+    (ready : ∃ k, ∀ u ≥ k, ∀ w, admitted w u ∧ returned w u)
+    (writes : WritesMatch trace mods) (legal : ParallelPool.Borrow.Trace workers left word mods) :
+    NormalRetirement workers word mods :=
+  schedule.normal_retirement checked persists ready writes legal
 {paths}
-example : Worker.check (graph.map (fun e => (e.1,if e.2.1=.markFailed then .other else e.2.1,e.2.2))) inv = false := by decide
+{mutants}
+end WorkerProof
 """
 
 def caller_graph(mir):
@@ -221,13 +281,17 @@ def caller_graph(mir):
     claim = one(rf"{reg} = PoolGuard::<'_>::claim::<F>\(copy _1, copy _2, copy _3, copy _4\)",body)[1]
     acquire = rf"{guard_var} = move \(\({claim} as Some\)\.0: pool::PoolGuard<'_>\);"
     [start] = [pc for pc,code in blocks.items() if re.search(acquire,code)]
+    callback = (r"<F as Fn<\(\)>>::call\(copy _4, const \(\)\)"
+                r" -> \[return: bb(\d+), unwind(?:: bb(\d+)| continue)\];")
+    calls = {pc: re.search(callback, code) for pc,code in blocks.items() if "<F as Fn<()>>::call" in code}
+    if len(calls) != 3 or not all(calls.values()) or sum(m[2] is not None for m in calls.values()) != 1:
+        raise ValueError("review claimed callback return and unwind destinations")
     edges=[]
     synthetic=max(blocks)+1
     for pc,code in blocks.items():
         orig=pc
         for pattern, action in (
             (r"Atomic::<u32>::swap\(move _\d+, const pool::WORK_PENDING, move _\d+\)","publish"),
-            (r"<F as Fn<\(\)>>::call\(copy _4, const \(\)\)","call"),
             (rf"drop\({guard_var}\) ->","drop"),
         ):
             if re.search(pattern,code):
@@ -236,7 +300,10 @@ def caller_graph(mir):
         for dst in map(int,re.findall(r"\bbb(\d+)\b",code)):
             if dst not in blocks:
                 raise ValueError("unrecognized dispatcher successor")
-            edges.append((orig,"other",dst))
+            call = calls.get(pc)
+            action = ("call" if call and call[1] == str(dst) else
+                      "callUnwind" if call and call[2] == str(dst) else "other")
+            edges.append((orig,action,dst))
         for action,exit_text in (("normal","return;"),("unwind","resume;"),("unwind","unwind continue")):
             if exit_text in code:
                 edges.append((orig,action,synthetic))
@@ -245,19 +312,22 @@ def caller_graph(mir):
 
 def caller_certificate(start,edges):
     transitions = {
-        ("owns","publish"):"owns", ("owns","call"):"called", ("owns","drop"):"dropped false",
-        ("called","drop"):"dropped true", ("dropped true","normal"):"returned",
-        ("dropped true","unwind"):"unwound true", ("dropped false","unwind"):"unwound false",
+        ("owns","publish"):"owns", ("owns","call"):"called", ("owns","callUnwind"):"callUnwound",
+        ("owns","drop"):"dropped none", ("called","drop"):"dropped (some true)",
+        ("callUnwound","drop"):"dropped (some false)", ("dropped (some true)","normal"):"returned",
+        **{(f"dropped {outcome}","unwind"):f"unwound {outcome}"
+           for outcome in ("none","(some true)","(some false)")},
     }
     visited=states_for(edges,start,"owns",transitions)
     graph=",".join(f"({s},.{a},{d})" for s,a,d in edges)
     states=",".join(f"({i},.{p})" for i,p in sorted(visited))
     paths="".join(witness(visited,t,"Caller",f"{start} cfg",f"@Caller.Walk.begin {start} cfg")
-                  for t in ("returned","unwound true","unwound false"))
+                  for t in ("returned","unwound (some true)","unwound (some false)","unwound none"))
     drops=[src for src,action,_ in edges if action=="drop"]
     if len(drops)!=2:
         raise ValueError("expected separate normal and unwind guard drops")
     mutants="\n".join(f"example : Caller.check {start} (cfg.map (fun e => (e.1,if e.1={pc} && e.2.1=.drop then .other else e.2.1,e.2.2))) states = false := by decide" for pc in drops)
+    mutants += f"\nexample : Caller.check {start} (cfg.map (fun e => (e.1,if e.2.1=.call then .callUnwind else e.2.1,e.2.2))) states = false := by decide"
     return f"""
 namespace CallerProof
 open ParallelPool.Lease.Caller
@@ -319,8 +389,9 @@ def claim_certificates(mir,source):
     return "\n".join(lines+["end ClaimProof",""])
 
 def check(mir, source, scratch):
+    guard["CHECK_SLOT_ROUTING"](mir, source)
     program, worker, caught = project(mir,source)
-    edges = worker_graph(worker,caught,source)
+    edges = worker_graph(mir,worker,caught,source)
     start, caller = caller_graph(mir)
     inp = certificate(program) + worker_certificate(edges) + caller_certificate(start,caller) + claim_certificates(mir,source)
     # Verify the guard body reached from each caller drop, including the
@@ -332,14 +403,33 @@ def check(mir, source, scratch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain",default="nightly-2026-09-17")
+    parser.add_argument("--target", action="append", help="Rust target for MIR replay (repeatable)")
     args = parser.parse_args()
-    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease"],root/"lean-hw")
+    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease","Parallel.PoolRetirementProgress"],
+                  root/"lean-hw")
+    facade["audit_theorems"]("Parallel.PoolWorkerLease", ["ParallelPool.Lease.Worker." + name for name in
+        ("all_paths", "retire_order", "finish_order")])
+    facade["audit_theorems"]("Parallel.PoolRetirement", ["ParallelPool.Lease.Worker." + name for name in (
+        "Interleaving.local_history", "Interleaving.counter_trace", "Interleaving.word_fits",
+        "Interleaving.decrement_safe", "Interleaving.native_decrement", "Interleaving.native_mark_failed",
+        "Interleaving.completed",
+        "NormalRetirement.exact_history",
+    )])
+    facade["audit_theorems"]("Parallel.PoolRetirementProgress", ["ParallelPool.Lease.Worker." + name for name in (
+        "RetirementSchedule.history_suffix", "RetirementSchedule.normal_retirement",
+        "RetirementSchedule.low_read_at", "ObservedRetirement.normal", "ObservedRetirement.joined",
+    )])
+    source = (root / "rust/src/pool.rs").read_text()
     with tempfile.TemporaryDirectory(prefix="pool-lease-") as temp:
         scratch=Path(temp)
         mir = scratch/"pool.mir"
-        subprocess.run(["cargo","+"+args.toolchain,"rustc","--locked","--features","parallel","--lib","--",
-                        "-C","panic=unwind","--emit=mir="+str(mir)],cwd=root/"rust",check=True)
-        check(mir.read_text(),(root/"rust/src/pool.rs").read_text(),scratch)
+        for target in args.target or [None]:
+            target_args = ["--target", target] if target else []
+            subprocess.run(["cargo","+"+args.toolchain,"rustc","--locked","--features","parallel","--lib",
+                            *target_args,"--","-C","panic=unwind","--emit=mir="+str(mir)], cwd=root/"rust",
+                           env={**os.environ, "CARGO_TARGET_DIR": str(scratch/"target")}, check=True)
+            check(mir.read_text(),source,scratch)
+            print(f"{target or 'host'}: closure lease, six worker completion paths and caller cleanup checked; mutants rejected.", flush=True)
     facade["audit_theorems"]("Parallel.PoolLease",["ParallelPool.Lease."+n for n in
         ("exact_object","no_address_confusion","scoped_invocation")])
     facade["audit_theorems"]("Parallel.PoolVisibleLease", ["ParallelPool.Lease.dispatched_closure"])

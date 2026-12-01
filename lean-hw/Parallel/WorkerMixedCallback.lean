@@ -84,6 +84,15 @@ private theorem through_ne_returned {next : Bool → Program (Shared N) Unit} (c
   | div => simp only [throughWait,div_bind]; exact fun e => not_ret_div e.symm
   | vis op k => simp only [throughWait,vis_bind]; exact fun e => not_vis_ret e.symm
 
+/-- Before READY a callback step either polls or executes one real phase-one action. -/
+theorem wait_projection (next : Bool → Program (Shared N) Unit) {s t : Shared N} {prog q : Program (Shared N) Unit} (hold : s.ready=false)
+      (edge : Step s [throughWait prog next] t [q]) :
+      (t=s ∧ q=throughWait prog next) ∨ ∃ u, Step s [prog] t [u] ∧ q=throughWait u next := by
+    obtain ⟨rfl,atWait⟩ | core := project (fun _ => afterWait next) edge
+    · obtain ⟨same,again⟩ := atWait.unique_worker (waiting next s hold)
+      exact Or.inl ⟨same,by simpa only [throughWait,pure_bind] using again⟩
+    · exact Or.inr core
+
 /-- The full workers may poll at different times. Before publication those
 polls stutter. Consequently every joined full-callback execution visits the
 actual last-finisher branch with the exact physical receipts of all jobs. -/
@@ -94,14 +103,7 @@ theorem callback_joined {p : Plan N J} (d : Dispatch p) (next : Bool → Program
     (normal : ∀ x ∈ out, x=pure ()) :
     ∃ mid ts, Steps (fresh N) (List.replicate workers (throughWait p.worker next)) mid ts ∧
       ReadyAt (throughWait · next) d mid ts ∧ Steps mid ts h out := by
-  have liftStep {s t : Shared N} {prog q : Program (Shared N) Unit} (hold : s.ready=false)
-      (edge : Step s [throughWait prog next] t [q]) :
-      (t=s ∧ q=throughWait prog next) ∨ ∃ u, Step s [prog] t [u] ∧ q=throughWait u next := by
-    obtain ⟨rfl,atWait⟩ | core := project (fun _ => afterWait next) edge
-    · obtain ⟨same,again⟩ := atWait.unique_worker (waiting next s hold)
-      exact Or.inl ⟨same,by simpa only [throughWait,pure_bind] using again⟩
-    · exact Or.inr core
-  obtain pending|cut := reflectMap d (throughWait · next) (fun h s => liftStep h s) jobs room run
+  obtain pending|cut := reflectMap d (throughWait · next) (fun h s => wait_projection next h s) jobs room run
   · obtain ⟨s,eq,len,_⟩ := pending
     have nonempty : s.frames ≠ [] := by intro e; simp [e] at len; omega
     obtain ⟨f,mem⟩ := List.exists_mem_of_ne_nil _ nonempty

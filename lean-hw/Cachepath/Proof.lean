@@ -35,7 +35,7 @@ private theorem small_pow (m : Nat) (hm : m ≤ 10) : 2^m < Usize.size := by
 
 def pathIndex (hp leaf h : Nat) := 2^(hp+1) - 2^(hp+1-h) + ((leaf >>> h) ^^^ 1)
 
-private theorem inTree {hp leaf h : Nat} (valid : leaf < 2^hp) (live : h < hp) :
+theorem pathIndex_lt {hp leaf h : Nat} (valid : leaf < 2^hp) (live : h < hp) :
     pathIndex hp leaf h < 2^(hp+1)-1 := by
   have split : 2^hp = 2^(hp-h)*2^h := by rw [← Nat.pow_add, Nat.sub_add_cancel (by omega)]
   have lo := (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos h)).2 (split ▸ valid)
@@ -76,7 +76,7 @@ theorem path {N : Usize} (tree : Slice (Array U8 N)) (hp leaf : U32) (out : allo
       have flip : (UScalar.cast .Usize (shifted ^^^ 1#u32)).val =
           ((leaf.val >>> it.start.val) ^^^ 1) := by
         rw [U32.cast_Usize_val_eq,UScalar.val_xor,shift]; rfl
-      have fits := inTree valid more
+      have fits := pathIndex_lt valid more
       have index : base.val + (UScalar.cast .Usize (shifted ^^^ 1#u32)).val =
           pathIndex hp.val leaf.val it.start.val := by rw [baseEq,flip]; rfl
       step as ⟨off,offEq⟩

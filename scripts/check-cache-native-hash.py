@@ -49,7 +49,6 @@ def check_apple_single(package):
 def source():
     arm = "aarch64-unknown-linux-gnu"
     apple = "aarch64-apple-darwin"
-    x86 = "x86_64-unknown-linux-gnu"
     shake = "crate::shake256::"
     parallel = shake + "parallel::"
     with tempfile.TemporaryDirectory(prefix="hosted-cache-sponge-") as directory:
@@ -63,9 +62,10 @@ def source():
             (arm, "Kspongel", "KspongeLRust", "shake256", (shake+"oriented::blocks",shake+"oriented::permute")),
             (arm, "Koriented", "KorientedRust", "oriented::permute", ()),
             (arm, "Kbulk", "KbulkRust", "oriented::blocks", (shake+"oriented::round",)),
-            (x86, "Kxouter", "KxouterRust", "shake256", (shake+"round",shake+"stream_x86::blocks","crate::sha256::x86::avx512_available")),
+            *((x86, "Kxouter", "KxouterRust", "shake256", (shake+"round",shake+"stream_x86::blocks",
+                 "crate::sha256::x86::avx512_available")) for x86 in common["facade"]["X86_HOSTS"]),
         ):
-            fresh = extract(target, work / pkg, (shake + root,), cuts)
+            fresh = extract(target, work / target / pkg, (shake + root,), cuts)
             for file in ("Types.lean", "Funs.lean"):
                 same(fresh, pkg, ns, file)
             print(f"{target}: matched {pkg}", flush=True)

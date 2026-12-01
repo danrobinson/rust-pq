@@ -266,6 +266,12 @@ def main():
     run([sys.executable, HERE / "parallel-proof" / "buffered_tree.py"], ROOT)
     modules = {
         "Parallel.Pool": "ParallelPool.join",
+        "Parallel.PoolProgress": "ParallelPool.Publication.all_fair_readers",
+        "Parallel.PoolJoinWake": "ParallelPool.JoinWake.blocking_join",
+        "Parallel.PoolJoinProgress": "ParallelPool.JoinWake.fair_guard_acquire",
+        "Parallel.PoolSlotRouting": "ParallelPool.SlotRouting.issued_identities",
+        "Parallel.PoolWorkerLease": "ParallelPool.Lease.Worker.retire_order",
+        "Parallel.PoolStackWipe": "ParallelPool.StackWipe.zeroed_iff",
         "Parallel.LastFinisher": "ParallelFused.LastFinisher.signature_at_last",
         "Parallel.SigningSchedules": "ParallelFused.Schedules.signature_independent",
         "Parallel.SigningSlots": "ParallelFused.Slots.output_fips",
@@ -291,6 +297,8 @@ def main():
             "ParallelPool.Publication.published",
         ],
     )
+    facade["audit_theorems"]("Parallel.PoolProgress", ["ParallelPool.Publication.fair_parked_run"])
+    facade["audit_theorems"]("Parallel.PoolJoinWake", ["ParallelPool.JoinWake.outer_acquire_after_low"])
     facade["audit_theorems"]("Parallel.LastFinisher", ["ParallelFused.LastFinisher.visibility", "ParallelFused.LastFinisher.can_finish"])
     facade["audit_theorems"]("Parallel.SigningSlots", ["ParallelFused.Slots.constructed"])
     facade["audit_theorems"]("Parallel.Fused", ["ParallelFused.phase_one_ready"])

@@ -78,6 +78,32 @@ inductive Step {H A : Type} : H → List (Program H A) → H → List (Program H
   | atomic (h : H) (left right : List (Program H A)) (f : H → H) (k : H → Program H A) :
     Step h (left ++ ITree.vis (E := effects H) (.atomic f) k :: right) (f h) (left ++ k h :: right)
 
+/-- A successfully returned callback keeps its position in later steps. -/
+theorem Step.return_preserved {H A : Type} {h h' : H} {before after : List (Program H A)}
+    (step : Step h before h' after) {i : Nat} {value : A}
+    (done : before[i]? = some (ITree.ret value)) : after[i]? = some (ITree.ret value) := by
+  cases step with
+  | atomic left right update resume =>
+    by_cases earlier : i < left.length
+    · rw [List.getElem?_append_left earlier] at done ⊢
+      exact done
+    · have later : left.length ≤ i := by omega
+      rw [List.getElem?_append_right later] at done ⊢
+      cases offset : i-left.length with
+      | zero =>
+        simp [offset] at done
+        exact False.elim (not_vis_ret done.symm)
+      | succ offset =>
+        simpa [*] using done
+
+theorem Step.not_after_all_returns {H A : Type} {h h' : H} {before after : List (Program H A)}
+    (step : Step h before h' after) {value : A}
+    (done : ∀ q ∈ before, q = ITree.ret value) : False := by
+  cases step with
+  | atomic l r f k =>
+    have active := done (ITree.vis (.atomic f) k) (by simp)
+    exact not_vis_ret active.symm
+
 /-- Inverting a step on a specified worker recovers its current atomic request
 and the continuation receiving the old heap. -/
 theorem Step.single_view {H A : Type} {h h' : H} {w w' : Program H A}

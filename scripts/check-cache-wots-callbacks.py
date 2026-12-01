@@ -111,7 +111,7 @@ def extract_and_check(target, width, scratch, crate=None):
 
 
 def check_permutation(target, scratch):
-    """Re-extract the actual enabled Linux kernel, including its native round."""
+    """Re-extract the selected kernel, including its native round."""
     x86 = target.startswith("x86")
     unit = "avx512" if x86 else "mixed"
     prefix = "crate::shake256::parallel::"
@@ -194,17 +194,18 @@ def mutation_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mutation-test", action="store_true")
+    parser.add_argument("--target", action="append", choices=shared["facade"]["NATIVE_VERIFY_TARGETS"])
     args = parser.parse_args()
     if args.mutation_test:
         mutation_test()
         return
-    for target, width in (("aarch64-apple-darwin", 8), ("aarch64-unknown-linux-gnu", 3),
-                          ("x86_64-unknown-linux-gnu", 8)):
+    for target in args.target or shared["facade"]["NATIVE_VERIFY_TARGETS"]:
+        width = 3 if target == "aarch64-unknown-linux-gnu" else 8
         with tempfile.TemporaryDirectory(prefix="wots-callbacks-") as folder:
             scratch = Path(folder)
             extract_and_check(target, width, scratch / "callbacks")
             check_inputs(target, scratch / "inputs")
-            if "linux" in target:
+            if target != "aarch64-apple-darwin":
                 check_permutation(target, scratch / "kernel")
                 check_stream(target, scratch / "stream")
     shared["facade"]["run"](["lake", "build", "Cachepath.WotsPlatforms", "Cachepath.WotsRows", "Cachepath.WotsFused"], LEAN)

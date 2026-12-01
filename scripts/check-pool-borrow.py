@@ -12,6 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 POOL = Path("src/pool.rs")
 TEST = "pool::tests::borrowed_jobs_cross_dispatchers_after_unwind"
+PARK_TEST = "pool::tests::parked_worker_and_waiting_dispatcher_exchange_a_borrowed_job"
 # Each mutant removes a specific synchronizes-with edge. Never alter the checkout.
 MUTATIONS = {
     "publish without release": (
@@ -41,13 +42,13 @@ MUTATIONS = {
 }
 
 
-def miri(crate, toolchain, alias, seed):
+def miri(crate, toolchain, alias, seed, test=TEST):
     flags = f"-Zmiri-num-cpus=4 -Zmiri-preemption-rate=0.5 -Zmiri-seed={seed}"
     if alias == "tree":
         flags += " -Zmiri-tree-borrows"
     return subprocess.run(
         ["cargo", "+" + toolchain, "miri", "test", "--locked", "--features", "parallel",
-         "--lib", TEST, "--", "--exact"],
+         "--lib", test, "--", "--exact"],
         cwd=crate, env={**os.environ, "MIRIFLAGS": flags},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180,
     )
@@ -155,7 +156,7 @@ def main():
         "ParallelPool.Borrow.busy_predecessor", "ParallelPool.Borrow.park_recheck",
         "ParallelPool.Borrow.spurious_recheck",
         "ParallelPool.Borrow.coherent_slot_source", "ParallelPool.Borrow.coherent_counter_source",
-        "ParallelPool.Borrow.terminal_counter_source",
+        "ParallelPool.Borrow.terminal_counter_source", "ParallelPool.Borrow.guard_panic_iff",
         "ParallelPool.Borrow.joined", "ParallelPool.Borrow.borrow_lifetime", "ParallelPool.Borrow.nonempty_reuse",
         "ParallelPool.Borrow.reuse", "ParallelPool.Borrow.job_cell_race_free",
     ])
@@ -166,10 +167,11 @@ def main():
         compiler_checks(crate, args.toolchain, src)
         for alias in ("stacked", "tree"):
             for seed in (0, 1):
-                result = miri(crate, args.toolchain, alias, seed)
-                if result.returncode or "1 passed" not in result.stdout:
-                    raise RuntimeError(f"{alias} seed {seed}: {result.stdout}")
-            print(f"Production borrowed-job test passed under {alias} borrows", flush=True)
+                for test in (TEST, PARK_TEST):
+                    result = miri(crate, args.toolchain, alias, seed, test)
+                    if result.returncode or "1 passed" not in result.stdout:
+                        raise RuntimeError(f"{test}, {alias} seed {seed}: {result.stdout}")
+            print(f"Production borrowed-job and parked-worker tests passed under {alias} borrows", flush=True)
         for name, (original, changed) in MUTATIONS.items():
             if src.count(original) != 1:
                 raise ValueError(f"production operation changed: {name}")

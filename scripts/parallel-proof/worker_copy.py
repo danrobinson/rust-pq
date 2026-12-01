@@ -74,5 +74,41 @@ theorem {local}_reads_final_heap {{N : Std.Usize}} (p : _root_.slhdsa.params.Par
   simp only [_root_.slhdsa.ParallelSignJoin.run,bind_ok,on,width,ite_false,get,lift,
     {local}_tail,{local}_loop_matches,size] <;> rfl
 """)
+        # Keep a common post-join program with an explicit read interface.
+        # Its two instantiations are checked against both executable copies.
+        abstract = f"readBranch{i}"
+
+        def with_reads(body, fn=fn, local=local, abstract=abstract):
+            return (
+                body.replace("std.sync.once_lock.OnceLock.get", "read")
+                .replace("std.sync.once_lock.OnceLock", "Cell")
+                .replace(fn + "_loop0", local + "_loop0")
+                .replace(fn + ".body", abstract + ".body Cell @read")
+                .replace(fn + " ", abstract + " Cell @read ")
+            )
+
+        params = (
+            "(Cell : Type → Type) (read : ∀ {T : Type}, Cell T → Result (Option T))"
+        )
+        for name, definition in loops:
+            if "_loop0" not in name:
+                out.append(
+                    f"def {abstract}{name[len(fn) :]} {params}"
+                    + with_reads(definition)
+                    + "\n"
+                )
+        out.append(f"""def {abstract}_tail {params} {{N : Std.Usize}} (p : params.Params)
+    (r : Array Std.U8 N) (d hp : Std.Usize)
+    (sig_fors_cell : Cell (alloc.vec.Vec Std.U8))
+    (xmss_auth_cell : Cell (alloc.vec.Vec (Array Std.U8 N)))
+    (wots_sigs : alloc.vec.Vec (Cell (alloc.vec.Vec Std.U8))) : Result (Option (alloc.vec.Vec Std.U8)) := do
+{with_reads(body)}
+
+theorem {abstract}_snapshot {{N : Std.Usize}} (p : params.Params) (r : Array Std.U8 N) (d hp : Std.Usize)
+    (forest : Option (alloc.vec.Vec Std.U8)) (auth : Option (alloc.vec.Vec (Array Std.U8 N)))
+    (wots : alloc.vec.Vec (Option (alloc.vec.Vec Std.U8))) :
+    {abstract}_tail Option (@_root_.slhdsa.ParallelSignJoin.readCell) p r d hp forest auth wots =
+    {local}_tail p r d hp forest auth wots := rfl
+""")
     out.append("end slhdsa.WorkerEffects")
     return "\n".join(out)

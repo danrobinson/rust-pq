@@ -113,12 +113,14 @@ def check_shake(target, scratch, *, scalar_only=False):
     facade["run"](["lake", "env", "lean", "--stdin"], lean, input="\n".join(checks), text=True)
 
 
-def check_parallel(target, scratch):
+def check_parallel(target, scratch, *, scalar_shake=False):
     root = facade["ROOT"]
     cuts = (*builder_cuts, "crate::cache::sha2_ops::build_leaves_parallel",
             "crate::cache::shake_ops::build_leaves_parallel", "crate::cache::shake_ops::fill_leaves_chunk",
             "crate::cache::shake_ops::simd::available", "crate::cache::shake_ops::simd::hash_pairs",
             "crate::cache::shake_ops::thash_pair")
+    if scalar_shake:
+        cuts = tuple(cut for cut in cuts if "::simd::" not in cut)
     lib, dest = scratch / "parallel.llbc", scratch / "ParallelTree"
     facade["run"]([root / ".tools/aeneas/charon/bin/charon", "cargo", "--preset=aeneas",
                    *(a for r in builders for a in ("--start-from", r)),
@@ -133,6 +135,7 @@ def check_parallel(target, scratch):
     sha2_program = set(decls(lean / "Cachepath/BuilderProgram.lean", "slhdsa"))
     shared = set(decls(portable / "Funs.lean", "slhdsa"))
     shake_program = (lean / "Cachepath/BuilderShakeProgram.lean").read_text()
+    portable_shake = (lean / "Cachepath/BuilderPortable.lean").read_text() if scalar_shake else ""
     parallel_program = (lean / "Cachepath/BuilderParallelProgram.lean").read_text()
     for item in decls(dest / "Funs.lean", "slhdsa"):
         if item in shared:
@@ -150,7 +153,8 @@ def check_parallel(target, scratch):
                              ("cache.shake_ops.thash_pair", "shake.hash.thash_pair"),
                              ("cache.shake_ops.", "")):
                 linked = linked.replace(old, new)
-            if linked not in shake_program:
+            scalar_body = linked.replace("def build_xmss_tree_loop0.body\n", "def portableLevel\n")
+            if linked not in shake_program and (not scalar_shake or scalar_body not in portable_shake):
                 raise ValueError(f"changed parallel-feature SHAKE row loop on {target}")
             continue
         for family in ("sha2", "shake"):
@@ -164,15 +168,17 @@ def check_parallel(target, scratch):
 def main():
     facade["run"](["lake", "build", "Cachepath.BuiltSession", "Cachepath.BuilderPortable", "Cachepath.BuilderParallel"], lean)
     with tempfile.TemporaryDirectory() as directory:
-        portable = "riscv64gc-unknown-none-elf"
-        for target in (*facade["TARGETS"], portable):
+        portable = facade["PORTABLE_TARGETS"]
+        for target in (*facade["TARGETS"], *portable):
             scratch = Path(directory) / target
             scratch.mkdir()
             check_constructor(target, scratch)
             check_builder(target, scratch)
-            check_shake(target, scratch, scalar_only=target == portable)
-            if target != portable:
+            check_shake(target, scratch, scalar_only=target in portable)
+            if target not in portable:
                 check_parallel(target, scratch)
+            elif target in ("i686-unknown-linux-gnu", "powerpc64-unknown-linux-gnu"):
+                check_parallel(target, scratch, scalar_shake=True)
             print(f"{target}: matched the public constructor and serial SHA-2 and SHAKE builders", flush=True)
     facade["audit_theorems"]("Cachepath.BuilderParallel", [
         "slhdsa.cache.builder.workers.sha2_kernel", "slhdsa.cache.builder.workers.shake_kernel",

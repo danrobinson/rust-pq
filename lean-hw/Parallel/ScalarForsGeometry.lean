@@ -16,14 +16,14 @@ theorem sibling_room (t a j digit : Nat) (tree : t<35) (height : a≤14) (below 
   rw [Nat.mul_assoc,powers] at total
   exact total.trans ((Nat.mul_le_mul (show t+1≤35 by omega) (Nat.pow_le_pow_right (by decide : 0<2) height)).trans (by decide))
 
-private def recordRoot (t a j digit : U32) := do
+def recordRoot (t a j digit : U32) := do
   let d ← a-j
   let base ← t <<< d
   let high ← digit >>> j
   let flip ← lift (high ^^^ 1#u32)
   base+flip
 
-private theorem record_spec (t a j digit : U32) (tree : t.val<35) (height : a.val≤14)
+theorem record_spec (t a j digit : U32) (tree : t.val<35) (height : a.val≤14)
     (below : j.val<a.val) (selected : digit.val<2^a.val) :
     recordRoot t a j digit ⦃ r => r.val=sibling t.val a.val j.val digit.val ⦄ := by
   have room := sibling_room _ _ _ _ tree height below selected
@@ -108,5 +108,23 @@ theorem saturating_eq (t a j digit sub : U32) (start chunk : Usize) (lower : sub
   obtain ⟨v,hv,eq⟩ := spec_imp_exists subSpec
   have val : v=core.num.U32.saturating_sub j sub := UScalar.eq_of_val_eq (eq.trans sat.symm)
   simp [prepare_saturating,prepare_split,hv,val,lift]
+
+/-- The scalar SHAKE FORS leaf hashes the PRF digest at the tree address. -/
+theorem native_fors_leaf (p : Spec.Params) (family : p.family = .shake)
+    (sk seed : Spec.Bytes) (a : Spec.Adrs) (i : Nat) :
+    Spec.forsNode p sk i 0 seed a =
+      Spec.shake256 (seed ++ ({ a with word2 := 0, word3 := i } : Spec.Adrs).bytes ++
+        Spec.shake256 (seed ++
+          ({ a with typ := 6, word2 := 0, word3 := i } : Spec.Adrs).bytes ++ sk) p.n) p.n := by
+  simp [Spec.forsNode, Spec.forsSkGen, Spec.PRF, Spec.F, Spec.FORS_PRF,
+    Spec.Adrs.setTypeAndClear, family]
+
+/-- The scalar SHAKE FORS parent hashes its left child before its right child. -/
+theorem native_fors_parent (p : Spec.Params) (family : p.family = .shake)
+    (sk seed : Spec.Bytes) (a : Spec.Adrs) (i z : Nat) :
+    Spec.forsNode p sk i (z+1) seed a =
+      Spec.shake256 (seed ++ ({ a with word2 := z+1, word3 := i } : Spec.Adrs).bytes ++
+        (Spec.forsNode p sk (2*i) z seed a ++ Spec.forsNode p sk (2*i+1) z seed a)) p.n := by
+  simp [Spec.forsNode, Spec.H, family]
 
 end slhdsa.ParallelScalarFors

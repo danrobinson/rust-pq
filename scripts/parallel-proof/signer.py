@@ -69,6 +69,51 @@ def symbolic_source(source):
         assert!(total_phase1 * 2 <= u32::MAX as usize);
         assert!(total_phase1 + p.d as usize <= u32::MAX as usize);""",
     )
+    # Keep full symbolic work items when assigning pre-sort ticket identities.
+    # Identical items can swap freely during an unstable sort.
+    sort = "jobs.sort_unstable_by(|x, y| y.weight.cmp(&x.weight));"
+    sign = once(sign, sort, """
+    let certify = std::env::var_os("RUST_PQ_SIGNING_CERTIFICATE").is_some()
+        && WORKERS.load(Ordering::Relaxed) == 1;
+    let before_sort = if certify { jobs.clone() } else { Vec::new() };
+    """ + sort + """
+    if certify {
+        let mut positions = std::collections::HashMap::new();
+        let mut fields = Vec::new();
+        for (i, item) in before_sort.into_iter().enumerate() {
+            positions.entry(item).or_insert_with(Vec::new).push(i);
+            let shape = match item.kind {
+                WorkKind::XmssSubtree { slot, .. } => vec![0, slot],
+                WorkKind::XmssLeafPk { layer } => vec![1, layer as usize],
+                WorkKind::ForsTreeLow { tree, low_h } => vec![2, tree as usize, low_h as usize],
+                WorkKind::ForsNodeDirect { slot, .. } => vec![3, slot],
+                WorkKind::ForsNodeSplit { slot, .. } => vec![4, slot],
+                WorkKind::ForsShakeLow { first, active, low_h } =>
+                    vec![5, first as usize, active as usize, low_h as usize],
+                WorkKind::ForsShakeDirect { first, active, height } =>
+                    vec![6, first as usize, active as usize, height as usize],
+                WorkKind::ForsShakeSplit { active, chunk, split_base, chunks, .. } =>
+                    vec![7, active as usize, chunk as usize, split_base, chunks],
+            };
+            fields.push((item.weight, shape));
+        }
+        let order: Vec<_> = jobs.iter().map(|item|
+            positions.get_mut(item).unwrap().pop().unwrap()).collect();
+        assert!(positions.values().all(Vec::is_empty));
+        let weights: Vec<_> = fields.iter().map(|(w, _)| *w).collect();
+        let shapes: Vec<_> = fields.into_iter().map(|(_, shape)| shape).collect();
+        let xmss: Vec<_> = xmss_meta.iter().enumerate().map(|(q, m)| {
+            assert_eq!(m.root_idx, (layers[q / hp].1 >> m.height) ^ 1);
+            [m.slot_start, m.split as usize, m.height as usize]
+        }).collect();
+        let forest: Vec<_> = fors_split_meta.iter().map(|m| {
+            let t = m.tree as usize;
+            assert_eq!(m.root_idx, (m.tree << (a - m.height)) + ((fors_indices[t] >> m.height) ^ 1));
+            [t, m.height as usize, m.sub_h as usize, m.slot_start, m.chunks]
+        }).collect();
+        println!("SETUP {:?}|{:?}|{:?}|{:?}|{:?}", weights, shapes, order, xmss, forest);
+    }
+    """)
     # Record each physical publication with its actual ticket and complete
     # symbolic bytes. The reducer owns the holes in the direct FORS array.
     start = sign.index("match item.kind {")
@@ -112,6 +157,9 @@ def symbolic_source(source):
     meta = source[
         source.index("struct XmssAuthMeta") : source.index("pub(super) fn sign<")
     ]
+    for name in ("enum WorkKind", "struct WorkItem"):
+        meta = once(meta, "#[derive(Clone, Copy)]\n" + name,
+                    "#[derive(Clone, Copy, Hash, Eq, PartialEq)]\n" + name)
     meta = re.sub(r"\b(root_idx|idx): u32", r"\1: Word", meta)
     reduce = (
         function(source, "reduce_tree")

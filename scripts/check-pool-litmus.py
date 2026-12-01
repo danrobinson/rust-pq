@@ -15,7 +15,11 @@ SUITE = ROOT / "scripts/parallel-proof/pool"
 BINDINGS = {
     "atomic_store_explicit(remaining, 2,": "pool.remaining.store(n_workers*2,Ordering::Relaxed)",
     "atomic_exchange_explicit(slot, 2,": "slot.state.swap(WORK_PENDING,Ordering::AcqRel)",
-    "atomic_load_explicit(remaining,": "self.pool.remaining.load(Ordering::Acquire)",
+    "atomic_load_explicit(remaining, memory_order_acquire": "self.pool.remaining.load(Ordering::Acquire)",
+    "atomic_load_explicit(remaining, memory_order_seq_cst": "self.pool.remaining.load(Ordering::SeqCst)",
+    "atomic_store_explicit(armed, 1,": "self.pool.caller_parked.store(true,Ordering::SeqCst)",
+    "atomic_store_explicit(armed, 0,": "self.pool.caller_parked.store(false,Ordering::Relaxed)",
+    "atomic_load_explicit(armed,": "pool.caller_parked.load(Ordering::SeqCst)",
     "atomic_store_explicit(busy, 0,": "self.pool.busy.store(false,Ordering::Release)",
     "atomic_load_explicit(slot,": "slot.state.load(Ordering::Acquire)",
     "atomic_store_explicit(slot, 0,": "slot.state.store(IDLE_SPIN,Ordering::Release)",
@@ -31,7 +35,15 @@ SUCCESSES = {
     "reuse": "1:first=1 /\\ 1:second=2 /\\ 2:seen=1",
     "reset-publish": "1:value=1 /\\ 0:join=0 /\\ 0:done=1",
     "panic-release-sequence": "0:old=4 /\\ 1:before=2 /\\ 1:old=3 /\\ 2:join=1 /\\ 2:a=1 /\\ 2:b=1",
+    "join-wakeup": "0:checked=3 /\\ 1:old=3 /\\ 1:flag=1",
+    "join-withdrawal": "0:checked=2 /\\ 0:locked=0 /\\ 1:old=2 /\\ 1:flag=0",
 }
+HANDSHAKE_ORDERS = [(event, event.replace("seq_cst", "relaxed")) for event in (
+    "atomic_store_explicit(armed, 1, memory_order_seq_cst)",
+    "atomic_load_explicit(remaining, memory_order_seq_cst)",
+    "atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst)",
+    "atomic_load_explicit(armed, memory_order_seq_cst)",
+)]
 MUTANTS = {
     "reuse": [
         ("atomic_store_explicit(busy, 0, memory_order_release)", "atomic_store_explicit(busy, 0, memory_order_relaxed)"),
@@ -44,6 +56,8 @@ MUTANTS = {
     "panic-release-sequence": [
         ("atomic_load_explicit(remaining, memory_order_acquire)", "atomic_load_explicit(remaining, memory_order_relaxed)"),
     ],
+    "join-wakeup": HANDSHAKE_ORDERS,
+    "join-withdrawal": [*HANDSHAKE_ORDERS, ("if (word < 2)", "if (word >= 2)")],
 }
 
 
@@ -82,6 +96,63 @@ def signing_phase(binary, libdir, folder):
     print("signing phases: stale reads excluded, successful path and four weakened-order controls witnessed", flush=True)
 
 
+def cached_publication_join(binary, libdir, folder, pool):
+    cache = re.sub(r"//[^\n]*|\s+", "", (ROOT / "rust/src/cache.rs").read_text())
+    signers = cache.split("fnsign_parallel<constN:usize>(")[1:]
+    if len(signers) != 2:
+        raise ValueError("expected a SHA-2 and SHAKE cached signer")
+    for signer in signers:
+        fill, readback = signer.split("crate::pool::execute(active_workers,true,&fill);", 1)
+        if (".set(" not in fill or 'slot.get().expect("allFORSjobsjoined")' not in readback
+                or 'xmss_slots[slot].get().expect("allXMSSjobsjoined")' not in readback):
+            raise ValueError("cached signer no longer reads the published cells after pool return")
+    retire = "pool.remaining.fetch_sub(2,Ordering::SeqCst)"
+    if pool.index("run_worker_job(job.call,job.data)") >= pool.index(retire):
+        raise ValueError("cached publication must precede the helper retirement decrement")
+    path = folder / "cached-publication-join.litmus"
+    source = (SUITE / path.name).read_text()
+    reader = "atomic_load_explicit(remaining, memory_order_acquire)"
+    worker = "atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst)"
+    for load_order in ("Acquire", "SeqCst"):
+        if f"self.pool.remaining.load(Ordering::{load_order})" not in pool:
+            raise ValueError("cached publication join no longer uses the checked load")
+        read = reader.replace("acquire", ORDER[load_order])
+        for exchange_order in ("release", "acq_rel"):
+            model = source.replace(reader, read).replace(", 0, memory_order_release", f", 0, memory_order_{exchange_order}")
+            run(binary, libdir, path, model, "Never")
+            setup = model.split("exists (")[0]
+            success = r"exists (2:joined=0 /\ 2:f0=0 /\ 2:f1=0 /\ 2:v0=1 /\ 2:v1=1)"
+            run(binary, libdir, path, setup + success + "\n", "Sometimes")
+            stale_flag = setup + r"exists (2:joined=0 /\ 2:f0=3)" + "\n"
+            run(binary, libdir, path, stale_flag.replace(read, reader.replace("acquire", "relaxed")), "Sometimes")
+            run(binary, libdir, path, stale_flag.replace(worker, worker.replace("seq_cst", "relaxed"), 1), "Sometimes")
+    print("cached publication join: zero counter excludes stale flags and values for both helpers", flush=True)
+
+
+def mutex_handoff(binary, libdir, folder):
+    # Distinct unlocked words force each successful acquire to read the
+    # preceding owner's release. These are witnesses for the mutex contract.
+    path = folder / "join-mutex-handoff.litmus"
+    model = (SUITE / path.name).read_text()
+    run(binary, libdir, path, model, "Never")
+    header = model.split("exists (")[0]
+    good = r"exists (2:acquired=1 /\ 2:inner=0 /\ 2:outer=0)"
+    run(binary, libdir, path, header + good + "\n", "Sometimes")
+    backward = r"exists (2:acquired=1 /\ 2:inner=0 /\ 2:outer=2)"
+    for line in (
+        "atomic_store_explicit(mutex, 0, memory_order_release)",
+        "atomic_compare_exchange_strong_explicit(mutex, expected0, 1, memory_order_acquire, memory_order_relaxed)",
+        "atomic_store_explicit(mutex, 2, memory_order_release)",
+        "atomic_compare_exchange_strong_explicit(mutex, expected2, 1, memory_order_acquire, memory_order_relaxed)",
+    ):
+        if model.count(line) != 1:
+            raise ValueError(f"ambiguous mutex event: {line}")
+        weaker = model.replace(line, re.sub(r"memory_order_(release|acquire)", "memory_order_relaxed", line))
+        run(binary, libdir, path, weaker, "Sometimes")
+        run(binary, libdir, path, weaker.split("exists (")[0] + backward + "\n", "Never")
+    print("guard mutex handoff: stale reads require a broken handoff, and read-read coherence still holds", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--herd", default="herd7", help="herdtools7 executable (tested on 7.58)")
@@ -92,6 +163,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         runpy.run_path(str(ROOT / "scripts/check-parallel-once-publish.py"))["check"](args.herd, args.libdir, Path(tmp), run)
         signing_phase(args.herd, args.libdir, Path(tmp))
+        cached_publication_join(args.herd, args.libdir, Path(tmp), rust)
+        mutex_handoff(args.herd, args.libdir, Path(tmp))
         for name, positive in SUCCESSES.items():
             base = (SUITE / (name + ".litmus")).read_text()
             for event in re.findall(r"atomic_\w+_explicit\([^);]+\)", base):

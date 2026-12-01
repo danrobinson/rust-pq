@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Bind the public SHA-2 internal algorithms, FORS and hypertree proofs to fresh x86 Rust."""
+import argparse
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import tempfile
 
-common = runpy.run_path(str(Path(__file__).with_name("check-arm-api-proof.py")))
+facade = runpy.run_path(str(Path(__file__).with_name("check-platform-facade.py")))
+common = facade["common"]
 ROOT, LEAN = common["ROOT"], common["LEAN"]
 body, declarations, run = common["body"], common["declarations"], common["run"]
 ENTRIES = ("ht_sign", "ht_verify")
@@ -41,6 +43,8 @@ PUBLIC_BINDINGS = {**CORE_BINDINGS,
 PUBLIC_ENTRIES = [(f"sets.{s}.{e}", f"X86Public.slhdsa.{s}.{e}_spec", f"X86Public.slhdsa.sets.{s}.{e}")
                   for s in common["SETS"]
                   for e in ("slh_sign", "slh_verify", "sign", "sign_deterministic", "verify")]
+PUBLIC_ENTRIES.append(("slh.slh_verify", "X86Message.slhdsa.SegmentedApi.verify_spec",
+                       "X86Message.slhdsa.SegmentedApi.Program.slh.slh_verify"))
 
 
 def check(scratch, entries, bindings, module, namespace, rust_target="x86_64-unknown-linux-gnu"):
@@ -97,11 +101,16 @@ def bind(target, scratch, entries, bindings, module, namespace):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", action="append", choices=facade["X86_HOSTS"])
+    args = parser.parse_args()
     for entries, bindings, module, ns in [
         (TREE_ENTRIES, BINDINGS, "X86platform.Hypertree", "X86Hypertree"),
         (CORE_ENTRIES, CORE_BINDINGS, "X86platform.Sets", "X86InternalTarget"),
         (PUBLIC_ENTRIES, PUBLIC_BINDINGS, "X86platform.Public", "X86PublicTarget"),
     ]:
         run(["lake", "build", module], LEAN)
-        with tempfile.TemporaryDirectory() as temp:
-            check(Path(temp), entries, bindings, module, ns)
+        for host in args.target or facade["X86_HOSTS"]:
+            with tempfile.TemporaryDirectory() as temp:
+                check(Path(temp), entries, bindings, module, ns, host)
+            print(f"{host}: checked {len(entries)} SHA-2 bindings in {module}", flush=True)

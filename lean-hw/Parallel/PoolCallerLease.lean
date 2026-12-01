@@ -3,20 +3,23 @@ import Parallel.PoolGuard
 namespace ParallelPool.Lease.Caller
 
 inductive Action where
-  | other | publish | call | drop | normal | unwind
+  | other | publish | call | callUnwind | drop | normal | unwind
   deriving DecidableEq, Repr
 
 inductive Phase where
-  | owns | called | dropped (called : Bool) | returned | unwound (called : Bool) | bad
+  | owns | called | callUnwound | dropped (outcome : Option Bool)
+  | returned | unwound (outcome : Option Bool) | bad
   deriving DecidableEq, Repr
 
 def next : Phase → Action → Phase
   | p,.other => p
   | .owns,.publish => .owns
   | .owns,.call => .called
-  | .owns,.drop => .dropped false
-  | .called,.drop => .dropped true
-  | .dropped true,.normal => .returned
+  | .owns,.callUnwind => .callUnwound
+  | .owns,.drop => .dropped none
+  | .called,.drop => .dropped (some true)
+  | .callUnwound,.drop => .dropped (some false)
+  | .dropped (some true),.normal => .returned
   | .dropped b,.unwind => .unwound b
   | _,_ => .bad
 
@@ -24,13 +27,15 @@ def keep : Action → Bool
   | .other | .publish => false
   | _ => true
 
-def calls : Bool → List Action
-  | true => [.call]
-  | false => []
+def calls : Option Bool → List Action
+  | some true => [.call]
+  | some false => [.callUnwind]
+  | none => []
 
 def events : Phase → List Action
   | .owns | .bad => []
   | .called => [.call]
+  | .callUnwound => [.callUnwind]
   | .dropped b => .drop :: calls b
   | .returned => [.normal,.drop,.call]
   | .unwound b => .unwind :: .drop :: calls b
@@ -53,7 +58,9 @@ private theorem history_step (p : Phase) (a : Action) (safe : next p a ≠ .bad)
   rw [List.filter_cons]
   cases p <;> cases a <;> simp_all [next,keep,events,calls]
   all_goals rename_i invoked
-  all_goals cases invoked <;> simp_all [next,events,calls]
+  all_goals cases invoked with
+    | none => simp_all [next,events,calls]
+    | some ok => cases ok <;> simp_all [next,events,calls]
 
 theorem all_paths {start g states} (valid : check start g states=true) {pc p hist}
     (path : Walk start g pc p hist) :
@@ -74,7 +81,9 @@ theorem normal_order {start g states} (valid : check start g states=true) {pc p 
   have order := (all_paths valid path).2.2
   cases p <;> simp_all [next,events,calls]
   rename_i invoked
-  cases invoked <;> simp_all [next,calls]
+  cases invoked with
+  | none => simp_all [next,calls]
+  | some ok => cases ok <;> simp_all [next,calls]
 
 theorem unwind_order {start g states} (valid : check start g states=true) {pc p hist d}
     (path : Walk start g pc p hist) (exit : (pc,.unwind,d)∈g) :
@@ -83,6 +92,6 @@ theorem unwind_order {start g states} (valid : check start g states=true) {pc p 
   have order := (all_paths valid path).2.2
   cases p <;> simp_all [next,events]
   rename_i invoked
-  cases invoked <;> simp
+  exact ⟨invoked,rfl⟩
 
 end ParallelPool.Lease.Caller

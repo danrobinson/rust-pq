@@ -15,7 +15,7 @@ cuts += ["crate::sha512::hw::arm::available", "crate::sha256::x86::avx512_availa
 def check(target, scratch):
     raw = facade["extract"]("rust", target, "Active", scratch, [root], cuts)
     available, active = decls(raw / "Funs.lean", "slhdsa")
-    apple = "apple" in target
+    apple = target == "aarch64-apple-darwin"
     arm = "aarch64" in target
     width = 8 if apple or not arm else 3
     name = "Kldisp" if arm else "Kxdispatch"
@@ -65,7 +65,7 @@ def check_words(target, scratch):
 
 if __name__ == "__main__":
     facade["run"](["lake", "build", module, "Cachepath.NativeVerify.Words"], lean)
-    for target in facade["TARGETS"]:
+    for target in facade["NATIVE_VERIFY_TARGETS"]:
         with tempfile.TemporaryDirectory() as tmp:
             check(target, Path(tmp))
             check_words(target, Path(tmp))

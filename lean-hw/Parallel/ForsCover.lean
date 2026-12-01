@@ -79,6 +79,23 @@ private theorem rectangle {α : Type} [Inhabited α] (f : Nat → List α) (n w 
       rw [Nat.succ_mul] at bound
       rw [List.getElem!_append_left _ _ _ (by omega),ih olds live]
 
+/-- The cached signers lay out each secret and its authentication nodes in
+a contiguous row for either hash family. -/
+theorem cached_field (p : Spec.Params) (md sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (t c : Nat) (tree : t<p.k) (column : c≤p.a) :
+    let digit := (Spec.base2b md p.a p.k)[t]!
+    (ParallelCached.forsRows p md sk pk a)[t*(p.a+1)+c]! =
+      match c with
+      | 0 => Spec.forsSkGen p sk pk a (t*2^p.a+digit)
+      | h+1 => forsAuth p sk pk a t digit h := by
+  unfold ParallelCached.forsRows
+  rw [rectangle _ _ (p.a+1) (by intros;simp) _ _ tree (by omega)]
+  cases c with
+  | zero => rfl
+  | succ h =>
+    have small : h<p.a := by omega
+    simp [small]
+
 theorem field_eq {N : Usize} (p : params.Params) (md : Slice U8) (sk seed : Array U8 N) (a : address.Adrs)
     (choices : alloc.vec.Vec U32) (decoded : nats choices.val=Spec.base2b (bytes md.val) p.a.val p.k.val)
     (len : choices.length=p.k.val) (t c : Nat) (tree : t<p.k.val) (col : c≤p.a.val) :

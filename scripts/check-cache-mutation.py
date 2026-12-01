@@ -26,8 +26,8 @@ def decls(path, namespace):
     return list(common["declarations"](common["body"](path, namespace)))
 
 
-def check_target(target, scratch):
-    package = facade["extract"]("rust", target, "Policy", scratch, [ROOT], CUTS)
+def check_target(target, scratch, *, features="platform-sha2"):
+    package = facade["extract"]("rust", target, "Policy", scratch, [ROOT], CUTS, features=features)
     nominal = decls(package / "Types.lean", "slhdsa")
     shared = decls(lean / "Cacheops/Types.lean", "CacheopsRust")
     if len(nominal) != 4 or set(nominal) - set(shared):
@@ -63,16 +63,18 @@ def check_target(target, scratch):
     if seen != BINDINGS.keys() - {"alloc.vec.Vec.insert"}:
         raise ValueError(f"unexpected external call set on {target}")
     facade["run"](["lake", "env", "lean", "--stdin"], lean, input="\n".join(checks), text=True)
-    print(f"{target}: mutable d-2 cache extraction and external signatures matched", flush=True)
+    print(f"{target} ({features}): mutable d-2 cache extraction and external signatures matched", flush=True)
 
 
 def main():
     facade["run"](["lake", "build", "Cachepath.Mutation"], lean)
     with tempfile.TemporaryDirectory() as directory:
-        for target in facade["TARGETS"]:
+        targets = [(target, "platform-sha2") for target in facade["TARGETS"]]
+        targets.extend((target, "parallel") for target in ("i686-unknown-linux-gnu", "powerpc64-unknown-linux-gnu"))
+        for target, features in targets:
             scratch = Path(directory) / target
             scratch.mkdir()
-            check_target(target, scratch)
+            check_target(target, scratch, features=features)
     facade["audit_theorems"]("Cachepath.Mutation", ["CacheopsRust.cache.mutation.lookup_or_populate_safe"])
 
 

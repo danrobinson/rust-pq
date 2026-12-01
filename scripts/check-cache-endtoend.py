@@ -237,7 +237,7 @@ def check_complete_signer(package, target):
     expected.update(("cache.append_auth_path", "cache.tree_root", "shake256.Sponge.new",
                      "shake256.Sponge.absorb", "shake256.Sponge.finish"))
     types = re.findall(r"(?m)^axiom ([^ :\n]+)", (package / "TypesExternal_Template.lean").read_text())
-    portable = target == "riscv64gc-unknown-none-elf"
+    portable = target in facade["PORTABLE_TARGETS"]
     if portable:
         expected -= {"cache.shake_ops.simd." + name for name in methods}
     if externals != expected or types != ["shake256.Sponge"]:
@@ -351,7 +351,7 @@ def main():
     )
 
     with tempfile.TemporaryDirectory() as tmp:
-        for target in (*facade["TARGETS"], "riscv64gc-unknown-none-elf"):
+        for target in (*facade["TARGETS"], *facade["PORTABLE_TARGETS"]):
             scratch = Path(tmp) / target
             scratch.mkdir()
             fresh = extract_target(target, scratch)

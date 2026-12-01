@@ -1,4 +1,4 @@
-import Parallel.CacheAssembly
+import Parallel.CacheTicketSignature
 import Parallel.CacheDispatch
 import Cachepath.ShakeEndToEnd
 
@@ -30,6 +30,29 @@ def Published {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N) (digest : Sli
       ParallelCached.desired p md (bytes sk.val) (bytes pk.val) a tree leaf cached)) jobs.length [] cells ∧
     bytes sig.val = ParallelCached.assemble p (bytes r.val) md (bytes sk.val) (bytes pk.val)
       a tree leaf (rows top) cached cells
+
+/-- A prefix of the ticket loop extends to a concrete joined heap. Returning
+the bytes assembled from that heap supplies the caller's publication contract. -/
+theorem published_extension {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N)
+    (digest : Slice U8) (top : Slice (Array U8 N)) (hit : Option (Slice (Array U8 N)))
+    (jobs : List (List Nat)) (workers : Nat) (positive : 0<workers)
+    (geometry : jobs.flatten.Perm (List.range (ParallelCached.activeLayers p (hit.map rows)*p.hp+p.k*(1+p.a)))) :
+    let d := bytes digest.val
+    let md := d.take p.mdBytes
+    let tree := Spec.digestTree p d
+    let leaf := Spec.digestLeaf p d
+    let want := ParallelCached.desired p md (bytes sk.val) (bytes pk.val) (address p d) tree leaf (hit.map rows)
+    let plan := ParallelCached.Tickets.valued jobs want
+    ∀ {st}, ParallelCached.Tickets.Reach plan workers st →
+      ∃ final, Relation.ReflTransGen (ParallelCached.Tickets.Step plan) st final ∧
+        final.counter=jobs.length+workers ∧
+        ∀ sig : alloc.vec.Vec U8, bytes sig.val = ParallelCached.assemble p (bytes r.val)
+          md (bytes sk.val) (bytes pk.val) (address p d) tree leaf (rows top) (hit.map rows) final.cells →
+          Published p sk pk r digest top hit (some sig) := by
+  intro d md tree leaf want plan st run
+  obtain ⟨final,path,reached,stopped⟩ := ParallelCached.Tickets.maximal_extension run
+  obtain ⟨count,joined⟩ := ParallelCached.Tickets.ticket_join want reached positive geometry stopped
+  exact ⟨final,path,count,fun sig assembled => ⟨jobs,final.cells,geometry,joined,assembled⟩⟩
 
 def signatureBody {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N) (digest : Slice U8) :=
   let d := bytes digest.val

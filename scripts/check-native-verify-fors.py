@@ -120,7 +120,7 @@ def reject_reversed_parity(scratch):
 
 if __name__ == "__main__":
     facade["run"](["lake", "build", "Cachepath.NativeVerify.ForsRecovery"], lean)
-    for target in facade["TARGETS"]:
+    for target in facade["NATIVE_VERIFY_TARGETS"]:
         with tempfile.TemporaryDirectory() as tmp:
             package = facade["extract"]("rust", target, "ForsVerify", Path(tmp), [entry], cuts, includes)
             validate(package, target)

@@ -26,6 +26,17 @@ inductive Step (jobs : List (List (S × V))) : State S V → State S V → Prop 
 
 def writes (jobs : List (List (S × V))) (i : Nat) := jobs[i]?.getD []
 
+theorem Step.preserves_cell {jobs : List (List (S × V))} {before after} (step : Step jobs before after)
+    {s v} (live : before.cells s = some v) : after.cells s = some v := by
+  cases step with
+  | claim => exact live
+  | retire => exact live
+  | store _ _ _ _ _ cells slot value empty =>
+    have different : s ≠ slot := by
+      rintro rfl
+      simp [empty] at live
+    simpa [different] using live
+
 /-- The number of non-stuttering transitions left counts claims, stores and
 terminal fetch_add calls. Stores transferred by a claim move between summands. -/
 def fuel (jobs : List (List (S × V))) (st : State S V) :=
@@ -177,5 +188,80 @@ theorem maximal_join {jobs : List (List (S × V))} {workers st} (run : Reach job
   obtain ⟨todo,perm,record⟩ := ledger run
   have empty : todo=[] := by simpa [done] using perm
   exact ⟨by omega,done,by simpa [all,empty] using record⟩
+
+/-- An indefinitely delayed transition is excluded whenever the current
+ticket state has an enabled move. Individual workers need no fairness
+condition at this level, since every actual move spends a unit of fuel. -/
+def FairSchedule (jobs : List (List (S × V))) (trace : Nat → State S V) : Prop :=
+  (∀ t, trace (t+1)=trace t ∨ Step jobs (trace t) (trace (t+1))) ∧
+    (∀ t, (∃ next, Step jobs (trace t) next) →
+      ∃ u≥t, Step jobs (trace u) (trace (u+1)))
+
+private theorem fair_terminal_from {jobs : List (List (S × V))} {trace : Nat → State S V}
+    (fair : FairSchedule jobs trace) (t : Nat) :
+    ∃ u≥t, ¬∃ next, Step jobs (trace u) next := by
+  have rank (u : Nat) (later : t≤u) : fuel jobs (trace u)≤fuel jobs (trace t) := by
+    have after (distance : Nat) : fuel jobs (trace (t+distance))≤fuel jobs (trace t) := by
+      induction distance with
+      | zero => exact Nat.le_refl _
+      | succ i ih =>
+        rcases fair.1 (t+i) with same|step
+        · change fuel jobs (trace (t+i+1))≤_
+          rwa [same]
+        · have decreased := decreases step
+          change fuel jobs (trace (t+i+1))≤_
+          omega
+    rw [show u=t+(u-t) by omega]
+    exact after _
+  by_cases enabled : ∃ next, Step jobs (trace t) next
+  · obtain ⟨u,later,step⟩ := fair.2 t enabled
+    obtain ⟨v,bound,terminal⟩ := fair_terminal_from fair (u+1)
+    exact ⟨v,by omega,terminal⟩
+  · exact ⟨t,Nat.le_refl _,enabled⟩
+termination_by fuel jobs (trace t)
+decreasing_by
+  have decreased := decreases step
+  have bounded := rank u later
+  omega
+
+/-- Every fair stuttering execution reaches a maximal state and remains
+there. This upgrades finite productive histories to termination of a
+specified fair infinite observation trace. -/
+theorem fair_maximal {jobs : List (List (S × V))} {trace : Nat → State S V}
+    (fair : FairSchedule jobs trace) :
+    ∃ t, (¬∃ next, Step jobs (trace t) next) ∧ ∀ u≥t, trace u=trace t := by
+  obtain ⟨t,_,terminal⟩ := fair_terminal_from fair 0
+  refine ⟨t,terminal,?_⟩
+  intro u later
+  have after (distance : Nat) : trace (t+distance)=trace t := by
+    induction distance with
+    | zero => rfl
+    | succ i ih =>
+      rcases fair.1 (t+i) with same|step
+      · exact same.trans ih
+      · rw [ih] at step
+        exact (terminal ⟨_,step⟩).elim
+  rw [show u=t+(u-t) by omega]
+  exact after _
+
+/-- A fair normal ticket run with unique cell ownership joins with all
+assigned invocations retired and the complete publication ledger. -/
+theorem fair_join {jobs : List (List (S × V))} {workers} {trace : Nat → State S V}
+    (initial : Reach jobs workers (trace 0)) (fair : FairSchedule jobs trace)
+    (positive : 0<workers) (owns : (jobs.flatten.map Prod.fst).Nodup) :
+    ∃ t, ∀ u≥t, (trace u).counter=jobs.length+workers ∧ (trace u).live=[] ∧
+      Run jobs.length (writes jobs) jobs.length [] (trace u).cells := by
+  have reachable (t : Nat) : Reach jobs workers (trace t) := by
+    induction t with
+    | zero => exact initial
+    | succ t ih =>
+      rcases fair.1 t with same|step
+      · rw [same]
+        exact ih
+      · exact .next ih step
+  obtain ⟨t,terminal,stable⟩ := fair_maximal fair
+  refine ⟨t,fun u later => ?_⟩
+  rw [stable u later]
+  exact maximal_join (reachable t) positive owns terminal
 
 end ParallelCached.Tickets

@@ -27,14 +27,15 @@ def ordered(source, *fragments):
 
 
 def pinned_sources():
-    toolchain = HERE.parent / ".tools/aeneas/charon/charon"
     env = dict(os.environ, PATH=f"{Path.home()}/.cargo/bin:" + os.environ["PATH"])
     root = subprocess.check_output(
-        ["rustc", "--print", "sysroot"], cwd=toolchain, env=env, text=True
+        ["rustc", "+nightly-2026-09-17", "--print", "sysroot"], env=env, text=True
     ).strip()
     lib = Path(root, "lib/rustlib/src/rust/library/std/src")
     lock = compact((lib / "sync/once_lock.rs").read_text())
     for chain in [
+        ("pub const fn new() -> OnceLock<T>",
+         "once: Once::new(), value: UnsafeCell::new(MaybeUninit::uninit())"),
         (
             "pub fn set(&self, value: T)",
             "match self.try_insert(value) { Ok(_) => Ok(())",
@@ -61,15 +62,21 @@ def pinned_sources():
         ordered(lock, *chain)
     ordered(
         compact((lib / "sync/once.rs").read_text()),
+        "pub const fn new() -> Once { Once { inner: sys::Once::new() }}",
         "pub fn call_once_force<F>",
         "if self.inner.is_completed() {return;} let mut f = Some(f); self.inner.call(true, &mut |p| f.take().unwrap()(p));",
     )
     base = lib / "sys/sync/once"
-    for backend, atom, exchange, callbacks, read in [
+    for backend, atom, exchange, new, transitions, callbacks, read in [
         (
             "futex",
             "state_and_queued",
             "Release",
+            "Once { state_and_queued: Futex::new(INCOMPLETE) }",
+            ["let state = state_and_queued & STATE_MASK;",
+             "let queued = state_and_queued & QUEUED != 0;",
+             "INCOMPLETE | POISONED => { let next = RUNNING + if queued { QUEUED } else { 0 };",
+             "self.state_and_queued.compare_exchange_weak(state_and_queued, next,"],
             [
                 "set_state_to: Cell::new(COMPLETE)",
                 "f(&f_state); waiter_queue.set_state_on_drop_to = f_state.inner.set_state_to.get(); return;",
@@ -80,6 +87,10 @@ def pinned_sources():
             "queue",
             "state_and_queue",
             "AcqRel",
+            "Once { state_and_queue: AtomicPtr::new(ptr::without_provenance_mut(INCOMPLETE)) }",
+            ["let state = to_state(current);",
+             "POISONED | INCOMPLETE => {",
+             "self.state_and_queue.compare_exchange_weak(current, current.mask(QUEUE_MASK).wrapping_byte_add(RUNNING),"],
             [
                 "set_state_on_drop_to: Cell::new(ptr::without_provenance_mut(COMPLETE))",
                 "init(&init_state); waiter_queue.set_state_on_drop_to = init_state.inner.set_state_on_drop_to.get(); return;",
@@ -88,10 +99,20 @@ def pinned_sources():
         ),
     ]:
         source = compact((base / (backend + ".rs")).read_text())
+        for state, value in [("INCOMPLETE", 3), ("RUNNING", 1), ("COMPLETE", 0)]:
+            if not re.search(rf'const{state}:(?:Primitive|usize)=(?:0x)?{value};', source):
+                raise ValueError(f'{backend}: unexpected {state} word')
+        ordered(source, "pub const fn new() -> Once", new)
+        if backend == "futex":
+            ordered(source, "const QUEUED: Primitive = 4;", "const STATE_MASK: Primitive = 0b11;")
+        else:
+            ordered(source, "const STATE_MASK: usize = 0b11;", "const QUEUE_MASK: usize = !STATE_MASK;")
+            ordered(source, "fn to_state(current: StateAndQueue) -> usize { current.addr() & STATE_MASK }")
         ordered(
             source,
             "pub fn call(&self",
-            f"self.{atom}.compare_exchange_weak(",
+            f"self.{atom}.load(Acquire)",
+            *transitions,
             "Acquire, Acquire,",
             "continue;",
             *callbacks,
@@ -104,6 +125,7 @@ def pinned_sources():
         ordered(source, "pub fn is_completed(&self)", read)
     ordered(
         compact((base / "mod.rs").read_text()),
+        'all(target_os="windows",not(target_vendor="win7"))',
         'target_os="linux"',
         "mod futex;",
         'target_family="unix"',

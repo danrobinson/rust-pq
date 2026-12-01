@@ -1,11 +1,23 @@
 """Instantiate the generated signer with the native kernels used in the checked public path."""
 
 import re
+from pathlib import Path
 
+from worker_barrier import certified_phase1_witness
 from worker_control import completion_witness, control_witness, runtime_witness
 from worker_copy import copy_witness
+from worker_dispatch_receipt import dispatch_receipt_witness
 from worker_effects import effects_witness
+from worker_launch_signature import launch_signature
+from worker_native_rows import native_rows_witness
+from worker_pool_call import pool_call_witness
+from worker_reducer_snapshot import reducer_snapshot
 from worker_reducer_values import REDUCER_VALUES
+from worker_prehash import prehash_source
+from worker_public import public_signer
+from worker_setup import NATIVE_SETUP, setup_witness
+from worker_setup_fors import fors_actions
+from worker_ticket_budget import budget_witness
 
 # External functions reside one namespace above the generated Rust definitions.
 # A separate namespace lets Lean import those definitions together with the
@@ -212,6 +224,32 @@ end slhdsa
     )
 
 
+def row_feature_witness(target):
+    proof = "intro item _; cases tag : item.kind <;> simp [RowFeature,tag]"
+    if target == "x86_64-unknown-linux-gnu":
+        proof = """obtain ⟨initial,prefixOk,f⟩ := WorkerSetup.prepared_xmss_prefix p valid md tree leaf bound pol d built
+  have enabled (on : shake.batch.available N=ok true) : ∀ item, RowFeature item := by
+    change _root_.slhdsa.ShakeBatch.X86.available N=ok true at on
+    rw [_root_.slhdsa.ShakeBatch.X86.available_spec _ valid] at on
+    have feature := Result.ok_injective on
+    intro item;cases tag : item.kind <;> simp [RowFeature,tag,feature]
+  cases pol with
+  | eight => exact fun item _ => enabled f.1 item
+  | vertical => exact fun item _ => enabled f.1 item
+  | scalar =>
+    obtain ⟨sub,call⟩ := f
+    have tags := WorkerSetup.scalar_forest_tags call prefixOk.scalar_tags
+    intro item mem
+    have row := tags item mem
+    cases tag : item.kind <;> simp_all [RowFeature,WorkerSetup.ScalarKind]"""
+    return (
+        Path(__file__)
+        .with_name("worker-row-feature.lean")
+        .read_text()
+        .replace("TARGET_PROOF", proof)
+    )
+
+
 def native_package(package, target):
     host, machine, perm, wide = TARGET[target]
     bindings = dict(BINDINGS)
@@ -226,16 +264,39 @@ def native_package(package, target):
     extracted_imports = [
         line for line in effects.splitlines() if line.startswith("import Parallel.")
     ]
+    prehash_imports, prehash = prehash_source()
     source = [
+        *prehash_imports,
         "import Parallel.WorkerCrypto",
+        "import Parallel.WorkerPeerSession",
+        "import Parallel.WorkerDispatchNodes",
+        "import Parallel.WorkerMixedProgress",
+        "import Parallel.WorkerWotsProgress",
+        "import Parallel.WorkerReducerPublish",
+        "import Parallel.WorkerSetup",
+        "import Parallel.WorkerFrozenLoop",
+        "import Parallel.WorkerSplitCut",
+        "import Parallel.WorkerReducerCut",
+        "import Parallel.WorkerFacade",
+        "import Parallel.WidthEightRoundTrip",
+        "import Shakebatch.WidthThreeNative",
+        "import Parallel.ForsCover",
+        "import Parallel.ForsMetaMerge",
         "import Parallel.WorkerIterators",
+        "import Parallel.WorkerAllocationRows",
+        "import Parallel.WorkerJoinedPool",
+        "import Parallel.WorkerReducerProgress",
+        "import Parallel.KeygenProgram",
         "import Parallel.WorkerPoolRuntime",
         "import Parallel.WorkerWotsHistory",
         "import Parallel.WorkerCounterSafety",
+        "import Parallel.WorkerDispatchWrites",
         *extracted_imports,
         "import Parallel.WorkerActualReturn",
         "set_option linter.unusedSectionVars false",
         "set_option linter.ambiguousOpen false",
+        prehash,
+        Path(__file__).with_name("worker-prehash-request.lean").read_text(),
         "namespace NativeSigner",
         "noncomputable section",
         "set_option linter.concreteInstances false",
@@ -277,18 +338,72 @@ def native_package(package, target):
         (
             copy_witness(generated),
             ticket_witness(generated),
+            setup_witness(generated),
+            NATIVE_SETUP,
+            Path(__file__).with_name("worker-setup-xmss.lean").read_text(),
+            pool_call_witness(generated),
+            Path(__file__).with_name("worker-setup-xmss-jobs.lean").read_text(),
+            fors_actions(generated),
+            Path(__file__).with_name("worker-setup-fors.lean").read_text(),
+            Path(__file__).with_name("worker-prepared-tickets.lean").read_text(),
+            Path(__file__).with_name("worker-xmss-prefix.lean").read_text(),
+            Path(__file__).with_name("worker-scalar-tags.lean").read_text(),
+            budget_witness(generated),
             local_effects,
             "end",
             control_witness(generated),
             runtime_witness(generated),
+            dispatch_receipt_witness(generated),
+            certified_phase1_witness(generated),
+            Path(__file__).with_name("worker-node-positions.lean").read_text(),
+            Path(__file__).with_name("worker-eight-low-ownership.lean").read_text(),
+            native_rows_witness(generated, target, machine, perm, wide),
+            Path(__file__).with_name("worker-fors-field-ownership.lean").read_text(),
+            row_feature_witness(target),
+            Path(__file__).with_name("worker-wots-entry.lean").read_text(),
+            Path(__file__).with_name("worker-release-signature.lean").read_text(),
+            "#print axioms NativeSigner.slhdsa.WorkerEffects.mixed_phase1_join",
+            "#print axioms NativeSigner.slhdsa.WorkerEffects.mixed_callback_join",
+            "#print axioms NativeSigner.slhdsa.WorkerEffects.dispatch_return_publications",
+            "#print axioms NativeSigner.slhdsa.WorkerEffects.dispatch_reference_visible",
             completion_witness(),
             NATIVE_SCHEDULE,
             REDUCER_VALUES,
+            reducer_snapshot(generated, target),
+            Path(__file__).with_name("worker-output-progress.lean").read_text(),
+            Path(__file__).with_name("worker-key-partition.lean").read_text(),
+            Path(__file__)
+            .with_name("worker-mixed-progress.lean")
+            .read_text()
+            .replace(
+                "FEATURE_ARG", "feature" if target == "x86_64-unknown-linux-gnu" else ""
+            ),
+            Path(__file__)
+            .with_name("worker-callback-signature.lean")
+            .read_text()
+            .replace(
+                "SORTED_FEATURES",
+                "(fun i hi => features i (perm.mem_iff.mp hi))"
+                if target == "x86_64-unknown-linux-gnu"
+                else "",
+            ),
+            launch_signature(generated),
+            Path(__file__).with_name("worker-caller-start.lean").read_text(),
+            public_signer(target),
             "end",
             "end NativeSigner",
         )
     )
-    return "\n".join(source)
+    # Print dependencies at the root so Lean identifies each external by its
+    # fully qualified name, independent of the witness's local namespace.
+    transcript = []
+    audits = []
+    for line in "\n".join(source).splitlines():
+        if line.startswith("#print axioms NativeSigner."):
+            audits.append(line)
+        else:
+            transcript.append(line)
+    return "\n".join(transcript + audits)
 
 
 NATIVE_SCHEDULE = """

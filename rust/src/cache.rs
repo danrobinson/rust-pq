@@ -2037,11 +2037,7 @@ impl<const N: usize> TopTreeCache<N> {
                 shake_ops::internal_digest(p, &sk_prf, &pk_seed, &pk_root, addrnd, m)
             }
         };
-        let d2_hit = if self.layer_d2.is_empty() {
-            None
-        } else {
-            self.lookup_d2(Self::layer_d2_tree_index(p, &digest))
-        };
+        let d2_hit = self.lookup_digest_layer(p, &digest);
         match self.family {
             HashFamily::Sha2 => sha2_ops::sign_from_digest(
                 p,

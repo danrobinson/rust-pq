@@ -1,0 +1,23 @@
+C PoolJoinWithdrawal
+{ [remaining] = 2; [armed] = 0; }
+
+P0(atomic_int *armed, atomic_int *remaining) {
+  int locked = -1;
+  atomic_store_explicit(armed, 1, memory_order_seq_cst);
+  int checked = atomic_load_explicit(remaining, memory_order_seq_cst);
+  int word = checked;
+  if (checked >= 2) {
+    locked = atomic_load_explicit(remaining, memory_order_acquire);
+    word = locked;
+  }
+  if (word < 2) {
+    atomic_store_explicit(armed, 0, memory_order_relaxed);
+  }
+}
+
+P1(atomic_int *remaining, atomic_int *armed) {
+  int old = atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst);
+  int flag = atomic_load_explicit(armed, memory_order_seq_cst);
+}
+
+exists (0:checked=2 /\ 0:locked=2 /\ 1:old=2 /\ 1:flag=0)

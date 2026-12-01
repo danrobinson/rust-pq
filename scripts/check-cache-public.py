@@ -11,7 +11,14 @@ OPS = ("sign_cached", "sign_deterministic_cached", "sign_cached_mut", "sign_dete
 SETS = tuple(f"{family}_{bits}{speed}" for family in ("sha2", "shake")
              for bits in (128, 192, 256) for speed in ("s", "f"))
 STARTS = tuple("crate::cache::" + prefix + name
-               for prefix in ("", *(s + "::" for s in SETS)) for name in OPS)
+               for prefix in ("", *(s + "::" for s in SETS)) for name in OPS) + (
+    "crate::cache::TopTreeCache::sign_internal_mut",
+    *(f"crate::cache::{s}::sign_internal_cached" for s in SETS),
+)
+RAW_CALLERS = (
+    "cache.TopTreeCache.sign_internal", "cache.TopTreeCache.sign_internal_mut",
+    "cache.sha2_ops.internal_digest", "cache.shake_ops.internal_digest",
+)
 CUTS = tuple("crate::" + name for name in (
     "cache::sha2_ops::sign_from_digest", "cache::shake_ops::sign_from_digest",
     "cache::lookup_cached_index", "cache::tree_root", "shake256", "slh::message::randomizer",
@@ -26,13 +33,78 @@ EXTERNALS = {"cache.sha2_ops.sign_from_digest", "cache.shake_ops.sign_from_diges
              "cache.shake_ops.build_xmss_tree"}
 
 
-def typed_check(native, source, scratch):
-    """Compile the extracted 48 array-typed wrappers and prove each forwards to its FIPS entry."""
+def parallel_bindings(source):
+    """Connect the original public method bodies to the parallel signer models."""
+    names = {"sign": "sourceRead", "sign_deterministic": "sourceReadDet",
+             "sign_mut": "sourceMut", "sign_deterministic_mut": "sourceMutDet"}
+    code = []
+    for old, name in names.items():
+        full = "cache.TopTreeCache." + old
+        body = source[full].replace(f"def {full}\n", f"def {name}\n", 1)
+        binders = "[Builders N] " if old.endswith("_mut") else ""
+        body = body.replace("{N : Std.Usize} ", f"{{N : Std.Usize}} {binders}(signer : DigestSigner N) ", 1)
+        for method, replacement in (("sign", "sourceRead"), ("sign_mut", "sourceMut")):
+            body = body.replace(f"cache.TopTreeCache.{method} self", f"{replacement} signer self")
+        body = body.replace("cache.sha2_ops.sign_from_digest p", "signer .Sha2 p")
+        body = body.replace("cache.shake_ops.sign_from_digest p", "signer .Shake p")
+        body = body.replace("cache.TopTreeCache.lookup_or_populate_d2",
+                            "CacheopsRust.Public.cache.TopTreeCache.lookup_or_populate_d2")
+        code.append(body)
+    code.append("""section
+variable {N : Usize} [slhdsa.ShakeBatch.Machine]
+open CacheopsRust.cache.parallelSign
+
+theorem source_read_eq (rt : CacheRuntime N) (simd : Bool)
+    (p : params.Params) (c : CacheopsRust.cache.TopTreeCache N) (m ctx sk : Slice U8) (rnd : Array U8 N) :
+    sourceRead (parallelDigestSigner rt simd) c p m ctx sk rnd = signParallelCached rt simd p c m ctx sk rnd := by
+  cases c with
+  | mk family h d s t l cap =>
+    cases family <;> simp only [sourceRead,signParallelCached,digestFor,Std.bind_assoc,bind_tc_eq,bind_ok]
+    all_goals rfl
+
+theorem source_read_det_eq (rt : CacheRuntime N) (simd : Bool)
+    (p : params.Params) (c : CacheopsRust.cache.TopTreeCache N) (m ctx sk : Slice U8) :
+    sourceReadDet (parallelDigestSigner rt simd) c p m ctx sk = signParallelDeterministicCached rt simd p c m ctx sk := by
+  simp only [sourceReadDet,signParallelDeterministicCached,source_read_eq]
+  rfl
+
+private theorem source_mut_finish (signer : DigestSigner N) (p : params.Params)
+    (next : CacheopsRust.cache.TopTreeCache N) (k seed r : Array U8 N) (digest : Slice U8)
+    (hit : Option (Slice (Array U8 N))) :
+    (match next.family with
+    | .Sha2 => Std.bind (signer .Sha2 p k seed r digest next.top_tree.deref hit) (fun sig => ok (some sig,next))
+    | .Shake => Std.bind (signer .Shake p k seed r digest next.top_tree.deref hit) (fun sig => ok (some sig,next))) =
+    Std.bind (signer next.family p k seed r digest next.top_tree.deref hit) (fun sig => ok (some sig,next)) := by
+  cases next.family <;> rfl
+
+theorem source_mut_eq [Builders N] (signer : DigestSigner N)
+    (p : params.Params) (c : CacheopsRust.cache.TopTreeCache N) (m ctx sk : Slice U8) (rnd : Array U8 N) :
+    sourceMut signer c p m ctx sk rnd = signMutWith signer p c m ctx sk rnd := by
+  cases c with
+  | mk family h d s t l cap =>
+    cases family <;> simp only [sourceMut,signMutWith,digestFor,Std.bind_assoc,bind_tc_eq,bind_ok,uncurry,
+      source_mut_finish]
+    all_goals rfl
+
+theorem source_mut_det_eq [Builders N] (signer : DigestSigner N)
+    (p : params.Params) (c : CacheopsRust.cache.TopTreeCache N) (m ctx sk : Slice U8) :
+    sourceMutDet signer c p m ctx sk = signDetMutWith signer p c m ctx sk := by
+  simp only [sourceMutDet,signDetMutWith,source_mut_eq]
+  rfl
+end""")
+    return code
+
+
+def typed_check(native, source, scratch, *, parallel):
+    """Compile the extracted array-typed wrappers and prove each forwards to its FIPS entry."""
     std = shared["generated_declarations"](ROOT / "lean/Slhdsa/Funs.lean", "slhdsa")
     checked = {}
-    code = ["import Cachepath.PlatformPortable", "open Aeneas Aeneas.Std Result ControlFlow Error",
+    code = ["import Cachepath.PlatformPortable", "import Cachepath.RawProgram",
+            "open Aeneas Aeneas.Std Result ControlFlow Error",
             "namespace CacheopsRust.Public.Typed", "set_option linter.concreteInstances false",
             "set_option linter.unnecessarySeqFocus false", "set_option linter.unusedTactic false", "variable [backend : Closed.Backend]"]
+    if parallel:
+        code.insert(2, "import Parallel.CachePublicRuntime")
     code.extend(f"abbrev width{n} := {n}#usize" for n in (16, 24, 32, 64, 96, 128))
     guards = ("cache.HashFamily.Insts.CoreCmpPartialEqHashFamily.eq", "cache.TopTreeCache.assert_family")
     for name in guards:
@@ -84,6 +156,25 @@ def typed_check(native, source, scratch):
                 CacheopsRust.Public.cache.{op} {instance} m ctx sk.to_slice {arg} c := by
               simp only [{name}, guard c _ hf, bind_ok, lift] <;> rfl""")
             checked[name] = native[name]
+        raw = f"cache.{param}.sign_internal_cached"
+        body = source[raw].replace("  (m :", f"  (sign : DigestSigner width{n}) (m :", 1)
+        body = body.replace("(cache : cache.TopTreeCache ", "(cache : CacheopsRust.cache.TopTreeCache ")
+        body = body.replace("cache.TopTreeCache.assert_family cache",
+                            "CacheopsRust.Public.Typed.cache.TopTreeCache.assert_family cache")
+        body = body.replace("cache.HashFamily.", "CacheopsRust.cache.HashFamily.")
+        body = body.replace("cache.TopTreeCache.sign_internal cache",
+                            "CacheopsRust.Public.cache.TopTreeCache.sign_internal sign cache")
+        code.append(body)
+        f = "Sha2" if family == "sha2" else "Shake"
+        code.append(f"""theorem {param}_sign_internal_cached_eq (sign : DigestSigner width{n})
+            (m : Slice U8) (sk : Array U8 width{4*n}) (rnd : Array U8 width{n})
+            (c : CacheopsRust.cache.TopTreeCache width{n}) (hf : c.family = .{f}) :
+            {raw} sign m sk rnd c =
+            CacheopsRust.Public.cache.TopTreeCache.sign_internal sign c {instance} m sk.to_slice rnd := by
+          simp only [{raw}, guard c _ hf, bind_ok, lift] <;> rfl""")
+        checked[raw] = native[raw]
+    if parallel:
+        code.extend(parallel_bindings(source))
     code.append("end CacheopsRust.Public.Typed")
     audit = scratch / "Typed.lean"
     audit.write_text("\n\n".join(code))
@@ -91,8 +182,8 @@ def typed_check(native, source, scratch):
     return checked
 
 
-def check(target, scratch, *, crate=None):
-    output = shared["extract_target"](target, scratch, STARTS, CUTS, crate=crate)
+def check(target, scratch, *, crate=None, features="platform-sha2"):
+    output = shared["extract_target"](target, scratch, STARTS, CUTS, crate=crate, features=features)
     template = (output / "FunsExternal_Template.lean").read_text()
     actual = set(re.findall(r"(?m)^axiom ([^ :\n]+)", template))
     if actual != EXTERNALS:
@@ -107,6 +198,15 @@ def check(target, scratch, *, crate=None):
     local = {m[1]: " ".join(m[0].split()) for m in
              re.finditer(r"(?ms)^def (\S+)\n.*?(?=\n\n)", program)}
     checked.update(local)
+    raw_program = {m[1]: " ".join(m[0].split()) for m in
+                   re.finditer(r"(?ms)^def (\S+)\n.*?(?=\n\n)", (LEAN / "Cachepath/RawProgram.lean").read_text())}
+    for name in RAW_CALLERS:
+        body = raw_program[name].replace(" [Builders N]", "").replace(" (sign : DigestSigner N)", "")
+        body = body.replace("CacheopsRust.Public.cache.TopTreeCache.lookup_or_populate_d2",
+                            "cache.TopTreeCache.lookup_or_populate_d2")
+        body = body.replace("sign .Sha2 p", "cache.sha2_ops.sign_from_digest p")
+        body = body.replace("sign .Shake p", "cache.shake_ops.sign_from_digest p")
+        checked[name] = body
     native = parse(output / "Funs.lean", "CacheopsRust", strict=True)
     raw = shared["facade"]["common"]
     source = {m[1]: item for item in raw["declarations"](raw["body"](output / "Funs.lean", "CacheopsRust"))
@@ -123,10 +223,10 @@ def check(target, scratch, *, crate=None):
         if name not in native:
             raise ValueError(f"missing public signer declaration {name}")
     # Detect a changed generic caller before instantiating its typed wrappers.
-    for name in (*local, "cache.TopTreeCache.lookup_or_populate_d2"):
+    for name in (*local, "cache.TopTreeCache.lookup_or_populate_d2", *RAW_CALLERS):
         if native[name] != checked[name]:
             raise ValueError(f"public signer declaration differs on {target}: {name}")
-    checked.update(typed_check(native, source, scratch))
+    checked.update(typed_check(native, source, scratch, parallel="parallel" in features.split(",")))
     for name, value in native.items():
         if value != checked.get(name):
             raise ValueError(f"public signer declaration differs on {target}: {name}")
@@ -160,8 +260,8 @@ def negative_control():
 
 
 if __name__ == "__main__":
-    shared["facade"]["run"](["lake", "build", "Cachepath.PlatformPortable"], LEAN)
-    for target in (*shared["facade"]["TARGETS"], "riscv64gc-unknown-none-elf"):
+    shared["facade"]["run"](["lake", "build", "Cachepath.PlatformPortable", "Cachepath.RawProgram"], LEAN)
+    for target in (*shared["facade"]["TARGETS"], *shared["facade"]["PORTABLE_TARGETS"]):
         with tempfile.TemporaryDirectory() as tmp:
             check(target, Path(tmp))
 

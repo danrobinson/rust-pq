@@ -278,6 +278,7 @@ def check_target(prod, crate, tagged, tmp, target):
             target,
         ],
         cwd=tagged,
+        env={**os.environ, "CARGO_TARGET_DIR": str(tmp / "charon-target")},
         check=True,
     )
     subprocess.run(
@@ -484,7 +485,7 @@ def check_witnesses(package, env, target):
     generated = (package / "Funs.lean").read_text()
     witnesses = [
         iteration_witness(generated, package.name) + allocation_witness(generated),
-        "import Parallel.WorkerDispatchWrites\nimport Parallel.WorkerPhaseOne\nimport Parallel.WorkerWotsLoop\nimport Parallel.WorkerPoolRuntime\nimport Parallel.WorkerCounterSafety\n"
+        "import Parallel.WorkerMixedCallback\nimport Parallel.WorkerDispatchWrites\nimport Parallel.WorkerPhaseOne\nimport Parallel.WorkerWotsLoop\nimport Parallel.WorkerPoolRuntime\nimport Parallel.WorkerCounterSafety\n"
         + effects_witness(generated, package.name)
         + control_witness(generated)
         + runtime_witness(generated)
@@ -521,6 +522,93 @@ def check_witnesses(package, env, target):
                 re.MULTILINE,
             )
             allowed = {"propext", "Classical.choice", "Quot.sound"}
+            if theorem in {
+                "NativeSigner.slhdsa.WorkerEffects.planner_of_forest",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_inputs",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_ticket_chain",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_xmss",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_forest",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_xmss_prefix",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_ticket_budget",
+                "NativeSigner.slhdsa.WorkerSetup.prepared_ticket_room",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_row_features",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_eight_low",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_reducer_fields",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_split_children",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_row_shapes",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_key_count",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_key_partition",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_split_available",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_job_receipts",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_reducer_reachable",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_reducer_inputs",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_ticket_ownership",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_fors_fields",
+                "NativeSigner.slhdsa.WorkerEffects.prepared_callback_signature",
+            }:
+                # The actual planner obtains its starting worker count from the pool.
+                allowed.add("NativeSigner.pool.available_threads")
+            source_returns = {
+                "NativeSigner.slhdsa.WorkerEffects.started_signature",
+                "NativeSigner.slhdsa.WorkerEffects.started_returns",
+                "NativeSigner.slhdsa.WorkerEffects.started_returns_for_pool",
+                "NativeSigner.slhdsa.WorkerEffects.internal_normal",
+                "NativeSigner.slhdsa.WorkerEffects.context_normal",
+                "NativeSigner.slhdsa.WorkerEffects.pure_request_normal",
+                "NativeSigner.slhdsa.WorkerEffects.setup_returns",
+                "NativeSigner.slhdsa.WorkerEffects.peer_session_of_runtime",
+                "NativeSigner.slhdsa.WorkerEffects.public_mode_session_of_runtime",
+                "NativeSigner.slhdsa.WorkerEffects.pure_session_of_runtime",
+                "NativeSigner.slhdsa.WorkerEffects.hash_session_of_runtime",
+                "NativeSigner.slhdsa.WorkerEffects.setup_of_planner",
+                "NativeSigner.slhdsa.WorkerEffects.setup_single_thread",
+                "NativeSigner.slhdsa.WorkerEffects.physical_session_normal",
+                "NativeSigner.slhdsa.WorkerEffects.hashed_request_exists",
+                "NativeSigner.slhdsa.WorkerEffects.prehashed_request_exists",
+                "NativeSigner.slhdsa.WorkerEffects.physical_hash_session",
+                "NativeSigner.slhdsa.WorkerEffects.physical_session_exists",
+                "NativeSigner.slhdsa.WorkerEffects.physical_session_rejects",
+                "NativeSigner.slhdsa.WorkerEffects.prehashed_request_normal",
+                "NativeSigner.slhdsa.WorkerEffects.hashed_request_normal",
+                "NativeSigner.slhdsa.WorkerEffects.signRun_spec",
+                "NativeSigner.slhdsa.WorkerEffects.signer_factors",
+            }
+            if theorem in source_returns:
+                # These constants occur in the type of the actual source
+                # preparation, allocator, sorter and captured closure.
+                allowed.update(
+                    "NativeSigner." + name
+                    for name in (
+                        "pool.available_threads",
+                        "core.slice.Slice.sort_unstable_by",
+                        "core.sync.atomic.Atomic",
+                        "core.sync.atomic.private.Align1",
+                        "core.sync.atomic.private.Align8",
+                        "core.sync.atomic.AtomicU8Align1U8.new",
+                        "core.sync.atomic.AtomicUsizeAlign8Usize.new",
+                        "std.sync.once_lock.OnceLock",
+                        "std.sync.once_lock.OnceLock.new",
+                        "std.sync.poison.mutex.Mutex",
+                        "std.sync.poison.mutex.Mutex.new",
+                        "std.sync.poison.condvar.Condvar",
+                        "std.sync.poison.condvar.Condvar.new",
+                    )
+                )
+            if theorem == "NativeSigner.slhdsa.WorkerEffects.signer_factors":
+                # Source erasure names the original opaque pool and cell
+                # calls. The semantic signature theorem interprets them.
+                allowed.update(
+                    "NativeSigner." + name
+                    for name in (
+                        "pool.execute",
+                        "shake.slh.parallel.publish",
+                        "shake.slh.parallel.reduce_tree",
+                        "shake.slh.parallel.wait",
+                        "core.sync.atomic.AtomicUsizeAlign8Usize.fetch_add",
+                        "std.sync.once_lock.OnceLock.get",
+                        "std.sync.once_lock.OnceLock.set",
+                    )
+                )
             require(
                 len(reports) == 1
                 and {a.strip() for a in reports[0].split(",") if a.strip()} <= allowed,
@@ -548,14 +636,32 @@ def main():
             "Parallel.WorkerFetchPublic",
             "Parallel.WorkerIteration",
             "Parallel.WorkerPoolRuntime",
+            "Parallel.PoolFairDispatch",
             "Parallel.WorkerCounterSafety",
             "Parallel.WorkerDispatchWrites",
+            "Parallel.WorkerDispatchNodes",
+            "Parallel.WorkerMixedProgress",
+            "Parallel.WorkerWotsProgress",
+            "Parallel.WorkerReducerPublish",
             "Parallel.WorkerPhaseOne",
             "Parallel.WorkerScalarLow",
             "Parallel.WorkerScatterHeap",
             "Parallel.WorkerIterators",
+            "Parallel.WorkerAllocationRows",
+            "Parallel.WorkerJoinedPool",
+            "Parallel.WorkerReducerProgress",
             "Parallel.WorkerActualReturn",
+            "Parallel.WorkerSetup",
             "Parallel.WorkerCrypto",
+            "Parallel.WorkerPeerSession",
+            "Parallel.WorkerFrozenLoop",
+            "Parallel.WorkerSplitCut",
+            "Parallel.WorkerReducerCut",
+            "Parallel.WorkerFacade",
+            "Parallel.WidthEightRoundTrip",
+            "Shakebatch.WidthThreeNative",
+            "Parallel.ForsCover",
+            "Parallel.ForsMetaMerge",
             "Parallel.WorkerWotsHistory",
             "Parallel.WorkerPrepared",
         ],
@@ -610,6 +716,14 @@ def main():
             "ParallelWorkerPool." + name
             for name in ("exact_callbacks", "dispatched_steps", "caller_only")
         ],
+    )
+    common["facade"]["audit_theorems"](
+        "Parallel.PoolFairDispatch",
+        ["ParallelWorkerPool.fair_dispatch"],
+    )
+    common["facade"]["audit_theorems"](
+        "Parallel.WorkerJoinedPool",
+        ["ParallelWorkerPool.Returned.callbacks", "ParallelWorkerPool.Returned.of_steps"],
     )
     common["facade"]["audit_theorems"](
         "Parallel.WorkerWaitHeap",
@@ -668,7 +782,8 @@ def main():
         ],
     )
     common["facade"]["audit_theorems"](
-        "Parallel.WorkerDispatchWrites", ["ParallelDispatchWrites.RecordedJob.completed"]
+        "Parallel.WorkerDispatchWrites",
+        ["ParallelDispatchWrites.RecordedJob.completed"],
     )
     common["facade"]["audit_theorems"](
         "Parallel.WorkerPhaseOne",

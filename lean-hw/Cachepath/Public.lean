@@ -32,7 +32,7 @@ def optionalLayer {N : Usize} (p : CacheopsRust.params.Params) (c : CacheopsRust
       (layerAdrs (p.d.val - 2) (Spec.digestTree (familyParams p c.family) (bytes digest.val) >>>
         ((p.d.val - 2) * p.hp.val)))
 
-private theorem layer_lookup {N : Usize} (p : CacheopsRust.params.Params) (hp : PN (toSlhParams p) N)
+theorem layer_lookup {N : Usize} (p : CacheopsRust.params.Params) (hp : PN (toSlhParams p) N)
     (c : CacheopsRust.cache.TopTreeCache N) (sk seed : Array U8 N) (digest : Slice U8)
     (hl : digest.length = p.m.val)
     (hc : CacheValid c (familyParams p c.family) (bytes sk.val) (bytes seed.val)) :

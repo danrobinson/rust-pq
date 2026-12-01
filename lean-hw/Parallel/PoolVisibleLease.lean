@@ -52,6 +52,16 @@ private theorem older_write {epochs : (e : Nat) → Epoch e} (co : Coherent epoc
   · have bad := forward no
     cases clear <;> simp [op,rank,CellAccess.event] at bad <;> omega
 
+/-- The current installation satisfies the visibility rule: no other job
+write can occur strictly between it and this helper's read. -/
+theorem install_visible (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e w : Nat)
+    (assigned : w < (epochs e).workers) : Visible epochs (.copyJob e w) (some (.install e)) := by
+  refine ⟨(borrow_lifetime epochs co e w assigned).1,?_⟩
+  intro middle before after
+  have lo := forward before
+  have hi := forward after
+  cases middle <;> simp [Write.event,rank] at lo hi <;> omega
+
 theorem visible_source (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e w : Nat)
     (assigned : w < (epochs e).workers) (source : Option Write)
     (seen : Visible epochs (.copyJob e w) source) : source=some (.install e) := by

@@ -30,12 +30,12 @@ theorem Segment.read {p : Program (Shared N) A} {v : A} (read : Reads base p v)
 
 /-- The source OnceLock.set followed by Result.expect is the checked
 publication primitive; the occupied-target branch cannot return. -/
-theorem Segment.store {N T B} {base : Shared N} (ref : Physical N T) (v : T) (d : core.fmt.Debug T)
-    (msg : Str) (p tail : Program (Shared N) B) {ws} (rest : Segment base tail p ws) :
-    Segment base tail (do
-      let answer ← (ParallelWorkerCounterSafety.set ref v).raw
-      let _ ← liftM (core.result.Result.expect d answer msg)
-      p) (⟨ref.key,ref.payloadType.symm ▸ v⟩::ws) := by
+theorem checkedStore_eq {N T B} (ref : Physical N T) (v : T) (d : core.fmt.Debug T)
+    (msg : Str) (p : Program (Shared N) B) :
+    (do let answer ← (ParallelWorkerCounterSafety.set ref v).raw
+        let _ ← liftM (core.result.Result.expect d answer msg)
+        p) = ITree.vis (E:=effects (Shared N)) (.atomic (put ref.key (ref.payloadType.symm ▸ v)))
+          (fun h => match h.cells ref.key with | none => p | some _ => liftResult (fail .panic)) := by
   let w : Publication N := ⟨ref.key, ref.payloadType.symm ▸ v⟩
   have done := (checkedSet ref v d msg).sound 0 [w] () (receipt_checkedSet ref v d msg 0)
   rw [live_checkedSet,raw_bind] at done
@@ -47,7 +47,6 @@ theorem Segment.store {N T B} {base : Shared N} (ref : Physical N T) (v : T) (d 
   rw [combined]
   unfold action
   rw [vis_bind]
-  convert Segment.put w p rest using 1
   congr 1
   funext h
   cases state : h.cells w.key with
@@ -55,6 +54,17 @@ theorem Segment.store {N T B} {base : Shared N} (ref : Physical N T) (v : T) (d 
   | some v =>
     simp only [liftResult,Result.match.fail,vis_bind]
     congr 1; funext x; cases x
+
+theorem Segment.store {N T B} {base : Shared N} (ref : Physical N T) (v : T) (d : core.fmt.Debug T)
+    (msg : Str) (p tail : Program (Shared N) B) {ws} (rest : Segment base tail p ws) :
+    Segment base tail (do
+      let answer ← (ParallelWorkerCounterSafety.set ref v).raw
+      let _ ← liftM (core.result.Result.expect d answer msg)
+      p) (⟨ref.key,ref.payloadType.symm ▸ v⟩::ws) := by
+  rw [checkedStore_eq]
+  convert Segment.put ⟨ref.key,ref.payloadType.symm ▸ v⟩ p rest using 1
+  congr 1; funext h
+  cases eq : h.cells ref.key <;> rfl
 
 def Cut (h : Shared N) (xs : List (Program (Shared N) A)) (last : Shared N)
     (out : List (Program (Shared N) A)) (tail : Program (Shared N) A) (ws : List (Publication N)) :=

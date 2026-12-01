@@ -84,7 +84,7 @@ end Replay"""
 if __name__ == "__main__":
     module = "Cachepath.NativeVerify.WotsDispatch"
     facade["run"](["lake", "build", module], lean)
-    for target in facade["TARGETS"]:
+    for target in facade["NATIVE_VERIFY_TARGETS"]:
         with tempfile.TemporaryDirectory() as tmp:
             validate(facade["extract"]("rust", target, "Wots", Path(tmp), roots, cuts), target)
             check_dispatch(target, Path(tmp))

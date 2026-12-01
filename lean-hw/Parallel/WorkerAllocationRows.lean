@@ -96,4 +96,46 @@ theorem allocationRows {T : Type} (it : core.iter.traits.iterator.Iterator CellR
     cases Result.ok_injective get
     exact valid ▸ Nat.le_of_not_gt live
 
+/-- Consume the mapped allocation range to exhaustion. Each iteration calls
+the constructor once and advances the actual usize iterator. -/
+private theorem finishAllocation {T : Type} (it : core.iter.traits.iterator.Iterator CellRange T)
+    (f : core.ops.function.FnMut Unit Usize T)
+    (same : it.next = next (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize) f)
+    (r : core.ops.range.Range Usize) (acc : List T)
+    (created : ∀ i : Usize, i.val<r.end.val → ∃ v, f.call_mut () i=ok (v,())) :
+    ∃ xs, alloc.vec.FromIteratorVec.iterToList it ⟨r,()⟩ acc=ok xs ∧
+      xs.length=acc.length+(r.end.val-r.start.val) := by
+  rw [alloc.vec.FromIteratorVec.iterToList]
+  simp only [same,next]
+  by_cases live : r.start.val<r.end.val
+  · obtain ⟨⟨_,tail⟩,read,item,inc,last⟩ := slhdsa.spec_imp_exists
+      (core.iter.range.IteratorRange.next_Usize_some_spec r live)
+    obtain ⟨v,made⟩ := created r.start live
+    obtain ⟨xs,rest,length⟩ := finishAllocation it f same tail (v::acc) (fun i hi => created i (last ▸ hi))
+    refine ⟨xs,?_,?_⟩
+    · simp only [core.iter.traits.iterator.IteratorRange,read,item,bind_ok,made,uncurry]
+      exact rest
+    · simp only [List.length_cons] at length
+      rw [last] at length
+      omega
+  · obtain ⟨⟨_,tail⟩,read,item,_⟩ := slhdsa.spec_imp_exists
+      (core.iter.range.IteratorRange.next_Usize_none_spec r (by omega))
+    exact ⟨acc.reverse,by simp [core.iter.traits.iterator.IteratorRange,read,item],by simp;omega⟩
+termination_by r.end.val-r.start.val
+decreasing_by rw [last,inc];omega
+
+theorem allocationReturns {T : Type} (it : core.iter.traits.iterator.Iterator CellRange T)
+    (f : core.ops.function.FnMut Unit Usize T)
+    (same : it.next = next (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize) f)
+    (len : Usize) (created : ∀ i : Usize, i.val<len.val → ∃ v, f.call_mut () i=ok (v,())) :
+    ∃ out, core.iter.traits.iterator.Iterator.collect.default it (core.iter.traits.collect.FromIteratorVec T)
+      ⟨⟨0#usize,len⟩,()⟩ = ok out ∧ out.length=len.val := by
+  obtain ⟨xs,done,size⟩ := finishAllocation it f same ⟨0#usize,len⟩ [] created
+  have exactSize : xs.length=len.val := by simpa using size
+  have fits : xs.length≤Usize.max := by rw [exactSize]; scalar_tac
+  refine ⟨alloc.vec.Vec.from xs fits,?_,by simpa only [alloc.vec.Vec.length,alloc.vec.Vec.from_val] using exactSize⟩
+  simp only [core.iter.traits.iterator.Iterator.collect.default,core.iter.traits.collect.FromIteratorVec,
+    alloc.vec.FromIteratorVec.from_iter,core.iter.traits.collect.IntoIterator.Blanket,
+    core.iter.traits.collect.IntoIterator.Blanket.into_iter,bind_ok,done,dite_eq_left fits]
+
 end ParallelWorkerIterators

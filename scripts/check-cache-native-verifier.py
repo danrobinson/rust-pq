@@ -57,12 +57,15 @@ end FreshVerifier
 
 def main():
     shared["facade"]["run"](["lake","build","Cachepath.NativeVerify.Hosted"],LEAN)
-    for target,host,sponge,functions,short in (
+    targets = (
         ("aarch64-apple-darwin","Apple","KappleouterRust","AppleSingleStream.KappleouterRust","appleFull"),
         ("aarch64-unknown-linux-gnu","Linux","KspongeLRust","KspongeLRust","linuxArmFull"),
-        ("x86_64-unknown-linux-gnu","X86","KxouterRust","KxouterRust","linuxX86Full")):
+        *((t,"X86","KxouterRust","KxouterRust","linuxX86Full") for t in shared["facade"]["X86_HOSTS"]),
+    )
+    for target,host,sponge,functions,_ in targets:
         with tempfile.TemporaryDirectory(prefix="native-verify-") as work:
             check(target,host,sponge,functions,Path(work))
+    for host, short in {host: short for _,host,_,_,short in targets}.items():
         shared["facade"]["audit_theorems"]("Cachepath.NativeVerifierHosts",[
             f"{host}Verifier.VerifierWithRecovery.SegmentedPublic.slhdsa.Shake.api_verify_spec",
             f"{host}CachedVerification.Hosted{host}Session.CacheopsRust.NativeSession.{short}",

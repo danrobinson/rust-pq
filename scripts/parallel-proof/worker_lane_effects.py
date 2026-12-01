@@ -4,6 +4,50 @@ import re
 from pathlib import Path
 
 
+def lane_arithmetic(mode):
+    """Shared checked index arithmetic for each physical FORS lane store."""
+    param = "(stride first : Usize)" + (
+        " (level : U32)" if mode == "sibling" else ""
+    )
+    call = "stride refs first" + (" level" if mode == "sibling" else "") + " rows"
+    index = "(first.val + it.start.val) * stride.val"
+    cap = "(sumFits : first.val + it.start.val ≤ Usize.max)"
+    arith = """
+  obtain ⟨tree, e₁, h₁⟩ := spec_imp_exists (UScalar.add_spec (x:=first) (y:=it.start) (by rwa [UScalar.max_USize_eq]))
+  obtain ⟨base, e₂, h₂⟩ := spec_imp_exists (UScalar.mul_spec (x:=tree) (y:=stride)
+    (by rw [h₁]; omega))
+"""
+    rewrites = "e₁, e₂"
+    hslot = "by rw [h₂,h₁]"
+    slot = "base"
+    if mode == "sibling":
+        index += " + 1 + level.val"
+        arith += """
+  obtain ⟨off, e₃, h₃⟩ := spec_imp_exists (UScalar.add_spec (x:=base) (y:=1#usize)
+    (by rw [h₂,h₁]; change _+1 ≤ _; omega))
+  obtain ⟨slot, e₄, h₄⟩ := spec_imp_exists (UScalar.add_spec (x:=off) (y:=UScalar.cast .Usize level)
+    (by rw [h₃,h₂,h₁,U32.cast_Usize_val_eq]; change _+1+_ ≤ _; omega))
+"""
+        slot = "slot"
+        rewrites += ", e₃, lift, e₄"
+        hslot = "by rw [h₄,h₃,h₂,h₁,U32.cast_Usize_val_eq]; rfl"
+    if mode == "split":
+        param = "(chunk : U32) (base chunks : Usize)"
+        call = "refs chunk base chunks rows"
+        index = "base.val + it.start.val * chunks.val + chunk.val"
+        cap = ""
+        arith = """
+  obtain ⟨off, e₁, h₁⟩ := spec_imp_exists (UScalar.mul_spec (x:=it.start) (y:=chunks) (by omega))
+  obtain ⟨pre, e₂, h₂⟩ := spec_imp_exists (UScalar.add_spec (x:=base) (y:=off) (by rw [h₁]; omega))
+  obtain ⟨slot, e₃, h₃⟩ := spec_imp_exists (UScalar.add_spec (x:=pre) (y:=UScalar.cast .Usize chunk)
+    (by rw [h₂,h₁,U32.cast_Usize_val_eq]; omega))
+"""
+        rewrites = "e₁, e₂, lift, e₃"
+        hslot = "by rw [h₃,h₂,h₁,U32.cast_Usize_val_eq]"
+        slot = "slot"
+    return param, call, index, cap, arith, rewrites, hslot, slot
+
+
 def simd_lane_witness(generated):
     (width,) = set(
         re.findall(r"\(secret : Array \(Array Std.U8 N\) (\d+)#usize\)", generated)
@@ -20,45 +64,7 @@ private theorem spec_imp_exists {T : Type} {m : Result T} {p : T → Prop} (h : 
 """
     for suffix, mode, message in specs:
         name = "interpreted.dispatch_loop" + suffix
-        param = "(stride first : Usize)" + (
-            " (level : U32)" if mode == "sibling" else ""
-        )
-        call = "stride refs first" + (" level" if mode == "sibling" else "") + " rows"
-        index = "(first.val + it.start.val) * stride.val"
-        cap = "(sumFits : first.val + it.start.val ≤ Usize.max)"
-        arith = """
-  obtain ⟨tree, e₁, h₁⟩ := spec_imp_exists (UScalar.add_spec (x:=first) (y:=it.start) (by rwa [UScalar.max_USize_eq]))
-  obtain ⟨base, e₂, h₂⟩ := spec_imp_exists (UScalar.mul_spec (x:=tree) (y:=stride)
-    (by rw [h₁]; omega))
-"""
-        rewrites = "e₁, e₂"
-        hslot = "by rw [h₂,h₁]"
-        slot = "base"
-        if mode == "sibling":
-            index += " + 1 + level.val"
-            arith += """
-  obtain ⟨off, e₃, h₃⟩ := spec_imp_exists (UScalar.add_spec (x:=base) (y:=1#usize)
-    (by rw [h₂,h₁]; change _+1 ≤ _; omega))
-  obtain ⟨slot, e₄, h₄⟩ := spec_imp_exists (UScalar.add_spec (x:=off) (y:=UScalar.cast .Usize level)
-    (by rw [h₃,h₂,h₁,U32.cast_Usize_val_eq]; change _+1+_ ≤ _; omega))
-"""
-            slot = "slot"
-            rewrites += ", e₃, lift, e₄"
-            hslot = "by rw [h₄,h₃,h₂,h₁,U32.cast_Usize_val_eq]; rfl"
-        if mode == "split":
-            param = "(chunk : U32) (base chunks : Usize)"
-            call = "refs chunk base chunks rows"
-            index = "base.val + it.start.val * chunks.val + chunk.val"
-            cap = ""
-            arith = """
-  obtain ⟨off, e₁, h₁⟩ := spec_imp_exists (UScalar.mul_spec (x:=it.start) (y:=chunks) (by omega))
-  obtain ⟨pre, e₂, h₂⟩ := spec_imp_exists (UScalar.add_spec (x:=base) (y:=off) (by rw [h₁]; omega))
-  obtain ⟨slot, e₃, h₃⟩ := spec_imp_exists (UScalar.add_spec (x:=pre) (y:=UScalar.cast .Usize chunk)
-    (by rw [h₂,h₁,U32.cast_Usize_val_eq]; omega))
-"""
-            rewrites = "e₁, e₂, lift, e₃"
-            hslot = "by rw [h₃,h₂,h₁,U32.cast_Usize_val_eq]"
-            slot = "slot"
+        param, call, index, cap, arith, rewrites, hslot, slot = lane_arithmetic(mode)
         cast_simp = "" if mode == "secret" else ", lift"
         output += f"""
 open ParallelWorkerInterleave in

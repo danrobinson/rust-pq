@@ -168,16 +168,16 @@ impl Drop for PoolGuard<'_> {
     }
 }
 
-/// Keep secret computation below a frame that [`scrub_worker_stack`] can overwrite.
+/// Run the callback out of line, separate from the pool loop.
 #[inline(never)]
 fn run_worker_job(call: unsafe fn(*const ()), data: *const ()) {
     // SAFETY: Guaranteed valid for the duration of `WORK_PENDING` by `PoolGuard`.
     unsafe { call(data) };
 }
 
-/// Overwrite 64 KiB of worker stack below the caller's frame with volatile zeros.
-/// Uses `u64` words (8,192 × 8 bytes = 64 KiB) so volatile zeroing runs ~8× faster
-/// than byte-by-byte volatile stores while covering the exact same 64 KiB region.
+/// Volatile-zero a 64 KiB scratch allocation on the worker stack.
+/// It uses 8,192 `u64` words. Coverage of the previous callback's
+/// stack depends on the compiler and target ABI.
 #[inline(never)]
 pub(crate) fn scrub_worker_stack() {
     use zeroize::Zeroize;
