@@ -1,0 +1,30 @@
+C CachedPublicationJoin
+{ [remaining]=4; [first]=3; [second]=3; [a]=0; [b]=0; }
+
+P0(atomic_int *remaining, atomic_int *first, atomic_int *a) {
+  atomic_store_explicit(a, 1, memory_order_relaxed);
+  atomic_exchange_explicit(first, 0, memory_order_release);
+  atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst);
+}
+
+P1(atomic_int *remaining, atomic_int *second, atomic_int *b) {
+  atomic_store_explicit(b, 1, memory_order_relaxed);
+  atomic_exchange_explicit(second, 0, memory_order_release);
+  atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst);
+}
+
+P2(atomic_int *remaining, atomic_int *first, atomic_int *second, atomic_int *a, atomic_int *b) {
+  int joined = atomic_load_explicit(remaining, memory_order_acquire);
+  int f0 = -1;
+  int f1 = -1;
+  int v0 = -1;
+  int v1 = -1;
+  if (joined == 0) {
+    f0 = atomic_load_explicit(first, memory_order_acquire);
+    f1 = atomic_load_explicit(second, memory_order_acquire);
+    if (f0 == 0) { v0 = atomic_load_explicit(a, memory_order_relaxed); }
+    if (f1 == 0) { v1 = atomic_load_explicit(b, memory_order_relaxed); }
+  }
+}
+
+exists (2:joined=0 /\ (2:f0!=0 \/ 2:f1!=0 \/ 2:v0!=1 \/ 2:v1!=1))

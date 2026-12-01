@@ -1,0 +1,14 @@
+C PoolJoinWake
+{ [remaining] = 3; [armed] = 0; }
+
+P0(atomic_int *armed, atomic_int *remaining) {
+  atomic_store_explicit(armed, 1, memory_order_seq_cst);
+  int checked = atomic_load_explicit(remaining, memory_order_seq_cst);
+}
+
+P1(atomic_int *remaining, atomic_int *armed) {
+  int old = atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst);
+  int flag = atomic_load_explicit(armed, memory_order_seq_cst);
+}
+
+exists (0:checked=3 /\ 1:flag=0)

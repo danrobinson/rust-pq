@@ -1,0 +1,28 @@
+C PoolJoinMutexHandoff
+{
+  [remaining] = 2; [mutex] = 1; [expected0] = 0; [expected2] = 2;
+}
+
+P0(atomic_int *remaining, atomic_int *mutex) {
+  int old = atomic_fetch_sub_explicit(remaining, 2, memory_order_seq_cst);
+  atomic_store_explicit(mutex, 0, memory_order_release);
+}
+
+P1(atomic_int *mutex, int *expected0) {
+  int acquired = atomic_compare_exchange_strong_explicit(mutex, expected0, 1, memory_order_acquire, memory_order_relaxed);
+  if (acquired) {
+    atomic_store_explicit(mutex, 2, memory_order_release);
+  }
+}
+
+P2(atomic_int *remaining, atomic_int *mutex, int *expected2) {
+  int inner = -1;
+  int outer = -1;
+  int acquired = atomic_compare_exchange_strong_explicit(mutex, expected2, 1, memory_order_acquire, memory_order_relaxed);
+  if (acquired) {
+    inner = atomic_load_explicit(remaining, memory_order_acquire);
+    outer = atomic_load_explicit(remaining, memory_order_acquire);
+  }
+}
+
+exists (2:acquired=1 /\ (2:inner=2 \/ 2:outer=2))

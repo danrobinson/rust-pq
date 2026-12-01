@@ -2,6 +2,7 @@
 target/
 .lake/
 *.llbc
+__pycache__/
 
 # Raw criterion output (thousands of small files); the .log and .md summaries beside them are kept
 bench/results/*/*/

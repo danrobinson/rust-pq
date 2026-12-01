@@ -60,7 +60,7 @@ def mapped(raw, loads, addr, size, flags, page_size=4096):
     return Region(addr, offset, raw[offset:offset+size])
 
 
-def check_relocations(elf, loads, pointer_types=(1, 6, 7, 8)):
+def check_relocations(elf, loads, pointer_types=(1, 6, 7, 8, 16)):
     dynamic = list(elf.iter_segments("PT_DYNAMIC"))
     require(len(dynamic) <= 1, "multiple dynamic segments")
     if not dynamic:
@@ -71,7 +71,8 @@ def check_relocations(elf, loads, pointer_types=(1, 6, 7, 8)):
         require(isinstance(name, str) and "ANDROID" not in name, "unsupported dynamic tag")
         require(name != "DT_TEXTREL" and not (name == "DT_FLAGS" and tag.entry.d_val & 4),
                 "load image permits text relocations")
-    # All supported target-specific pointer relocations write one 8-byte value.
+    # The default x86-64 set includes DTPMOD64 from the linked stdlib.
+    # All supported target-specific relocations write one 8-byte value.
     # Reject COPY, other variable-width writes, or targets outside writable loads.
     for table, entries in dyn.get_relocation_tables().items():
         for r in entries.iter_relocations():
@@ -98,7 +99,9 @@ def extract(raw):
     # when present, must independently agree on the entry and exact extent.
     eh = elf.get_section_by_name(".eh_frame")
     require(eh is not None, "missing unwind extents")
-    entries = elf.get_dwarf_info().EH_CFI_entries()
+    # A linked image already contains the relocated unwind bytes. In an
+    # --emit-relocs image, the retained records are not loader relocations.
+    entries = elf.get_dwarf_info(relocate_dwarf_sections=False).EH_CFI_entries()
     candidates = []
     for fde in entries:
         if not isinstance(fde, FDE):

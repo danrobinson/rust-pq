@@ -9,6 +9,10 @@ import tempfile
 common = runpy.run_path(str(Path(__file__).with_name("check-arm-api-proof.py")))
 ROOT, LEAN, run = common["ROOT"], common["LEAN"], common["run"]
 TARGETS = ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
+X86_HOSTS = ("x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc")
+NATIVE_VERIFY_TARGETS = (*TARGETS[:2], *X86_HOSTS)
+PORTABLE_HOSTS = ("i686-unknown-linux-gnu", "powerpc64-unknown-linux-gnu")
+PORTABLE_TARGETS = (*PORTABLE_HOSTS, "riscv64gc-unknown-none-elf", "x86_64-unknown-none", "wasm32-unknown-unknown")
 FACADE_ROOTS = (
     '{impl crate::params::DerAlgorithm for _}',
     '{impl crate::params::Core for _}',
@@ -23,14 +27,14 @@ FACADE_ROOTS = (
     '{impl core::convert::TryFrom for crate::signing_key::SigningKey}::try_from',
 )
 
-def extract(crate, target, package, scratch, roots, cuts, includes=()):
+def extract(crate, target, package, scratch, roots, cuts, includes=(), *, features="platform-sha2"):
     dest = scratch / package
     llbc = scratch / (package.lower() + ".llbc")
     run([ROOT / ".tools/aeneas/charon/bin/charon", "cargo", "--preset=aeneas",
          *(arg for item in roots for arg in ("--start-from", item)),
          *(arg for item in cuts for arg in ("--opaque", item)),
          *(arg for item in includes for arg in ("--include", item)),
-         "--dest-file", llbc, "--", "--locked", "--features", "platform-sha2", "--target", target], ROOT / crate)
+         "--dest-file", llbc, "--", "--locked", "--features", features, "--target", target], ROOT / crate)
     run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error", "-no-progress-bar",
          "-split-files", "-dest", dest, llbc], ROOT)
     return dest
@@ -111,11 +115,17 @@ def check(target, scratch):
 
 def audit_theorems(module, theorems):
     source = f"import {module}\n" + "".join(f"#print axioms {name}\n" for name in theorems)
-    result = run(["lake", "env", "lean", "--stdin"], LEAN, input=source, text=True, stdout=subprocess.PIPE)
-    audits = " ".join(result.stdout.split())
+    try:
+        result = run(["lake", "env", "lean", "--stdin"], LEAN, input=source, text=True, stdout=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Lean axiom audit failed for {module}\n{error.stdout}") from error
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
     for name in theorems:
-        expected = f"'{name}' depends on axioms: [propext, Classical.choice, Quot.sound]"
-        if expected not in audits:
+        reports = re.findall(
+            rf"^'{re.escape(name)}' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])$",
+            result.stdout, re.MULTILINE,
+        )
+        if len(reports) != 1 or {x.strip() for x in reports[0].split(",") if x.strip()} - allowed:
             raise ValueError(f"unexpected facade axiom audit for {name}\n{result.stdout}")
 
 
