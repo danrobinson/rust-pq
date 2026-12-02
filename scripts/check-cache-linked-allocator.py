@@ -12,6 +12,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __name__ == '__main__' and sys.platform == 'darwin':
+    from verification_memory import supervise
+    # run_path keeps the CLI and its Python environment, with the watchdog
+    # outside the process group it measures. Initialize angr only in the child.
+    invoke = "import runpy,sys; sys.argv.pop(0); runpy.run_path(sys.argv[0])['main']()"
+    raise SystemExit(supervise([sys.executable, '-c', invoke, __file__, *sys.argv[1:]]))
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts/apple-binary'))
 from image import Image, require
@@ -23,6 +30,14 @@ from cell_init import check_init
 from cell_header import check_frame_writes
 from output_reserve import check_reserve
 from cell_allocator import bounds_at_calls, check_call, project_for
+
+
+def replace_word(image,pc, replacement):
+    text, _, offset = image.sections[b'__text']
+    at = offset+pc-text
+    changed = bytearray(image.data)
+    changed[at:at+4] = replacement.to_bytes(4,'little')
+    return Image(bytes(changed))
 
 
 def check_image(snapshot):
@@ -42,16 +57,9 @@ def check_image(snapshot):
     from cache_publication import verify as check_publication
     check_publication(image,snapshot,ROOT)
 
-    def replace_word(pc, replacement):
-        text, _, offset = image.sections[b'__text']
-        at = offset+pc-text
-        changed = bytearray(image.data)
-        changed[at:at+4] = replacement.to_bytes(4,'little')
-        return Image(bytes(changed))
-
     worker_pc,worker_words = image.function(b'4pool11worker_loop',b'6slhdsa')
     # Substitute x23 (+1) for x28 (-2) at the retiring fetch-add.
-    changed = replace_word(worker_pc+83*4,(worker_words[83]&~(31<<16))|(23<<16))
+    changed = replace_word(image,worker_pc+83*4,(worker_words[83]&~(31<<16))|(23<<16))
     try:
         check_retirement(changed,snapshot,ROOT)
     except ValueError as exc:
@@ -100,7 +108,7 @@ example (s : State) (start : s.pc={drop}) :
     code,names = check_digest_functions(project,image,memcpy)
     bias, = [i for i in code.values() if i.mnemonic=='movi' and i.op_str=='v1.4s, #0xf0']
     # Change 240 per lane to 224 by clearing bit 4 of the immediate.
-    mutant = replace_word(bias.address,word(image,bias.address) ^ (1 << 9))
+    mutant = replace_word(image,bias.address,word(image,bias.address) ^ (1 << 9))
     try:
         check_vector_digits(project_for(mutant),min(code),code,names)
     except ValueError as exc:
@@ -113,7 +121,7 @@ example (s : State) (start : s.pc={drop}) :
     cache_packed_keccak.verify(image)
     packed_pc,packed_code = image.function(b'4sha37permute')
     shift = next(i for i,w in enumerate(packed_code) if w&0xffe00000==0xce800000)
-    mutated = replace_word(packed_pc+4*shift,packed_code[shift]^(1<<10))
+    mutated = replace_word(image,packed_pc+4*shift,packed_code[shift]^(1<<10))
     try:
         cache_packed_keccak.verify(mutated)
     except ValueError as exc:
@@ -125,7 +133,6 @@ example (s : State) (start : s.pc={drop}) :
     from check import certificate
     from absorb import verify as check_absorb
     from finish import verify as check_finish
-    from tree_hash import verify as check_shake_pair
     subprocess.run(['lake','build','Spec.ArmSha3Binary','Spec.ArmRateBlocks'],cwd=ROOT/'lean',check=True)
     for decoder,opts,theorem in ((cache_single.decode,{'single':True},'LinkedArmSingle.permutation_eq'),
                                  (decode_bulk,{'bulk':True},'LinkedArmBulk.blocks_eq')):
@@ -143,7 +150,7 @@ example (s : State) (start : s.pc={drop}) :
             'missing WOTS rank, histogram or scatter checks')
     single_pc,_ = image.function(b'4sha36single')
     # Stop after 23 rounds instead of consuming the 24th constant.
-    mutant = replace_word(single_pc+4*129,0xf102e11f)
+    mutant = replace_word(image,single_pc+4*129,0xf102e11f)
     try:
         cache_single.decode(mutant)
     except ValueError as exc:
@@ -151,8 +158,6 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted a shortened Keccak permutation')
-    from cache_chain_loop import verify as check_chain_loop
-    from cache_packed_hash import verify as check_packed_hash
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
     from cache_pool_unwind import verify as check_pool_unwind
@@ -172,7 +177,7 @@ example (s : State) (start : s.pc={drop}) :
     check_pthread_create(env,imports)
     thread_pc,_ = env.fun(b'4unixNtB5_6Thread3new',b'3std3sys6thread')
     # Pass the requested stack size in place of the owned startup record.
-    mutant = replace_word(thread_pc+45*4,0xaa1403e3)
+    mutant = replace_word(image,thread_pc+45*4,0xaa1403e3)
     try:
         check_pthread_create(ImageEnv(snapshot,mutant,16),imports)
     except ValueError as exc:
@@ -187,7 +192,7 @@ example (s : State) (start : s.pc={drop}) :
     check_thread_tls(ImageEnv(snapshot,image,16),snapshot,imports)
     start,_ = env.fun(b'12thread_start',b'3std3sys6thread')
     # Store the TLS thread value through the startup box instead of its TLS cell.
-    mutant = replace_word(start+47*4,0xf9000275)
+    mutant = replace_word(image,start+47*4,0xf9000275)
     try:
         check_thread_tls(ImageEnv(snapshot,mutant,16),snapshot,imports)
     except ValueError as exc:
@@ -199,7 +204,7 @@ example (s : State) (start : s.pc={drop}) :
     check_thread_capture(ImageEnv(snapshot,image,16),snapshot)
     callback,_ = env.fun(b'9call_once6vtableB1b_',b'14ensure_workers00uEs_0')
     # Forward the pool in both argument registers when entering the worker.
-    mutant = replace_word(callback+15*4,0xaa1503e1)
+    mutant = replace_word(image,callback+15*4,0xaa1503e1)
     try:
         check_thread_capture(ImageEnv(snapshot,mutant,16),snapshot)
     except ValueError as exc:
@@ -214,51 +219,12 @@ example (s : State) (start : s.pc={drop}) :
         check_spawned(ImageEnv(snapshot,image,16),vtable)
     check_new_pool(env)
     check_pool_once(ImageEnv(snapshot,image,16),snapshot,imports)
-    from cache_wots_sign import verify as check_wots_driver
-    from fors_inputs import check_decoder
-    from cache_fors_recover import verify as check_fors_root
-    from cache_fors_producers import check as check_fors_producer
-    from cache_sha2_node import verify as check_sha2_node
-    from cache_shake_node import verify as check_shake_node
-    from cache_shake_parents import verify as check_shake_parents
-    from cache_shake_pk import verify as check_shake_pk
-    from cache_sha2_subtree import verify as check_sha2_subtree
-    from cache_sha2_fors_gen import verify as check_sha2_fors_gen
-    from cache_sha2_parents import verify as check_sha2_parents
-    from cache_sha2_lane_block import verify as check_sha2_lane_block
-    from cache_sha2_tree_batch import verify as check_sha2_tree_batch
-    from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
     from cache_tree_worker import verify as check_tree_worker
-    from cache_sha2_endpoints import verify as check_sha2_endpoints
-    from cache_shake_leaves import verify as check_shake_leaves
-    from cache_precompute import verify as check_precompute
-    from cache_keygen import verify as check_keygen
-    from cache_serial_signer import verify as check_serial_signer
-    from cache_serial_xmss import verify as check_serial_xmss
-    from cache_native_plan import verify as check_native_plan
-    from cache_sha2_fors_sign import verify as check_sha2_serial_fors
-    from cache_shake_fors_sign import verify as check_shake_serial_fors
-    from cache_sha2_order import verify as check_sha2_order
-    from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
-    from cache_public_digest import verify as check_public_digest
-    from cache_sha2_digest_leaves import verify as check_digest_leaves
-    from cache_job_collect import verify as check_job_collect
-    from cache_pool_dispatch import verify as check_pool_dispatch
-    from cache_worker_ticket import verify as check_worker_tickets
-    from cache_public_entry import verify as check_public_entry
-    from cache_sha2_sign_gather import verify as check_sign_gather
-    from cache_sha2_weights import verify as check_sha2_weights
-    from cache_wots_rounds import verify as check_wots_rounds
-    from cache_sha2_xmss import verify as check_sha2_xmss
-    from cache_sha2_fors import verify as check_sha2_fors
-    from cache_fors_leaf import verify as check_fors_leaf
-    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
-    from cache_wots_recover import Recovery
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     worker_pc,worker_words = image.function(b'21build_leaves_parallelKj10_Es_0B8_',b'8sha2_ops')
     require(worker_words[9]==0x52800028,'unexpected first builder ticket increment')
-    mutant = replace_word(worker_pc+9*4,0x52800048)
+    mutant = replace_word(image,worker_pc+9*4,0x52800048)
     try:
         check_tree_worker(ImageEnv(snapshot,mutant,16),9,4,False,zero)
     except ValueError as exc:
@@ -266,198 +232,11 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted a builder worker that skips tickets')
-    from cache_xmss_recover import verify as check_xmss
     check_context_frame(env,memcpy)
-    reserve, = [addr for name,addr in image.symbols if b'7reserve21do_reserve_and_handle' in name
-                and name.endswith(b'6slhdsa')]
+    # Drop each width's native solver allocations before starting the next.
     for width in (16,24,32):
-        producer = ImageEnv(snapshot,image,width)
-        for active in range(1,9):
-            check_shake_leaves(ImageEnv(snapshot,image,width),active,zero)
-        for lanes in (1,2,4):
-            check_sha2_endpoints(ImageEnv(snapshot,image,width),snapshot,lanes)
-        for height in range(5):
-            check_sha2_tree_batch(producer,height,zero)
-        for lanes in (2,4):
-            for off in range(0,{16:640,24:1280,32:2304}[width],64 if width==16 else 128):
-                check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
-        check_shake_pk(producer)
-        for power in range(8 if width==32 else 9):
-            check_shake_parents(producer,1<<power,zero)
-        for height in range(8):
-            check_sha2_fors_gen(ImageEnv(snapshot,image,width),snapshot,1<<height)
-            for paired in ((True,) if width==16 else (True,False)):
-                check_sha2_subtree(producer,height,zero,paired)
-        for cap in (16,128):
-            for power in range(cap.bit_length()-1):
-                check_sha2_parents(ImageEnv(snapshot,image,width),snapshot,1<<power,cap)
-        for xmss in (False,True):
-            check_sha2_node(producer,xmss)
-        for height in range(9 if width==32 else 10):
-            check_shake_node(producer,height,imports)
-        if width==16:
-            pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
-            limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
-            index, = [j for j in range(limit) if words[j]==0x52000108]
-            mutant = replace_word(pc+4*index,0x2a0803e8)
-            try:
-                check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,True,imports)
-            except ValueError as exc:
-                if 'wrong sorted job operand' not in str(exc):
-                    raise
-            else:
-                raise ValueError('sort accepted a job for the selected FORS node instead of its sibling')
-            pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
-            slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
-            # XOR the sibling indices with zero instead of one.
-            mutant = replace_word(pc+4*slot,0x4ea01c00)
-            try:
-                check_fors_producer(ImageEnv(snapshot,mutant,width),zero,6,33,'group_level')
-            except ValueError as exc:
-                if 'FORS child index' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted the selected FORS node as its own sibling')
-        for mode in ('secret','node'):
-            check_fors_producer(producer,zero,6,33,mode)
-        check_compatibility(ImageEnv(snapshot,image,width))
-        for shake in (False,True):
-            check_job_collect(ImageEnv(snapshot,image,width),shake)
-            for builder in (False,True):
-                check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
-            check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
-                                 {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
-        for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
-                         32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
-            check_public_entry(ImageEnv(snapshot,image,width),geometry)
-            h,d,hp,a,k = geometry
-            check_keygen(producer,d,hp)
-            m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
-            for shake in (False,True):
-                check_precompute(producer,d,hp,shake)
-                for chunk in builder_cases(hp):
-                    check_tree_builder(ImageEnv(snapshot,image,width),hp,shake,chunk,zero)
-                    if chunk:
-                        check_tree_worker(ImageEnv(snapshot,image,width),hp,chunk,shake,zero)
-                for hit in (False,True):
-                    check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
-                    for cold in (False,True):
-                        check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold)
-                check_public_digest(ImageEnv(snapshot,image,width),shake,m)
-            check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
-                                padding=(width,h)==(16,63) or (width,h)==(32,64))
-        for height in ((4,8) if width==32 else (3,9)):
-            for shake in (False,True):
-                check_serial_xmss(producer,height,shake)
-            check_xmss(project,image,width,height)
-            check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
-        for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
-            check_sha2_serial_fors(producer,height,count)
-            check_shake_serial_fors(producer,height,count,zero)
-            for first in range(0,count,8):
-                for mode in ('group_secret','group_level'):
-                    check_fors_producer(producer,zero,height,count,mode,first)
-            check_decoder(ImageEnv(snapshot,image,width),height,count)
-            check_fors_root(ImageEnv(snapshot,image,width),imports,height,count)
-            check_sha2_fors(ImageEnv(snapshot,image,width),imports,height,count)
-            check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count)
-            check_fors_hash(ImageEnv(snapshot,image,width),snapshot,count)
-            if width==16:
-                for level in range(height):
-                    check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count,level)
-        if width>16:
-            for lanes in (2,4):
-                check_fors_hash(ImageEnv(snapshot,image,width),snapshot,0,lanes)
-        check_wots_compress(ImageEnv(snapshot,image,width),snapshot)
-        check_sha2_order(ImageEnv(snapshot,image,width),False)
-        if width==16:
-            check_sha2_order(ImageEnv(snapshot,image,width),True)
-        check_sign_gather(ImageEnv(snapshot,image,width),snapshot)
-        check_sha2_weights(ImageEnv(snapshot,image,width),snapshot)
-        check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,1,mixed=True)
-        for rounds in range(16):
-            check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,rounds)
-        Recovery(ImageEnv(snapshot,image,width),zero).run()
-        check_chain_loop(image,width,imports)
-        for kind in ('header','short','pair','secrets'):
-            check_packed_hash(project,image,imports,width,kind)
-        check_wots_driver(project,image,width)
-        if width==16:
-            sign_pc,sign_words = image.function(b'15wots_sign_fusedKj10_EB6_',b'8arm_wide')
-            tag, = [i for i,w in enumerate(sign_words) if w==0x4f0024a3]
-            mutant = replace_word(sign_pc+4*tag,sign_words[tag]^(1<<5))
-            try:
-                check_sign_gather(ImageEnv(snapshot,mutant,width),snapshot)
-            except ValueError as exc:
-                if 'native signing PRF address' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted a substituted fused signing PRF address type')
-            fors_pc,fors_words = image.function(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
-            # The first lane shifts its global leaf index to obtain the parent index.
-            shift = 383
-            require(fors_words[shift]==0x53017ea8,'unexpected FORS parent-index shift')
-            mutant = replace_word(fors_pc+4*shift,fors_words[shift]+0x10000)
-            try:
-                check_fors_root(ImageEnv(snapshot,mutant,width),imports,6,33)
-            except ValueError as exc:
-                if 'eight FORS leaf or parent inputs' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted incorrect FORS parent index')
-            sha_pc,sha_words = image.function(b'4xmss16xmss_pk_from_sigKj10_EB4_',b'6slhdsa')
-            parity, = [k for k,w in enumerate(sha_words) if w & 0xfff8001f == 0x37000017]
-            mutant = replace_word(sha_pc+4*parity,sha_words[parity]^(1<<24))
-            try:
-                check_sha2_xmss(ImageEnv(snapshot,mutant,width),imports,3)
-            except ValueError as exc:
-                if 'SHA-2 XMSS sibling order' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted reversed SHA-2 XMSS sibling selection')
-            recovery_pc,recovery_words = image.function(b'4simd16wots_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
-            # Change the WOTS_PK type constant in the serialized sponge prefix.
-            type_at = 207
-            require(recovery_words[type_at]&0xffc003ff==0xbd0003e0,'unexpected WOTS_PK address immediate')
-            mutant = replace_word(recovery_pc+4*type_at,(recovery_words[type_at]&0x003ffc00)|0xb90003ff)
-            try:
-                Recovery(ImageEnv(snapshot,mutant,width),zero).run()
-            except ValueError as exc:
-                if 'T absorbs seed' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted changed WOTS_PK address type')
-            xmss_pc,xmss_words = image.function(b'5cache9shake_ops16xmss_pk_from_sigKj10_EB6_',b'6slhdsa')
-            parity, = [k for k,w in enumerate(xmss_words) if w & 0xfff8001f == 0x37000019]
-            mutant = replace_word(xmss_pc+4*parity,xmss_words[parity]^(1<<24))
-            try:
-                check_xmss(project_for(mutant),mutant,width,3)
-            except ValueError as exc:
-                if 'incorrect XMSS parent hash address or child order' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted reversed XMSS sibling selection')
-            chain_pc,chain_words = image.function(b'4simd6chainsKj10_EB8_',b'5cache9shake_ops')
-            advance, = [k for k,w in enumerate(chain_words) if w==0x110006d6]
-            mutant = replace_word(chain_pc+4*advance,chain_words[advance]+0x400)
-            try:
-                check_chain_loop(mutant,width,imports)
-            except ValueError as exc:
-                if 'chain loop exit differs' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted a skipped WOTS hash round')
-            signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')
-            first_store = signer+114*4
-            mutant = replace_word(first_store,word(image,first_store)^1)
-            try:
-                check_wots_driver(project_for(mutant),mutant,width)
-            except ValueError as exc:
-                if 'cached WOTS wrote a different chain endpoint' not in str(exc):
-                    raise
-            else:
-                raise ValueError('accepted substituted WOTS endpoint')
-        check_shake_pair(image,width,b'4sha36single')
+        invoke = "import runpy,sys; from pathlib import Path; runpy.run_path(sys.argv[1])['check_width'](Path(sys.argv[2]),int(sys.argv[3]))"
+        subprocess.run([sys.executable,'-c',invoke,__file__,snapshot,str(width)],check=True)
     from sha2_tree_hash import verify as check_sha2_hash
     from cache_seed import inline_seed
     for n in (16,24,32):
@@ -468,7 +247,7 @@ example (s : State) (start : s.pc={drop}) :
             first,_,_ = inline_seed(image,entry_pc,body_words)
             # Change the vector input to REV32 while preserving the seed load.
             require(word(image,first+4)==0x6e200800,'unexpected inlined seed byte reversal')
-            mutant = replace_word(first+4,0x6e200820)
+            mutant = replace_word(image,first+4,0x6e200820)
             try:
                 inline_seed(mutant,*mutant.function(b'5cache8sha2_ops16sign_from_digestKj10_EB6_',b'6slhdsa'))
             except ValueError as exc:
@@ -494,7 +273,7 @@ example (s : State) (start : s.pc={drop}) :
                 if not found and pc == sites[0]:
                     # MOV w1,4 still selects malloc, but breaks the Rust allocation layout.
                     require(word(image,pc-4)==0x52800101, 'unexpected alignment instruction')
-                    mutant = replace_word(pc-4,0x52800081)
+                    mutant = replace_word(image,pc-4,0x52800081)
                     try:
                         check_call(project_for(mutant),mutant,pc,width,malloc,error,entry,limit)
                     except ValueError as exc:
@@ -512,7 +291,7 @@ example (s : State) (start : s.pc={drop}) :
                     name, = [n for n,a in image.symbols if a==reserve]
                     _,body_words = image.function(name,b'')
                     slot, = [j for j,w in enumerate(body_words) if w==0xa9002293]
-                    mutant = replace_word(reserve+4*slot,0xa9004e93)
+                    mutant = replace_word(image,reserve+4*slot,0xa9004e93)
                     try:
                         check_reserve(project_for(mutant),reserve,malloc,realloc,error)
                     except ValueError as exc:
@@ -533,7 +312,7 @@ example (s : State) (start : s.pc={drop}) :
                     # Move the third bulk flag store eight bytes beyond its cell flag.
                     store, = [at for at in range(allocation+4,allocation+200,4)
                               if word(image,at)==0xf900014b]
-                    mutant = replace_word(store,0xf900054b)
+                    mutant = replace_word(image,store,0xf900054b)
                     try:
                         check_init(project_for(mutant),mutant,allocation,width,cleanup[3])
                     except ValueError as exc:
@@ -550,7 +329,7 @@ example (s : State) (start : s.pc={drop}) :
                     require(add & 0xffe0fc1f==0x8b000000,'unexpected signature memcpy destination')
                     mov = 0xaa0003e0 | ((add>>5 & 31)<<16)
                     def reject_append(at,replacement,reason):
-                        mutant = replace_word(at,replacement)
+                        mutant = replace_word(image,at,replacement)
                         try:
                             check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
                                                project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3],cleanups[1][3])
@@ -618,6 +397,250 @@ example (s : State) (start : s.pc={drop}) :
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
     print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations, initializer loops and cleanups, including caller stores and signature Vec growth in six cached callers')
+
+
+def check_width(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_chain_loop import verify as check_chain_loop
+    from cache_packed_hash import verify as check_packed_hash
+    from tree_hash import verify as check_shake_pair
+    from cache_xmss_recover import verify as check_xmss
+    from cache_wots_sign import verify as check_wots_driver
+    from fors_inputs import check_decoder
+    from cache_fors_recover import verify as check_fors_root
+    from cache_fors_producers import check as check_fors_producer
+    from cache_sha2_node import verify as check_sha2_node
+    from cache_shake_node import verify as check_shake_node
+    from cache_shake_parents import verify as check_shake_parents
+    from cache_shake_pk import verify as check_shake_pk
+    from cache_sha2_subtree import verify as check_sha2_subtree
+    from cache_sha2_fors_gen import verify as check_sha2_fors_gen
+    from cache_sha2_parents import verify as check_sha2_parents
+    from cache_sha2_lane_block import verify as check_sha2_lane_block
+    from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
+    from cache_tree_worker import verify as check_tree_worker
+    from cache_sha2_endpoints import verify as check_sha2_endpoints
+    from cache_shake_leaves import verify as check_shake_leaves
+    from cache_precompute import verify as check_precompute
+    from cache_keygen import verify as check_keygen
+    from cache_serial_signer import verify as check_serial_signer
+    from cache_serial_xmss import verify as check_serial_xmss
+    from cache_native_plan import verify as check_native_plan
+    from cache_sha2_fors_sign import verify as check_sha2_serial_fors
+    from cache_shake_fors_sign import verify as check_shake_serial_fors
+    from cache_sha2_order import verify as check_sha2_order
+    from cache_compatible import verify as check_compatibility
+    from cache_public_digest import verify as check_public_digest
+    from cache_sha2_digest_leaves import verify as check_digest_leaves
+    from cache_job_collect import verify as check_job_collect
+    from cache_pool_dispatch import verify as check_pool_dispatch
+    from cache_worker_ticket import verify as check_worker_tickets
+    from cache_public_entry import verify as check_public_entry
+    from cache_sha2_sign_gather import verify as check_sign_gather
+    from cache_sha2_weights import verify as check_sha2_weights
+    from cache_wots_rounds import verify as check_wots_rounds
+    from cache_sha2_xmss import verify as check_sha2_xmss
+    from cache_sha2_fors import verify as check_sha2_fors
+    from cache_fors_leaf import verify as check_fors_leaf
+    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
+    from cache_wots_recover import Recovery
+    image = Image(snapshot.read_bytes())
+    project = project_for(image)
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    memcpy = import_address(image,snapshot,'_memcpy')
+    drop, = [a for name,a in image.symbols if name.endswith(b'___rust_dealloc')]
+    reserve, = [a for name,a in image.symbols if b'7reserve21do_reserve_and_handle' in name
+                and name.endswith(b'6slhdsa')]
+    producer = ImageEnv(snapshot,image,width)
+    for active in range(1,9):
+        check_shake_leaves(ImageEnv(snapshot,image,width),active,zero)
+    for lanes in (1,2,4):
+        check_sha2_endpoints(ImageEnv(snapshot,image,width),snapshot,lanes)
+    for height in range(5):
+        check_sha2_tree_batch(producer,height,zero)
+    for lanes in (2,4):
+        for off in range(0,{16:640,24:1280,32:2304}[width],64 if width==16 else 128):
+            check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
+    check_shake_pk(producer)
+    for power in range(8 if width==32 else 9):
+        check_shake_parents(producer,1<<power,zero)
+    for height in range(8):
+        check_sha2_fors_gen(ImageEnv(snapshot,image,width),snapshot,1<<height)
+        for paired in ((True,) if width==16 else (True,False)):
+            check_sha2_subtree(producer,height,zero,paired)
+    for cap in (16,128):
+        for power in range(cap.bit_length()-1):
+            check_sha2_parents(ImageEnv(snapshot,image,width),snapshot,1<<power,cap)
+    for xmss in (False,True):
+        check_sha2_node(producer,xmss)
+    for height in range(9 if width==32 else 10):
+        check_shake_node(producer,height,imports)
+    if width==16:
+        pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
+        limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
+        index, = [j for j in range(limit) if words[j]==0x52000108]
+        mutant = replace_word(image,pc+4*index,0x2a0803e8)
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,True,imports)
+        except ValueError as exc:
+            if 'wrong sorted job operand' not in str(exc):
+                raise
+        else:
+            raise ValueError('sort accepted a job for the selected FORS node instead of its sibling')
+        pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
+        slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
+        # XOR the sibling indices with zero instead of one.
+        mutant = replace_word(image,pc+4*slot,0x4ea01c00)
+        try:
+            check_fors_producer(ImageEnv(snapshot,mutant,width),zero,6,33,'group_level')
+        except ValueError as exc:
+            if 'FORS child index' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted the selected FORS node as its own sibling')
+    for mode in ('secret','node'):
+        check_fors_producer(producer,zero,6,33,mode)
+    check_compatibility(ImageEnv(snapshot,image,width))
+    for shake in (False,True):
+        check_job_collect(ImageEnv(snapshot,image,width),shake)
+        for builder in (False,True):
+            check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
+        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
+                             {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
+    for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
+                     32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
+        check_public_entry(ImageEnv(snapshot,image,width),geometry)
+        h,d,hp,a,k = geometry
+        check_keygen(producer,d,hp)
+        m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
+        for shake in (False,True):
+            check_precompute(producer,d,hp,shake)
+            for chunk in builder_cases(hp):
+                check_tree_builder(ImageEnv(snapshot,image,width),hp,shake,chunk,zero)
+                if chunk:
+                    check_tree_worker(ImageEnv(snapshot,image,width),hp,chunk,shake,zero)
+            for hit in (False,True):
+                check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
+                for cold in (False,True):
+                    check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold)
+            check_public_digest(ImageEnv(snapshot,image,width),shake,m)
+        check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
+                            padding=(width,h)==(16,63) or (width,h)==(32,64))
+    for height in ((4,8) if width==32 else (3,9)):
+        for shake in (False,True):
+            check_serial_xmss(producer,height,shake)
+        check_xmss(project,image,width,height)
+        check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
+    for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
+        check_sha2_serial_fors(producer,height,count)
+        check_shake_serial_fors(producer,height,count,zero)
+        for first in range(0,count,8):
+            for mode in ('group_secret','group_level'):
+                check_fors_producer(producer,zero,height,count,mode,first)
+        check_decoder(ImageEnv(snapshot,image,width),height,count)
+        check_fors_root(ImageEnv(snapshot,image,width),imports,height,count)
+        check_sha2_fors(ImageEnv(snapshot,image,width),imports,height,count)
+        check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count)
+        check_fors_hash(ImageEnv(snapshot,image,width),snapshot,count)
+        if width==16:
+            for level in range(height):
+                check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count,level)
+    if width>16:
+        for lanes in (2,4):
+            check_fors_hash(ImageEnv(snapshot,image,width),snapshot,0,lanes)
+    check_wots_compress(ImageEnv(snapshot,image,width),snapshot)
+    check_sha2_order(ImageEnv(snapshot,image,width),False)
+    if width==16:
+        check_sha2_order(ImageEnv(snapshot,image,width),True)
+    check_sign_gather(ImageEnv(snapshot,image,width),snapshot)
+    check_sha2_weights(ImageEnv(snapshot,image,width),snapshot)
+    check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,1,mixed=True)
+    for rounds in range(16):
+        check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,rounds)
+    Recovery(ImageEnv(snapshot,image,width),zero).run()
+    check_chain_loop(image,width,imports)
+    for kind in ('header','short','pair','secrets'):
+        check_packed_hash(project,image,imports,width,kind)
+    check_wots_driver(project,image,width)
+    if width==16:
+        sign_pc,sign_words = image.function(b'15wots_sign_fusedKj10_EB6_',b'8arm_wide')
+        tag, = [i for i,w in enumerate(sign_words) if w==0x4f0024a3]
+        mutant = replace_word(image,sign_pc+4*tag,sign_words[tag]^(1<<5))
+        try:
+            check_sign_gather(ImageEnv(snapshot,mutant,width),snapshot)
+        except ValueError as exc:
+            if 'native signing PRF address' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted a substituted fused signing PRF address type')
+        fors_pc,fors_words = image.function(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+        # The first lane shifts its global leaf index to obtain the parent index.
+        shift = 383
+        require(fors_words[shift]==0x53017ea8,'unexpected FORS parent-index shift')
+        mutant = replace_word(image,fors_pc+4*shift,fors_words[shift]+0x10000)
+        try:
+            check_fors_root(ImageEnv(snapshot,mutant,width),imports,6,33)
+        except ValueError as exc:
+            if 'eight FORS leaf or parent inputs' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted incorrect FORS parent index')
+        sha_pc,sha_words = image.function(b'4xmss16xmss_pk_from_sigKj10_EB4_',b'6slhdsa')
+        parity, = [k for k,w in enumerate(sha_words) if w & 0xfff8001f == 0x37000017]
+        mutant = replace_word(image,sha_pc+4*parity,sha_words[parity]^(1<<24))
+        try:
+            check_sha2_xmss(ImageEnv(snapshot,mutant,width),imports,3)
+        except ValueError as exc:
+            if 'SHA-2 XMSS sibling order' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted reversed SHA-2 XMSS sibling selection')
+        recovery_pc,recovery_words = image.function(b'4simd16wots_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+        # Change the WOTS_PK type constant in the serialized sponge prefix.
+        type_at = 207
+        require(recovery_words[type_at]&0xffc003ff==0xbd0003e0,'unexpected WOTS_PK address immediate')
+        mutant = replace_word(image,recovery_pc+4*type_at,(recovery_words[type_at]&0x003ffc00)|0xb90003ff)
+        try:
+            Recovery(ImageEnv(snapshot,mutant,width),zero).run()
+        except ValueError as exc:
+            if 'T absorbs seed' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted changed WOTS_PK address type')
+        xmss_pc,xmss_words = image.function(b'5cache9shake_ops16xmss_pk_from_sigKj10_EB6_',b'6slhdsa')
+        parity, = [k for k,w in enumerate(xmss_words) if w & 0xfff8001f == 0x37000019]
+        mutant = replace_word(image,xmss_pc+4*parity,xmss_words[parity]^(1<<24))
+        try:
+            check_xmss(project_for(mutant),mutant,width,3)
+        except ValueError as exc:
+            if 'incorrect XMSS parent hash address or child order' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted reversed XMSS sibling selection')
+        chain_pc,chain_words = image.function(b'4simd6chainsKj10_EB8_',b'5cache9shake_ops')
+        advance, = [k for k,w in enumerate(chain_words) if w==0x110006d6]
+        mutant = replace_word(image,chain_pc+4*advance,chain_words[advance]+0x400)
+        try:
+            check_chain_loop(mutant,width,imports)
+        except ValueError as exc:
+            if 'chain loop exit differs' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted a skipped WOTS hash round')
+        signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')
+        first_store = signer+114*4
+        mutant = replace_word(image,first_store,word(image,first_store)^1)
+        try:
+            check_wots_driver(project_for(mutant),mutant,width)
+        except ValueError as exc:
+            if 'cached WOTS wrote a different chain endpoint' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted substituted WOTS endpoint')
+    check_shake_pair(image,width,b'4sha36single')
 
 
 def main():

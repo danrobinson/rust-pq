@@ -1,4 +1,6 @@
 """Check linked SHA-2 and SHAKE worker tickets from fetch-add through cell publication."""
+import gc
+
 from cache_worker_group import PackedGroup
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from cache_tail_live import trace_reads,check_backedge
@@ -223,18 +225,31 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
 
 
 def verify(environment,geometries,shake=False):
-    if shake:
-        arms = [check_arm(environment(),True,shake=True)]
-        for a,k in geometries:
+    cases = [(True,None,True)] if shake else [(False,), (True,)]
+    for a,k in geometries:
+        if shake:
             for first in range(0,k,8):
-                active = min(8,k-first)
                 for small in ([True,False] if a>7 else [True]):
-                    arms.append(check_arm(environment(),False,(a,k),True,active,small,first))
-            print(f'SHAKE worker checked all grouped tickets for a={a}, k={k}',flush=True)
-    else:
-        arms = [check_arm(environment(),False),check_arm(environment(),True)]
-        arms.extend(check_arm(environment(),False,geometry) for geometry in geometries)
-    # The next claim can select any job, even one that reads different captures.
-    live = set.union(*(reads for _,_,reads,_ in arms))
-    for entry,recurrent,_,replace in arms:
+                    cases.append((False,(a,k),True,min(8,k-first),small,first))
+        else:
+            cases.append((False,(a,k)))
+
+    # A later arm may read additional incoming bytes. Keep its small byte
+    # set and replay earlier arms only if their check missed any such byte.
+    live = set()
+    checked = []
+    def check(case):
+        entry,recurrent,reads,replace = check_arm(environment(),*case)
+        live.update(reads)
         check_backedge(recurrent,entry,live,set(),replace)
+
+    for case in cases:
+        check(case)
+        checked.append(live.copy())
+        gc.collect()
+    for case,covered in zip(cases,checked):
+        if covered != live:
+            expected = live.copy()
+            check(case)
+            require(live==expected,'worker replay found additional live bytes')
+            gc.collect()
