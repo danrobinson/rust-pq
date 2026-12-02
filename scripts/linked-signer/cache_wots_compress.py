@@ -44,36 +44,71 @@ def verify(env,path):
                [(buf,buf+total)] if n>16 else [])
 
 
-def run_digest(env,s,funcs,expected,reads,writes):
+def replay_digest(env,s,message):
+    from sha2_tree_hash import round_hooks
+    n = env.n
+    total = {16:640,24:1280,32:2304}[n]
+    require(message.size()==8*total,'wrong single WOTS digest extent')
+    suffix = f'Kj{n:x}_EB6_'.encode()
+    inner,words = env.image.function(b'8arm_wide16compress_multi_1' if n==16 else b'6paired16compress_multi_1'+suffix,
+                                     b'6slhdsa')
+    body = (inner,words) if n==16 else env.image.function(b'3arm15compress_tlen_1'+suffix,b'4wots')
+    require(s.addr==body[0],'wrong single WOTS digest entry')
+    reads,writes = [],[]
+    if n==16:
+        key,buf,result = [integer(s,v) for v in (s.regs.x0,s.regs.x1,s.regs.x8)]
+        agrees(s,s.regs.x2,total,'single WOTS digest byte count')
+    else:
+        result,key,addr,buf = [integer(s,v) for v in (s.regs.x0,s.regs.x1,s.regs.x2,s.regs.x3)]
+        reads.append((addr,addr+28))
+        writes.append((buf,buf+total))
+    block = 64 if n==16 else 128
+    reads.extend(((key,key+block//2),(buf,buf+total)))
+    digest = [w.reversed for w in load(s,key,block//2).chop(block//2)]
+    circuit = Compression(n,None)
+    for off in range(0,total,block):
+        digest = circuit.block(digest,message.get_bytes(off,block))
+    expected = c.Concat(*digest).get_bytes(0,n)
+    with round_hooks(env,inner,words,(circuit,)):
+        return run_digest(env,s,[(inner,words),body],expected,reads,writes,result),expected
+
+
+def run_digest(env,s,funcs,expected,reads,writes,result=RESULT):
     const,extent = env.const
+    stack,resume = integer(s,s.regs.sp),integer(s,s.regs.lr)
+    domain = tuple(s.solver.constraints)
     def access(st,kind):
         p = integer(st,getattr(st.inspect,kind+'_address'))
         k = getattr(st.inspect,kind+'_length')
         if k is None:
             k = getattr(st.inspect,kind+'_expr').size()//8
-        ranges = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+expected.size()//8)]
+        ranges = [(integer(st,st.regs.sp),stack),(result,result+expected.size()//8)]
         ranges.extend(writes)
         if kind=='mem_read':
             ranges.extend([*reads,(const,const+extent)])
         require(any(a<=p and p+k<=b for a,b in ranges),'WOTS compression memory extent')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e)))
+              for ev in ('mem_read','mem_write')]
     saved = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     vec = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     for _ in range(25000):
-        if s.addr==RETURN:
+        if s.addr==resume:
             break
         require(any(a<=s.addr<a+4*len(w) for a,w in funcs),'unexpected WOTS compression call')
         nx = env.project.factory.successors(s)
         require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'unresolved WOTS compression control')
         s, = nx.flat_successors
-    require(s.addr==RETURN and not s.solver.constraints,'incomplete WOTS compression')
-    agrees(s,load(s,RESULT,expected.size()//8),expected,'WOTS compressed public key')
-    agrees(s,s.regs.sp,STACK,'WOTS compression SP')
+    require(s.addr==resume and not c.Solver().satisfiable(extra_constraints=[*domain,~c.And(*s.solver.constraints)]),
+            'incomplete WOTS compression')
+    agrees(s,load(s,result,expected.size()//8),expected,'WOTS compressed public key')
+    agrees(s,s.regs.sp,stack,'WOTS compression SP')
     for j,v in enumerate(saved,18):
         agrees(s,getattr(s.regs,f'x{j}'),v,'WOTS compression preserved register')
     for j,v in enumerate(vec,8):
         agrees(s,getattr(s.regs,f'q{j}')[63:0],v,'WOTS compression preserved SIMD')
+    for ev,bp in guards:
+        s.inspect.remove_breakpoint(ev,bp=bp)
+    return s
 
 
 def verify_fors(env,path,count,lanes=0):
