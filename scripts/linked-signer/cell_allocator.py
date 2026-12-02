@@ -100,6 +100,9 @@ def check_call(project, image, pc, width, malloc, error, shim, limit):
     while pending:
         st, steps = pending.pop()
         addr = st.addr
+        if addr==shim:
+            require(not st.solver.satisfiable(extra_constraints=[st.regs.x1!=8]),
+                    'cell allocation passed the wrong alignment to the Rust allocator')
         if addr in (malloc,empty,error):
             if addr==malloc:
                 valid = claripy.And(count!=0,claripy.ULE(count,maximum),

@@ -70,6 +70,21 @@ example (s : State) (start : s.pc={drop}) :
             limits = [None,None] if width==24 else bounds_at_calls(start, words, sites)
             for pc,limit in zip(sites,limits,strict=True):
                 check_call(project, image, pc, width, malloc, error, entry, limit)
+                if not found and pc == sites[0]:
+                    # MOV w1,4 still selects malloc, but breaks the Rust allocation layout.
+                    text, _, offset = image.sections[b'__text']
+                    at = offset + pc - 4 - text
+                    changed = bytearray(image.data)
+                    require(word(image,pc-4)==0x52800101, 'unexpected alignment instruction')
+                    changed[at:at+4] = (0x52800081).to_bytes(4,'little')
+                    mutant = Image(bytes(changed))
+                    try:
+                        check_call(project_for(mutant),mutant,pc,width,malloc,error,entry,limit)
+                    except ValueError as exc:
+                        if 'wrong alignment' not in str(exc):
+                            raise
+                    else:
+                        raise ValueError('cell allocator accepted a changed Rust alignment')
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
     print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations in six cached callers')
