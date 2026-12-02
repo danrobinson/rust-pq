@@ -148,7 +148,10 @@ def check_slot_loop(env,pc,words,head):
     t.add_constraints(remaining!=0)
     t.regs.x8,t.regs.x9,t.regs.x10,t.regs.x11 = remaining*8,wake,cursor,2
     t.globals['exchanges'] = 0
+    t.globals['handle_reads'] = 0
     def read(st):
+        require(st.scratch.ins_addr==head and st.globals['exchanges']==0,'slot read outside publication cursor load')
+        st.globals['handle_reads'] += 1
         agrees(st,st.inspect.mem_read_address,cursor,'wrong worker slot pointer')
         require(integer(st,st.inspect.mem_read_length)==8,'wrong worker slot load width')
         st.memory.store(READBUF,arc,endness='Iend_LE',inspect=False)
@@ -156,6 +159,7 @@ def check_slot_loop(env,pc,words,head):
     t.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
     t.inspect.b('mem_write',when=angr.BP_BEFORE,action=lambda _:require(False,'unexpected worker-array write'))
     def exchange(st):
+        require(st.globals['handle_reads']==1,'slot exchange without exactly one handle load')
         agrees(st,st.regs.x12,arc+128,'wrong worker state address')
         agrees(st,st.regs.w11,2,'wrong pending state')
         st.regs.x12 = old.zero_extend(32)

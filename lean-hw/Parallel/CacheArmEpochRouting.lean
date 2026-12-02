@@ -210,8 +210,8 @@ theorem EpochSlices.route_from_graph (legal : Legal g) (m : ArmReadback.Events E
       value w = if s.flag e i then old ||| 1 else old + -(2 : BitVec 64))
     (routed : ∀ d e j i, s.slot d j = s.slot e i → s.origin d j = s.origin e i →
       g.thread (ns.event g (s.updateIndex d j)) = g.thread (ns.event g (s.updateIndex e i)))
-    (published : Fin epochs → Nat → E)
-    (source : ∀ e i, (publication e i).swap = published (s.origin e i) (s.slot e i))
+    (published : Fin epochs → List E)
+    (source : ∀ e i, (published (s.origin e i))[s.slot e i]? = some (publication e i).swap)
     (newJob : ∀ d e j i, s.flag d j = false → s.slot d j = s.slot e i →
       g.thread (ns.event g (s.updateIndex d j)) = g.thread (ns.event g (s.updateIndex e i)) →
       g.position (ns.event g (s.updateIndex d j)) < g.position (ns.event g (s.updateIndex e i)) →
@@ -223,7 +223,9 @@ theorem EpochSlices.route_from_graph (legal : Legal g) (m : ArmReadback.Events E
         g.position (ns.event g (s.updateIndex e i))) : False := by
     obtain ⟨path⟩ := newJob d e j i dec slot (routed d e j i slot origin) later
     apply path.distinct_publication g visibility sameCO
-    rw [source,source,slot,origin]
+    have first := source d j
+    rw [slot,origin] at first
+    exact Option.some.inj (first.symm.trans (source e i))
   apply s.route
   · intro e i
     let p := publication e i

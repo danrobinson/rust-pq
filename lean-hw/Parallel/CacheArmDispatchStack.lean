@@ -18,21 +18,26 @@ structure StackState (n : Nat) where
   stack : List Nat
   frame : Nat → FrameInfo n
   owner : Fin n → Option Nat
+  steps : List (Nat × Nat × Nat)
 
 namespace StackState
 
-def start : StackState n := ⟨0,[],fun _ => ⟨0,0,[]⟩,fun _ => none⟩
+def start : StackState n := ⟨0,[],fun _ => ⟨0,0,[]⟩,fun _ => none,[]⟩
 
 def move (s : StackState n) (stack : List Nat) := { s with time := s.time+1, stack := stack }
 
 def edge (s : StackState n) (id dest : Nat) : StackState n :=
-  { s with time := s.time+1, frame := Function.update s.frame id { s.frame id with pc := dest } }
+  { s with
+    time := s.time+1
+    frame := Function.update s.frame id { s.frame id with pc := dest }
+    steps := (s.time,id,(s.frame id).pc)::s.steps }
 
 def store (s : StackState n) (id dest : Nat) (i : Fin n) : StackState n :=
   { s with
     time := s.time+1
     owner := Function.update s.owner i (some id)
-    frame := Function.update s.frame id ⟨dest,s.time+1,i::(s.frame id).writes⟩ }
+    frame := Function.update s.frame id ⟨dest,s.time+1,i::(s.frame id).writes⟩
+    steps := (s.time,id,(s.frame id).pc)::s.steps }
 
 end StackState
 

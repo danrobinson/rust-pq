@@ -145,7 +145,7 @@ def check_flag_graph(decoded,root):
     counted = ','.join(f'({node},{count})' for node,count in sorted(reset_states))
     transitions = ','.join(f"({a},{'some .'+op if op else 'none'},{b})" for a,op,b in edges)
     states = ','.join(f"({pc},[{','.join('.'+op for op in ops)}])" for pc,ops in sorted(seen))
-    text = f"""import Parallel.CacheArmDispatchStack
+    text = f"""import Parallel.CacheArmDispatchSites
 import Parallel.LinkedWorkerCut
 open slhdsa.LinkedWorkerCut
 open ParallelCached.ArmBusy
@@ -169,6 +169,17 @@ example (run : Counted flow 41 0 pc n) (use : pc = 53 ∨ pc = {bases[0]+12} ∨
   have member := (counted_at_most_once resetsChecked run).1
   have ok := List.all_eq_true.mp afterReset (pc,n) member
   rcases use with rfl|rfl|rfl <;> simpa using ok
+example (raw : Writes n Unit) (run : StackRun raw (fun _ => graph) t s) (id : Nat)
+    (atSwap : (s.frame id).pc = 53) : (visits id 41 s.steps).length = 1 := by
+  have count := run.site_count raw (fun _ => graph) 41 id
+  have ok := List.all_eq_true.mp afterReset (_,_) (counted_at_most_once resetsChecked count).1
+  simpa [atSwap] using ok
+example (raw : Writes n Unit) (run : StackRun raw (fun _ => graph) thread s)
+    (event : Nat → E) (position : E → Nat)
+    (actual : ∀ t id, (t,id,53) ∈ s.steps → position (event t) = t)
+    (emit : (t,owner,53) ∈ s.steps) :
+    ∃! pair : Nat × Nat, (swapEvents s pair.1 53 event)[pair.2]? = some (event t) :=
+  run.publication_owner raw (fun _ => graph) event position actual emit
 private theorem sites : graph.all (fun edge =>
     match edge.2.1 with
     | some .win | some .lose => edge.1 == 34
