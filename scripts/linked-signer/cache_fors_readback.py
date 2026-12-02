@@ -14,6 +14,8 @@ def lane_input(env,state,value):
 def check_public_forest(env,state,geometry,digest,secret,seed,rows):
     """Identify each observed hash request and its recursive call operands from the public input."""
     h,_,hp,a,k = geometry
+    require(all(not (clause.variables & env.fors_child_calls.keys()) for clause in state.solver.constraints),
+            'public FORS readback restricted a recursive result')
     n = env.n
     md = (a*k+7)//8
     tree_size = (h-hp+7)//8

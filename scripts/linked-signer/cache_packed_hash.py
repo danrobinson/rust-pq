@@ -2,7 +2,7 @@
 import angr
 import claripy as c
 import arm_vector_ir
-from driver import clobber_scratch, integer as unique
+from driver import clobber_scratch, integer as unique, load_blocks, store_blocks
 from image import require
 from cell_drop import prove
 from wots_chains import matrix,padded
@@ -82,9 +82,9 @@ def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs):
     sp,ret = [unique(s,v) for v in (s.regs.sp,s.regs.x30)]
     domain = tuple(s.solver.constraints)
     def load(at,size):
-        return s.memory.load(at,size,endness='Iend_BE')
+        return load_blocks(s,at,size)
     def store(at,value):
-        s.memory.store(at,value,size=value.size()//8,endness='Iend_BE')
+        store_blocks(s,at,value)
     const,size,_ = image.sections[b'__const']
     def integer(value):
         if isinstance(value,int):

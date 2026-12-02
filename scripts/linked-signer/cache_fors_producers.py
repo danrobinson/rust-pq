@@ -1,4 +1,6 @@
 """Check packed SHAKE FORS secrets, sibling selection and the recursive forest node."""
+from driver import load_blocks,store_blocks
+from cache_fors_induction import apply_frame
 from cache_fors_readback import lane_input
 from cache_packed_hash import run as run_packed_hash
 from reject import branch
@@ -12,7 +14,7 @@ def subtree_fits(index,height):
     return c.ULE(limit,1<<32)
 
 
-def check(env,zero,a,k,mode,first=0,*,state=None):
+def check(env,zero,a,k,mode,first=0,*,state=None,induction=False):
     n = env.n
     group = mode.startswith('group')
     active = min(8,k-first)
@@ -132,12 +134,14 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
               for e in ('mem_read','mem_write')]
     previous_events = s.globals.get('events',())
     s.globals['events'] = ()
+    entry_constraints = tuple(s.solver.constraints)
     todo,ends = [(s,0)],[]
     while todo:
         st,i = todo.pop()
         seq = st.globals['events']
         require(i<250,'FORS producer failed to return')
-        if st.addr==resume:
+        # A recursive call can return to a PC inside this same function.
+        if st.addr==resume and integer(st,st.regs.sp)==stack:
             if mode=='node':
                 agrees(st,h==0,seq==('secret','short'),'FORS node base case')
                 require(seq in (('secret','short'),('left','right','pair')),'invalid recursive FORS episode')
@@ -150,10 +154,12 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
                 expected = c.Concat(*(o.get_bytes(0,n) for o in outputs))
             observed = load(st,out,8*n)
             agrees(st,observed,expected,'packed forest returned bytes')
-            if mode=='node' and state is None:
+            if mode=='node' and (state is None or induction):
                 # This is the generic induction step. The two child returns
                 # are independent arbitrary bytes. All other hashes come from
                 # the image's checked permutation, including the nested PRF.
+                require(all(not (clause.variables & env.fors_child_calls.keys()) for clause in st.solver.constraints),
+                        'FORS induction step restricted a recursive result')
                 base = seq==('secret','short')
                 free_results = env.packed_lanes.public_return(st)
                 domain = c.Concat(layer,c.BVV(0,32),tree,native.get_bytes(12,4).reversed,kp)
@@ -168,7 +174,8 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
                     depth = c.BVV(0,32) if base else h
                     want = padded(c.Concat(seed,domain,depth,idx,material))
                     agrees(st,preimage,want,'FORS node step differs from its recursive equation')
-                    free_results(value,expected.get_bytes(lane*n,n),True)
+                    if not induction:
+                        free_results(value,expected.get_bytes(lane*n,n),True)
             agrees(st,st.regs.sp,stack,'FORS producer frame')
             for j,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'FORS producer ABI')
@@ -182,10 +189,10 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
         if st.addr==env.permute:
             ptr = integer(st,st.regs.x0)
             inputs = [padded_secret(idx) for idx in raw]
-            agrees(st,load(st,ptr,1600),matrix(inputs),'FORS PRF permutation inputs')
+            agrees(st,load_blocks(st,ptr,1600),matrix(inputs),'FORS PRF permutation inputs')
             if state is not None:
                 outputs = [env.packed_lanes.apply(lane) for lane in inputs]
-            wrbytes(st,ptr,matrix(outputs))
+            store_blocks(st,ptr,matrix(outputs))
             st.globals['events'] += ('permute',)
             return_call(st)
         elif i and st.addr==funcs['node'][0]:
@@ -235,6 +242,7 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
                 st,batch[0] = check(env,zero,a,k,'node',state=st)
             else:
                 if state is not None:
+                    apply_frame(env,st,a,k)
                     lanes = [blob('recursive_FORS_result',n) for _ in values]
                     result = batch[right] = c.Concat(*lanes)
                     addr = load(st,getattr(st.regs,f'x{j}'),20)
@@ -288,7 +296,7 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
             todo.extend((t,i+1) for t in nx.flat_successors)
             continue
         todo.append((st,i+1))
-    require(ends and not c.Solver().satisfiable(extra_constraints=[*s.solver.constraints,
+    require(ends and not c.Solver().satisfiable(extra_constraints=[*entry_constraints,
             ~c.Or(*(c.And(*t.solver.constraints) for t,_ in ends))]),'restricted packed FORS inputs')
     if state is not None:
         require(len(ends)==1,'concrete FORS group has multiple return paths')

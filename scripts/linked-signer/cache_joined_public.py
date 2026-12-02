@@ -36,6 +36,9 @@ class PublicCall:
                     agrees(t,getattr(t.regs,name),value,'public signature return '+name)
                 for j,value in enumerate((size,signature,size)):
                     agrees(t,unsigned(t,RESULT+8*j),value,'joined public signature descriptor')
+                if shake_fors_count:
+                    require(all(not (clause.variables & env.fors_child_calls.keys()) for clause in t.solver.constraints),
+                            'public return constrained a recursive FORS result')
                 instantiate = env.packed_lanes.public_return(t) if shake_fors_count else None
                 offset = 0
                 for position,part in enumerate(parts):
