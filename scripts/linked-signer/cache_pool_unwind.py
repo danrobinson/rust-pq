@@ -1,9 +1,74 @@
 """Bind Darwin dispatch cleanup to the linked LSDA, unwind frame and guard on the caller stack."""
 import re
 import subprocess
+from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from pathlib import Path
 from reject import branch
 from wots_chains import KEY,STACK,agrees,angr,blob,integer,put,require,return_call,unsigned
+
+
+def flag_edges(pc,words,landing_pads):
+    decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
+    decoder.detail = True
+    code = list(decoder.disasm(b''.join(w.to_bytes(4,'little') for w in words),pc))
+    require(len(code)==len(words),'incomplete dispatch disassembly')
+    require(words[34]==0x08e97d4b and code[35].mnemonic=='cbnz' and code[35].op_str.startswith('w9,'),
+            'incorrect pool CAS observation')
+    edges = []
+    terminal = len(words)
+    for i,ins in enumerate(code):
+        op = ins.mnemonic
+        next_pc = i+1
+        if op=='bl':
+            pad = landing_pads[i] or terminal
+            if i in (81,142):
+                # A completed drop released exactly once. A throwing drop
+                # may have stopped on either side of its single release.
+                edges.extend([(i,'release',next_pc),(i,'release',pad),(i,'',pad)])
+            else:
+                edges.append((i,'',next_pc))
+                edges.append((i,'',pad))
+        elif op=='b' or op.startswith('b.') or op in ('cbz','cbnz','tbz','tbnz'):
+            target = (ins.operands[-1].imm-pc)//4
+            if not 0<=target<terminal:
+                require(i==13 and op=='b','unclassified dispatcher tail branch')
+                target = terminal
+            edges.append((i,'lose' if i==35 else '',target))
+            if op!='b':
+                edges.append((i,'win' if i==35 else '',next_pc))
+        elif op in ('brk','ret'):
+            edges.append((i,'',terminal))
+        else:
+            require(not op.startswith(('br','blr','ret')),'unknown dispatch branch')
+            edges.append((i,'',next_pc))
+    require([a for a,_,b in edges if b==35]==[34],'CAS result branch has another predecessor')
+    return tuple(edges)
+
+
+def check_flag_graph(edges,root):
+    seen,todo = set(),[(0,())]
+    while todo:
+        node,ops = todo.pop()
+        if (node,ops) in seen:
+            continue
+        require(ops in ((),('win',),('lose',),('release','win')),'dispatcher consumed a nonexistent guard')
+        seen.add((node,ops))
+        todo.extend((dst,(op,)+ops if op else ops) for src,op,dst in edges if src==node)
+    transitions = ','.join(f"({a},{'some .'+op if op else 'none'},{b})" for a,op,b in edges)
+    states = ','.join(f"({pc},[{','.join('.'+op for op in ops)}])" for pc,ops in sorted(seen))
+    text = f"""import Parallel.PoolBusyProjection
+open ParallelPool.Borrow
+set_option maxRecDepth 100000
+set_option maxHeartbeats 5000000
+private def graph : List DispatchEdge := [{transitions}]
+private def states : List DispatchState := [{states}]
+private theorem checked : dispatchCertificate graph states = true := by decide
+example {{Call : Type}} [DecidableEq Call] {{pcs : Call → Nat}} {{events : List (Call × FlagAction)}} (run : DispatchRun (fun _ => graph) pcs byte events) :
+    ∃ epoch live history, BusyMachine epoch byte live history ∧
+      ∀ id, id ∈ live ↔ invocation id events = [.win] :=
+  run.ownership (states:=fun _ => states) (fun _ => checked)
+"""
+    subprocess.run(['lake','env','lean','--stdin'],input=text,text=True,cwd=root/'lean-hw',check=True)
 
 
 def verify(env,path,imports):
@@ -30,6 +95,7 @@ def verify(env,path,imports):
     names = [n for n,a in image.symbols if b'4pool7execute' in n and
              (b'13sign_parallel' in n or b'21build_leaves_parallel' in n)]
     require(len(names)==12,'missing signing or tree dispatch unwind frame')
+    graphs = set()
     control = None
     for name in names:
         pc,words = image.function(name,b'')
@@ -89,6 +155,7 @@ def verify(env,path,imports):
                 require(target==callback,'wrong protected or fallback callback')
             if i in (81,142,138,144,145):
                 require(target=={81:guard,142:guard,138:mutex,144:resume,145:abort}[i],'incorrect dispatch cleanup callee')
+        graphs.add(flag_edges(pc,words,expected))
         pool = KEY+0x3600000
         for pad in (135,140,145):
             exc,poison = blob('original_exception',8),blob('mutex_poison',8)
@@ -126,4 +193,17 @@ def verify(env,path,imports):
                     s = nx.flat_successors[0]
             else:
                 raise ValueError('unbounded dispatcher cleanup')
+    require(len(graphs)==1,'dispatcher flag graphs differ between specializations')
+    root = Path(__file__).resolve().parents[2]
+    check_flag_graph(graphs.pop(),root)
+    changed = words.copy()
+    # On a failed CAS jump directly to the explicit guard drop.
+    changed[35] = (changed[35]&~(0x7ffff<<5))|((81-35)<<5)
+    try:
+        check_flag_graph(flag_edges(pc,changed,expected),root)
+    except ValueError as exc:
+        if 'dispatcher consumed a nonexistent guard' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted guard release after a failed CAS')
     return control

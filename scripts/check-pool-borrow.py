@@ -151,7 +151,9 @@ def main():
     parser.add_argument("--toolchain", default="nightly-2026-09-17")
     args = parser.parse_args()
     facade = runpy.run_path(str(ROOT / "scripts/check-platform-facade.py"))
-    facade["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolBusyMachine"], ROOT / "lean-hw")
+    facade["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolBusyProjection"], ROOT / "lean-hw")
+    facade["audit_theorems"]("Parallel.PoolBusyProjection", ["ParallelPool.Borrow."+n for n in
+        ("FlagTrace.project", "DispatchWalk.localGuard", "DispatchRun.histories", "DispatchRun.ownership")])
     facade["audit_theorems"]("Parallel.PoolBusyMachine", ["ParallelPool.Borrow.BusyMachine."+n for n in
         ("exclusive", "held", "next_claim", "synchronizes")])
     facade["audit_theorems"]("Parallel.PoolBorrow", [
