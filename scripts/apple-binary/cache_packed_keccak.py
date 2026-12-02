@@ -85,9 +85,19 @@ class BitVectors:
         return k
 
 
+class ConcreteWords(BitVectors):
+    @staticmethod
+    def rol(a,bits):
+        return ((a<<bits) & ((1<<64)-1)) | (a>>(64-bits))
+
+
 def permute_lane(state):
     import claripy as c
     require(state.size()==1600,'wrong Keccak input size')
+    if state.concrete:
+        data = state.concrete_value.to_bytes(200,'big')
+        words = [int.from_bytes(data[i:i+8],'little') for i in range(0,200,8)]
+        return c.BVV(b''.join(w.to_bytes(8,'little') for w in rounds(ConcreteWords,words)))
     words = [state.get_bytes(8*i,8).reversed for i in range(25)]
     return c.Concat(*(word.reversed for word in rounds(BitVectors,words)))
 
