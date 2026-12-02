@@ -88,10 +88,8 @@ theorem ProgramClock.store_value {out : PhysicalReturn N} (clock : ProgramClock 
       exact (operands_sound (accepted (clock.checked slot live)).2).2 _ (List.mem_of_getElem? rowAt) _ _ mem
     · simp [Function.update,eq] at advanced
 
-structure SampleValues {N : Usize} {out : PhysicalReturn N}
-    {jobs : TypedPlan N} {trace : Nat → State N} {admitted : Nat → Nat → Prop}
-    {image : Nat → Copies}
-    (samples : ReadSamples out xmss fors last) (clock : ProgramClock jobs out xmss fors trace image admitted)
+structure SampleLoads {N : Usize} {out : PhysicalReturn N}
+    (samples : ReadSamples out xmss fors last) (jobs : TypedPlan N) (trace : Nat → State N)
     (initialBytes : Nat → Option U8) where
   valueAt : samples.events → Option U8
   flags : ∀ i < xmss+fors, let addr := out.flagAddress xmss i
@@ -103,6 +101,12 @@ structure SampleValues {N : Usize} {out : PhysicalReturn N}
         valueAt ((samples.location addr).event (samples.byte i k).source)
   initial : ∀ i < xmss+fors, ∀ k : Fin N.val, let addr := out.payloadByte xmss i k.val
       valueAt ((samples.location addr).event 0) = initialBytes addr
+
+structure SampleValues {N : Usize} {out : PhysicalReturn N}
+    {jobs : TypedPlan N} {trace : Nat → State N} {admitted : Nat → Nat → Prop}
+    {image : Nat → Copies}
+    (samples : ReadSamples out xmss fors last) (clock : ProgramClock jobs out xmss fors trace image admitted)
+    (initialBytes : Nat → Option U8) extends SampleLoads samples jobs trace initialBytes where
   source : ∀ i < xmss+fors, ∀ k t, (samples.byte i k).source = t+1 →
       let addr := out.payloadByte xmss i k.val
       ∃ slot < xmss+fors, ∃ lane actor v,
