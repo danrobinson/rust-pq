@@ -282,7 +282,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
                 for pc in (recovery.visited | {recovery.call})-origins),
             'unchecked entry to the FORS recovery arguments')
-    table_init,table_size,height_facts,layer_head,advance = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
+    table_init,table_size,height_facts,layer_head,advance = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops,frame,transitions[sub-4][1])
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
     check_order(code,edges,paths,names,layer_head,advance,layer_loops,transitions)
     return result,header,transitions,pair_origins

@@ -5,6 +5,7 @@ from capstone.arm64_const import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG, ARM64
 from image import require
 from cached_output import CachedRows
 from output_randomizer import track_word
+from layer_choice import LayerChoice
 from layer_cursor import check_cursor
 
 
@@ -93,7 +94,7 @@ def transfer(ins,incoming,fp_offset):
     return state
 
 
-def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loops):
+def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loops,frame,bulk):
     # This offset is checked against Rust's Params ABI in readback_params_offsets.
     load, = [pc for pc in range(start,start+192,4) if code[pc].mnemonic=='ldr'
              and code[pc].op_str.startswith('w') and code[pc].op_str.endswith('[x0, #0x18]')]
@@ -159,6 +160,16 @@ def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loop
     for layer in range(22):
         states,inputs = until_header(header,inputs)
         check_inputs(states,layer,code,predecessors,loops,heights,fp_offset)
+    choice = LayerChoice(project,code,edges,predecessors,start,frame,fp_offset,diverging,loops,bulk,advance)
+    depth_load, = [code[p] for p in before if code[p].mnemonic=='ldr' and code[p].op_str.startswith('w')
+                   and code[p].op_str.endswith(', #0x14]') and p<table_init]
+    # Table 2 depths. Extra lanes keep the value-domain width shared with the height replay.
+    depths = (7,22,8,17,7,22,8,17,7)
+    depth_reg = full(depth_load.reg_name(depth_load.operands[0].reg))
+    _,depth_inputs = until_header(depth_load.address+4,{depth_reg:depths})
+    for layer in range(22):
+        states,depth_inputs = until_header(header,depth_inputs)
+        choice.check(states,layer,depths)
     return table_init,size_slot,before,header,advance
 
 
