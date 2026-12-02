@@ -135,12 +135,15 @@ class Compression(SeedCompression):
                     break
         return super().op(opcode, *values)
 
-    def hooks(self, project, path, pc, words):
+    def index_applications(self):
         self.index = {}
         for previous in self.applications:
             self.index.setdefault(
                 (previous[0], tuple(v.variables for v in previous[1:])), []
             ).append(previous)
+
+    def hooks(self, project, path, pc, words):
+        self.index_applications()
         if self.bits == 32:
             self.install(project, pc, words)
             return

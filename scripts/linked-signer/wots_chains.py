@@ -91,6 +91,7 @@ class ImageEnv:
         self.fors_child_calls = {}
         self.shake_absorbs = {}
         self.xmss_node_calls = {}
+        self.sha_lane_compressors = {}
         self.leaf_frames = {}
         self.wots_leaf_calls = {}
         self.fors_frames = {}
