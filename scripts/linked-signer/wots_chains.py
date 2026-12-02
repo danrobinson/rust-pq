@@ -92,6 +92,8 @@ class ImageEnv:
         self.shake_absorbs = {}
         self.xmss_node_calls = {}
         self.sha_lane_compressors = {}
+        self.sha_endpoint_compressor = None
+        self.sha_endpoint_hooks = set()
         self.leaf_frames = {}
         self.wots_leaf_calls = {}
         self.fors_frames = {}

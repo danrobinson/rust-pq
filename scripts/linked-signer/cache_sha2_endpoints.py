@@ -4,7 +4,7 @@ from segmented import Compression
 from wots_chains import (KEY,STACK,RESULT,RETURN,agrees,angr,blob,c,integer,load,require,wrbytes)
 
 
-def verify(env,path,k):
+def verify(env,path,k,*,caller=None):
     n = env.n
     total = {16:640,24:1280,32:2304}[n]
     params = f'Kj{n:x}_'+(f'Kj{total:x}_' if k>1 else '')+'EB6_'
@@ -22,24 +22,44 @@ def verify(env,path,k):
                 target = branch(p+4*j,w)
                 if target in by_addr and target not in funcs:
                     todo.append(env.image.function(by_addr[target],b''))
-    s = env.blank(body[0])
-    state,sk,ad = [KEY+0x390000+j*65536 for j in range(3)]
-    first,native,secret = blob('first_keypair',4),blob('address',32),blob('secret',n)
-    initial = [blob('sha256_seed',4) for _ in range(8)]
-    wrbytes(s,sk,secret)
-    wrbytes(s,ad,native)
-    wrbytes(s,state,c.Concat(*(v.reversed for v in initial)))
+    if caller is None:
+        s = env.blank(body[0])
+        state,sk,ad = [KEY+0x390000+j*65536 for j in range(3)]
+        dst = RESULT
+        first,native,secret = blob('first_keypair',4),blob('address',32),blob('secret',n)
+        initial = [blob('sha256_seed',4) for _ in range(8)]
+        wrbytes(s,sk,secret)
+        wrbytes(s,ad,native)
+        wrbytes(s,state,c.Concat(*(v.reversed for v in initial)))
+        args = (state,sk,ad,dst,total) if k==1 else (state,sk,ad,first.zero_extend(32),dst)
+        for j,v in enumerate(args):
+            setattr(s.regs,f'x{j}',v)
+    else:
+        s = caller
+        require(s.addr==body[0],'incorrect live WOTS endpoint entry')
+        state,sk,ad = [integer(s,v) for v in (s.regs.x0,s.regs.x1,s.regs.x2)]
+        dst = integer(s,s.regs.x3 if k==1 else s.regs.x4)
+        native,secret = load(s,ad,28),load(s,sk,n)
+        initial = [w.reversed for w in load(s,state,32).chop(32)]
+        first = s.regs.w3
+        if k==1:
+            agrees(s,s.regs.x4,total,'live single WOTS endpoint buffer extent')
+    stack,resume = integer(s,s.regs.sp),integer(s,s.regs.lr)
+    domain = tuple(s.solver.constraints)
     tree,layer = native.get_bytes(0,8).reversed,native.get_bytes(8,4).reversed
-    args = (state,sk,ad,RESULT,total) if k==1 else (state,sk,ad,first.zero_extend(32),RESULT)
-    for j,v in enumerate(args):
-        setattr(s.regs,f'x{j}',v)
     count = 2*n+3
-    sha = Compression(16,None)
+    if env.sha_endpoint_compressor is None:
+        env.sha_endpoint_compressor = Compression(16,None)
+    sha = env.sha_endpoint_compressor
     prefixes,tails,expected = [],[],[]
     for i in range(k):
-        prefix,tail = blob('preserved_prefix',22),blob('preserved_padding',total-22-count*n)
-        wrbytes(s,RESULT+i*total,prefix)
-        wrbytes(s,RESULT+i*total+22+count*n,tail)
+        buf,tail_size = dst+i*total,total-22-count*n
+        if caller is None:
+            prefix,tail = blob('preserved_prefix',22),blob('preserved_padding',tail_size)
+            wrbytes(s,buf,prefix)
+            wrbytes(s,buf+22+count*n,tail)
+        else:
+            prefix,tail = load(s,buf,22),load(s,buf+22+count*n,tail_size)
         prefixes.append(prefix)
         tails.append(tail)
         kp = native.get_bytes(16,4).reversed if k==1 else first+i
@@ -53,7 +73,10 @@ def verify(env,path,k):
                 v = c.Concat(*sha.block(initial,c.Concat(msg,c.BVV(pad)))).get_bytes(0,n)
             expected.append(v)
     for pc,words in funcs.items():
-        sha.hooks(env.project,path,pc,words)
+        if pc not in env.sha_endpoint_hooks:
+            sha.hooks(env.project,path,pc,words)
+            env.sha_endpoint_hooks.add(pc)
+    sha.index_applications()
     abi = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     def guard(st,event):
@@ -61,28 +84,32 @@ def verify(env,path,k):
         size = getattr(st.inspect,event+'_length')
         if size is None:
             size = getattr(st.inspect,event+'_expr').size()//8
-        spans = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+k*total)]
+        spans = [(integer(st,st.regs.sp),stack),(dst,dst+k*total)]
         if event=='mem_read':
             cp,cs = env.const
             spans += [(cp,cp+cs),(state,state+32),(sk,sk+n),(ad,ad+32)]
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'fused endpoint memory extent')
-    for event in ('mem_read','mem_write'):
-        s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:guard(st,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:guard(st,e)))
+              for ev in ('mem_read','mem_write')]
     for _ in range(3200*count*k):
         pc = s.addr
-        if pc==RETURN:
+        if pc==resume:
             for i in range(k):
-                buf = RESULT+i*total
+                buf = dst+i*total
                 agrees(s,load(s,buf,22),prefixes[i],'WOTS endpoint prefix')
                 for j in range(count):
                     agrees(s,load(s,buf+22+j*n,n),expected[i*count+j],'SHA-2 WOTS endpoint')
                 agrees(s,load(s,buf+22+count*n,total-22-count*n),tails[i],'WOTS endpoint padding')
-            agrees(s,s.regs.sp,STACK,'SHA-2 endpoint SP')
+            agrees(s,s.regs.sp,stack,'SHA-2 endpoint SP')
             for j,v in enumerate(abi,18):
                 agrees(s,getattr(s.regs,f'x{j}'),v,'SHA-2 endpoint ABI')
             for j,v in enumerate(simd,8):
                 agrees(s,getattr(s.regs,f'q{j}')[63:0],v,'SHA-2 endpoint SIMD ABI')
-            return
+            require(not c.Solver().satisfiable(extra_constraints=[*domain,~c.And(*s.solver.constraints)]),
+                    'SHA-2 endpoints restricted their inputs')
+            for ev,bp in guards:
+                s.inspect.remove_breakpoint(ev,bp=bp)
+            return s,[c.Concat(*expected[i*count:(i+1)*count]) for i in range(k)]
         require(any(p<=pc<p+4*len(ws) for p,ws in funcs.items()),f'unknown fused SHA-2 endpoint callee {pc:#x}')
         nx = env.project.factory.successors(s)
         require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'input-dependent SHA-2 endpoint path')
