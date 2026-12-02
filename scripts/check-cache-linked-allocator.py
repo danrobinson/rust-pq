@@ -84,6 +84,39 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted changed SIMD checksum bias')
+    import cache_single
+    from bulk import decode as decode_bulk
+    from check import certificate
+    from absorb import verify as check_absorb
+    from finish import verify as check_finish
+    from tree_hash import verify as check_shake_pair
+    subprocess.run(['lake','build','Spec.ArmSha3Binary','Spec.ArmRateBlocks'],cwd=ROOT/'lean',check=True)
+    for decoder,opts,theorem in ((cache_single.decode,{'single':True},'LinkedArmSingle.permutation_eq'),
+                                 (decode_bulk,{'bulk':True},'LinkedArmBulk.blocks_eq')):
+        proof = certificate(*decoder(image),**opts)
+        report = subprocess.run(['lake','env','lean','--stdin'],cwd=ROOT/'lean',input=proof,
+                                text=True,stdout=subprocess.PIPE,check=True).stdout
+        audit, = re.findall("^'"+re.escape(theorem)+r"' depends on axioms: \[([^\]]*)\]$",report,re.M)
+        require(set(audit.split(', '))<={'propext','Quot.sound','Classical.choice'},'unexpected Keccak axiom')
+    check_finish(image,b'4sha36single')
+    require(check_absorb(image,b'4sha36single')>0,'missing absorb transitions')
+    from wots_order import prove as check_order
+    from wots_chains import ImageEnv
+    env = ImageEnv(snapshot,image,16)
+    require(check_order(env,snapshot,env.fun(b'4simd11chain_order',b'5cache9shake_ops'))==67,
+            'missing WOTS rank, histogram or scatter checks')
+    single_pc,_ = image.function(b'4sha36single')
+    # Stop after 23 rounds instead of consuming the 24th constant.
+    mutant = replace_word(single_pc+4*129,0xf102e11f)
+    try:
+        cache_single.decode(mutant)
+    except ValueError as exc:
+        if 'incorrect single round trip count' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a shortened Keccak permutation')
+    for width in (16,24,32):
+        check_shake_pair(image,width,b'4sha36single')
     from sha2_tree_hash import verify as check_sha2_hash
     from cache_seed import inline_seed
     for n in (16,24,32):

@@ -35,12 +35,12 @@ LEFT = KEY + 512
 RIGHT = KEY + 768
 
 
-def verify(image, n):
+def verify(image, n, single_symbol=b"parallel6single"):
     family = b"6slhdsa5shake"
     pair = image.function(f"4hash10thash_pairKj{n:x}_EB6_".encode(), family)
     absorb = image.function(b"6Sponge6absorb", b"6slhdsa8shake256")
     finish = image.function(b"6Sponge6finish", b"6slhdsa8shake256")
-    single, _ = image.function(b"parallel6single", b"6slhdsa8shake256")
+    single, _ = image.function(single_symbol, b"6slhdsa8shake256")
     project = angr.load_shellcode(
         bytes(image.data), arch="aarch64", load_address=image.base
     )

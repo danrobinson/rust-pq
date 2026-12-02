@@ -89,6 +89,16 @@ class Machine:
 
     def prove(self, p, why):
         p = z.simplify(predicate(p))
+        # Resolve a path-determined permutation before asking the solver to
+        # compare symbolic arrays containing bitvectors and modular offsets.
+        if z.is_eq(p) and z.is_array(p.arg(0)):
+            for side in p.children():
+                if z.is_app_of(side,z.Z3_OP_ITE):
+                    test,yes,no = side.children()
+                    if not self.possible(z.Not(test)):
+                        p = z.simplify(z.substitute(p,(side,yes)))
+                    elif not self.possible(test):
+                        p = z.simplify(z.substitute(p,(side,no)))
         if not z.is_true(p) and self.possible(z.Not(p)):
             raise ValueError(f"failed {why} at {self.source:x}->{self.pc:x}: {p}")
 
@@ -330,9 +340,9 @@ class Machine:
         raise ValueError("cycle without an invariant")
 
 
-def verify(image):
+def verify(image, single_symbol=b"parallel6single"):
     base, words = image.function(b"6Sponge6absorb", b"6slhdsa8shake256")
-    single, _ = image.function(b"parallel6single")
+    single, _ = image.function(single_symbol)
     bulk, _ = image.function(b"4sha36blocks")
     require(
         words[EXIT // 4 : EXIT // 4 + 5]

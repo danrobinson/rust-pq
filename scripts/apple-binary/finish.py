@@ -3,9 +3,9 @@
 from image import require, sign_extend
 
 
-def verify(image):
+def verify(image, single_symbol=b"parallel6single"):
     pc, words = image.function(b"6Sponge6finish", b"6slhdsa8shake256")
-    single, _ = image.function(b"parallel6single")
+    single, _ = image.function(single_symbol)
     # 48-byte aligned frame, saving x22:x21, x20:x19 and fp:lr.
     prologue = [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD]
     epilogue = [0xA9427BFD, 0xA9414FF4, 0xA8C357F6, 0xD65F03C0]

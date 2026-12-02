@@ -86,9 +86,11 @@ def expected(i):
     return result + (" ^^^ rc" if i == 0 else "")
 
 
-def certificate(words, table, instructions, layout, *, bulk=False):
+def certificate(words, table, instructions, layout, *, bulk=False, single=False):
     namespace = "LinkedArmBulk" if bulk else "LinkedArm"
     machine = "Spec.ArmSha3Binary.runBulk" if bulk else "Spec.ArmSha3Binary.run"
+    if single:
+        namespace, machine = "LinkedArmSingle", "Spec.ArmSha3Binary.runSingle"
     lines = [
         "import Spec.ShakeWords",
         "import Spec.ArmSha3Binary",

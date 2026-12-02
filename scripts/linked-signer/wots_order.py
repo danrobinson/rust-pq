@@ -38,8 +38,8 @@ FRAME = STACK - 176
 TMP = KEY + 4096
 
 
-def prove(env, path):
-    pc, hi = env.fun(b"5batch11chain_order")
+def prove(env, path, entry=None):
+    pc, hi = entry if entry is not None else env.fun(b"5batch11chain_order")
     start, size, _ = env.image.sections[b"__stubs"]
     stubs = subprocess.check_output(
         ["xcrun", "llvm-objdump", "--macho", "--indirect-symbols", path], text=True
