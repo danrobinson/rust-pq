@@ -214,7 +214,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleLayerRecords','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleCompletedLayers','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 
