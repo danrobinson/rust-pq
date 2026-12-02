@@ -91,7 +91,7 @@ def project(mir, source):
 def certificate(prog):
     return """import Parallel.PoolClaimLease
 import Parallel.PoolVisibleLease
-import Parallel.PoolMirClock
+import Parallel.PoolBlockLog
 open ParallelPool.Lease
 def actual : Program := ⟨""" + ",\n".join(prog) + """⟩
 example : actual = production := rfl
@@ -250,6 +250,7 @@ open ParallelPool.Lease.Worker
 def graph : List Edge := [{graph}]
 def inv : Certificate := [{cert}]
 theorem checked : Worker.check graph inv = true := by decide
+theorem workerLabels : labelsExact graph = true := by decide
 theorem workerRetirement {{pc p hist d}} (path : Walk graph pc p hist) (retire : (pc,.decrement,d)∈graph) :
     ∃ cleanup scrubbed, hist.filter (· != .other) = .idle :: resultEvents cleanup scrubbed :=
   retire_order checked path retire
@@ -342,6 +343,7 @@ open ParallelPool.Lease.Caller
 def cfg : List Caller.Edge := [{graph}]
 def states : Caller.Certificate := [{states}]
 theorem valid : Caller.check {start} cfg states = true := by decide
+theorem callerLabels : labelsExact cfg = true := by decide
 theorem normal {{pc p hist d}} (run : Caller.Walk {start} cfg pc p hist) (exit : (pc,.normal,d)∈cfg) :
     hist.filter Caller.keep=[.drop,.call] := normal_order valid run exit
 theorem unwinding {{pc p hist d}} (run : Caller.Walk {start} cfg pc p hist) (exit : (pc,.unwind,d)∈cfg) :
@@ -413,7 +415,7 @@ def main():
     parser.add_argument("--toolchain",default="nightly-2026-09-17")
     parser.add_argument("--target", action="append", help="Rust target for MIR replay (repeatable)")
     args = parser.parse_args()
-    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease","Parallel.PoolMirClock"],
+    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease","Parallel.PoolBlockLog"],
                   root/"lean-hw")
     facade["audit_theorems"]("Parallel.PoolWorkerLease", ["ParallelPool.Lease.Worker." + name for name in
         ("all_paths", "retire_order", "finish_order")])
@@ -428,6 +430,10 @@ def main():
         "RetirementSchedule.history_suffix", "RetirementSchedule.normal_retirement",
         "RetirementSchedule.low_read_at", "ObservedRetirement.normal", "ObservedRetirement.joined",
     )])
+    facade["audit_theorems"]("Parallel.PoolBlockLog", [
+        f"ParallelPool.Lease.{role}.{theorem}" for role in ("Worker", "Caller")
+        for theorem in ("BlockLog.decoded_path", "MirLog.decode_blocks")
+    ])
     facade["audit_theorems"]("Parallel.PoolMirClock", [
         "ParallelPool.Lease.Worker.MirLog.clock", "ParallelPool.Lease.Worker.MirLog.callback_edge",
         "ParallelPool.Lease.Caller.MirLog.clock",

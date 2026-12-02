@@ -1,7 +1,9 @@
 import Parallel.CacheRuntime
 import Parallel.CacheSortDriver
 import Parallel.OnceRead
-import Parallel.PoolMirClock
+import Parallel.PoolCellLog
+import Parallel.PoolBlockLog
+import Parallel.PoolFiniteExit
 import Parallel.PoolFairDispatch
 import Parallel.PoolJoinHandoff
 import Parallel.PoolRetirementProgress
@@ -875,6 +877,41 @@ inductive ObservedExecution (jobs : TypedPlan N) (pool : PoolOutcome) (limit : N
       (available : (epochs e).counter.source < (epochs e).counter.older.length +
         (counterWindow (epochs e).workers (log.snapshot t).modifications).length)
       (zero : (epochs e).counter.seen.count = 0)
+
+open ParallelPool.Borrow ParallelPool.Lease in
+/-- Obtain the cached signing execution from a finite comparison at
+normal return and the tested edges of the non-unwinding guard. -/
+theorem ObservedExecution.of_guard_exit (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
+    (final : CachePoolHeap N) (records : (e : Nat) → Worker.DispatchRecord e)
+    (coherent : Coherent (fun e => (records e).epoch)) (e : Nat)
+      (claimed : pool.claimed = true) (positive : 0 < (records e).workers)
+      (helpers : (records e).workers = min (limit-1) pool.spawned) (object : Nat → Object)
+      (trace : Nat → Configuration N) (admission : Nat → Nat → ParallelPool.Publication.State)
+      (starts : trace 0 = (start,List.replicate ((records e).workers+1) (callback jobs)))
+      (moves : ∀ t, trace (t+1) = trace t ∨
+        AdmittedMove (fun i => i = 0 ∨ ∃ w < (records e).workers,
+          i = w+1 ∧ (admission w t).1 = .reading) (trace t) (trace (t+1)))
+      (cell : CellLog (fun j => (records j).epoch))
+      (onCopy : ∀ u w dest, (records e).blocks.decode (records e).graph u = some (w,.copy,dest) →
+        (admission w u).1 = .reading)
+      (onOk : ∀ u w dest, (records e).blocks.decode (records e).graph u = some (w,.ok,dest) →
+        (trace u).2[w.val+1]? = some (pure ()))
+      (caller : Caller.BlockLog) (entryPC : Nat) (callerGraph : List Caller.Edge)
+      (callerPath : caller.Follows callerGraph entryPC) (callerLabels : labelsExact callerGraph = true)
+      (onCall : ∀ u dest, caller.decode callerGraph entryPC u = some (.call,dest) → (trace u).2[0]? = some (pure ()))
+      (normal : ((caller.decode callerGraph entryPC).state entryPC (records e).time).2 = .returned)
+      (reported : (trace (records e).time).1 = final)
+      (ret : (records e).exitPC = (records e).retPC) (running : (records e).unwinding = false) :
+    ObservedExecution jobs pool limit final := by
+  let r := records e
+  have workerPath := r.blocks.decoded_path r.path r.labels
+  have clock := (r.blocks.decode r.graph).clock workerPath
+  obtain ⟨writes,available,zero⟩ := clock.finite_exit (e := e) coherent r.checked r.time rfl (r.success ret running)
+  exact .normalExit (fun j => (records j).epoch) coherent e claimed positive helpers object trace admission starts moves
+    _ workerPath r.checked writes (fun w _ => cell.load (cell.stamp (.copyJob e w)))
+    (fun u w dest edge => ⟨onCopy u w dest edge,cell.visible coherent e w⟩) onOk _ entryPC callerGraph
+    (fun _ _ _ => caller.decoded_path callerPath callerLabels) onCall
+    r.time normal reported available zero
 
 structure ReturnedPublications (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
     (final : CachePoolHeap N) where

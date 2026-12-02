@@ -20,7 +20,7 @@ def one(pattern, text):
     return matches[0]
 
 
-def graph_from_mir(mir, source):
+def graph_from_mir(mir, source, *, branch_graph=False):
     # MIR projects fields by ordinal. Recover these from the same crate, and
     # verify the address-producing instructions, not just the atomic call names.
     struct = source.split("struct Pool {", 1)[1].split("\n}", 1)[0]
@@ -75,6 +75,17 @@ def graph_from_mir(mir, source):
                            rf'\[return: bb{panic}, unwind continue\];', blocks[int(branch[1])])
     if not message or not re.search(rf"panic_fmt\(move {message[1]}\)", blocks[panic]):
         raise ValueError("worker panic path does not reach panic_fmt")
+    if branch_graph:
+        tests = {
+            (test, low): "low",
+            (int(store[4]), ret): "clean",
+            (int(store[4]), int(switch[1])): "failed",
+            (int(current[2]), ret): "unwinding",
+            (int(current[2]), int(branch[1])): "running",
+        }
+        edges = [(pc, tests.get((pc, dest), "always"), dest)
+                 for pc, text in blocks.items() for dest in map(int, re.findall(r"\bbb(\d+)\b", text))]
+        return edges, ret, panic
     edges = []
     synthetic = max(blocks) + 1
     # Exceptional calls can leave before returning. Such unwind suffixes, and
@@ -227,6 +238,57 @@ def certificate(edges):
     return sorted(states)
 
 
+def check_exit_paths(mir, source, scratch):
+    edges, ret, panic = graph_from_mir(mir, source, branch_graph=True)
+    graph = ",".join(f"({pc},.{label},{dest})" for pc,label,dest in edges)
+    lines = ["import Parallel.PoolGuardExit", "open ParallelPool.GuardExit",
+             f"def graph : List Edge := [{graph}]",
+             "set_option maxRecDepth 10000", "set_option maxHeartbeats 2000000"]
+    for word in (0, 1, 2):
+        for unwinding in (False, True):
+            unwind = str(unwinding).lower()
+            permits = {"always": True, "low": word < 2, "clean": word != 1, "failed": word == 1,
+                       "unwinding": unwinding, "running": not unwinding}
+            parents = {0: None}
+            todo = [0]
+            while todo:
+                pc = todo.pop()
+                for src, label, dest in edges:
+                    if src == pc and permits[label] and dest not in parents:
+                        parents[dest] = (pc, label)
+                        todo.append(dest)
+            name = f"s{word}{unwind}"
+            lines.append(f"def {name} : List Nat := {sorted(parents)}")
+            if word < 2:
+                dest = ret if word == 0 or unwinding else panic
+                steps = []
+                pc = dest
+                while pc != 0:
+                    src, label = parents[pc]
+                    steps.append((src, label, pc))
+                    pc = src
+                lines += [f"theorem path{word}{unwind} : Path graph {word} {unwind} {dest} := by",
+                          f"  have h0 : Path graph {word} {unwind} 0 := .start"]
+                for i, (src, label, dst) in enumerate(reversed(steps)):
+                    lines.append(f"  have h{i+1} := h{i}.step (show ({src},.{label},{dst}) ∈ graph by decide) (by decide)")
+                lines.append(f"  exact h{len(steps)}")
+    lines += [f"theorem exits : Exits graph {ret} {panic} := by",
+              "  constructor",
+              "  · intro u; cases u",
+              "    · exact ⟨s2false,by decide,by decide,by decide⟩",
+              "    · exact ⟨s2true,by decide,by decide,by decide⟩",
+              "  · intro u; cases u",
+              "    · exact ⟨s0false,by decide,by decide⟩",
+              "    · exact ⟨s0true,by decide,by decide⟩",
+              "  · exact ⟨s1false,by decide,by decide⟩",
+              "  · exact ⟨s1true,by decide,by decide⟩",
+              f"example {{word}} (p : Path graph word false {ret}) : word = 0 :=",
+              f"  NormalExit.zero ⟨⟨graph,{ret},{panic},exits,p⟩⟩"]
+    path = scratch / "GuardExitPaths.lean"
+    path.write_text("\n".join(lines) + "\n")
+    subprocess.run(["lake", "env", "lean", path], cwd=ROOT / "lean-hw", check=True)
+
+
 def check_instance(edges, path, *, rejected=False):
     graph = ",".join(f"({x},.{a},{y})" for x, a, y in edges)
     states = ",".join(f"({x},.{p})" for x, p in certificate(edges))
@@ -320,6 +382,7 @@ def check(mir, source, scratch):
         pass
     else:
         raise ValueError("inverted packed join result survived")
+    check_exit_paths(mir, source, scratch)
     check_instance(edges, scratch / "GuardCertificate.lean")
     for name, origin, target in (("BypassJoin", read, low), ("ReturnBeforeRelease", low, ret)):
         check_instance(edges + [(origin, "other", target)], scratch / (name + ".lean"), rejected=True)
@@ -331,7 +394,9 @@ def main():
     parser.add_argument("--target", action="append", help="Rust target for MIR replay (repeatable)")
     args = parser.parse_args()
     FACADE["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolJoinHandoff",
-                   "Parallel.PoolSlotRouting"], ROOT / "lean-hw")
+                   "Parallel.PoolSlotRouting", "Parallel.PoolGuardExit"], ROOT / "lean-hw")
+    FACADE["audit_theorems"]("Parallel.PoolGuardExit", ["ParallelPool.GuardExit.Exits.normal",
+        "ParallelPool.GuardExit.Exits.panic_exit", "ParallelPool.GuardExit.NormalExit.zero"])
     FACADE["audit_theorems"]("Parallel.PoolGuard", ["ParallelPool.Guard.walk_order", "ParallelPool.Guard.exit_order",
                                                   "ParallelPool.Guard.clears_after_workers",
                                                   "ParallelPool.Guard.clear_worker_outcomes"])

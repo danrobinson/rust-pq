@@ -468,11 +468,25 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheRuntimeBounds", [
         f"{module}.{name}" for name in ("fair_runtime_receipt", "cached_counter_fits")
     ])
+    facade["audit_theorems"]("Parallel.PoolPackedLog", [
+        "ParallelPool.Lease.Worker.MirLog.packed_exact",
+        "ParallelPool.Lease.Worker.MirLog.readAt_complete",
+        "ParallelPool.Lease.Worker.issued_packed_bound",
+    ])
+    facade["audit_theorems"]("Parallel.PoolCellLog", [
+        "ParallelPool.Lease.CellLog.visible",
+        "ParallelPool.Lease.CellLog.load_copy",
+    ])
+    facade["audit_theorems"]("Parallel.PoolFiniteExit", [
+        "ParallelPool.Lease.Worker.WorkerClock.finite_exit",
+        "ParallelPool.Lease.Worker.DispatchRecord.success",
+    ])
     facade["audit_theorems"]("Parallel.CachePoolJoin", [
         f"{module}.CachePoolHeap.returned_join", f"{module}.CacheRuntime.ofReturned",
         f"{module}.CachePoolHeap.ObservedExecution.returned", f"{module}.CacheRuntime.ofObserved",
         f"{module}.CachePoolHeap.fair_returned", f"{module}.CachePoolHeap.fair_claimed_returned",
         f"{module}.CachePoolHeap.observed_zero_returned",
+        f"{module}.CachePoolHeap.ObservedExecution.of_guard_exit",
         f"{module}.CachePoolHeap.fair_observed_claimed_returned",
         f"{module}.CachePoolHeap.prefix_counter_fits"
     ])
