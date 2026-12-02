@@ -1,0 +1,75 @@
+import Parallel.CacheArmSingleHelper
+import Parallel.CacheCopyBytes
+
+namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
+
+open Aeneas Aeneas.Std ParallelCached ParallelCached.ArmCoherence ParallelCached.ArmReadback
+open ParallelCached.ArmWorkerPath ParallelPool.Borrow
+
+/-- Register the exact location and the retiring thread of a published store.
+    This is required only for stores to the returned cell arrays. -/
+private abbrev publicationStore {E : Type} {model : RC11.Events E} (p : Projection model)
+    (loc : RC11.Location model.candidate) (stamp : Nat) (caller retire : E) :=
+  loc.modified stamp ∧ p.write (loc.event stamp) ∧ p.mem (loc.event stamp) ∧
+    (model.po (loc.event stamp) caller ∨ model.po (loc.event stamp) retire)
+
+/-- Attach the actual single-helper join to the physical reads used by
+    MachineFill.Execution. The same events model supplies all store, load
+    and counter observations. The resulting record retains the given
+    reads-from choices, returned values, and allocation addresses. -/
+theorem PhysicalReads.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
+    {trace : Nat → FillState N} {last : Nat} {initialBytes : Nat → Option U8} {image : Nat → Copies}
+    (raw : PhysicalReads out xmss fors trace last initialBytes image) (p : Projection raw.model)
+    {A : Type} (g : ArmCoherence.Execution raw.events A) {a : A} {n count : Nat}
+    (ns : Numbering g a n) (s : EpochSlices n count) {e : Fin count}
+    (value : raw.events → BitVec 64) (c : ClosedGuard g ns s p.toEvents value e)
+    (joined : JoinedSlice s e c.src) (legal : ArmCoherence.Legal g) (normal : value (ns.event g c.src) = 0)
+    (aligned : ∀ i, s.origin e i = e) (one : s.workers e = 1)
+    (epochs : (j : Nat) → Epoch j) (j : Nat) (co : Coherent epochs)
+    (size : (epochs j).workers = s.workers e) (zero : (epochs j).counter.seen.count = 0)
+    (active : ∀ i, g.lse (ns.event g (s.updateIndex e i)))
+    (effect : ∀ i, let w := ns.event g (s.updateIndex e i); let old := value (g.source (g.half w))
+      value w = if s.flag e i then old ||| 1 else old + -(2 : BitVec 64))
+    (rf : ∀ i, let w := ns.event g (s.updateIndex e i); raw.model.rf (g.source (g.half w)) (g.half w))
+    (pairs : ∀ i, let w := ns.event g (s.updateIndex e i); raw.model.candidate.rmw (g.half w) w)
+    (dec : ∀ i, s.flag e i = false → let w := ns.event g (s.updateIndex e i)
+      p.mem w ∧ p.release w ∧ raw.model.candidate.atomicWrite w ∧ raw.model.candidate.release w ∧
+        p.thread w ≠ p.thread c.join)
+    (acq : raw.model.candidate.acquireRead c.join)
+    (guardReturn : raw.model.po c.join raw.callerReturn)
+    (flags : ∀ i < xmss+fors, raw.model.po raw.callerReturn (raw.flag i).event)
+    (bytes : ∀ i < xmss+fors, ∀ k, raw.model.po raw.callerReturn (raw.byte i k).event)
+    (flagStore : ∀ i < xmss+fors, ∀ t < last, let addr := out.flagAddress xmss i
+      FlagStore out xmss fors trace t addr 0 →
+        publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
+    (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < last, let addr := out.payloadByte xmss i k.val
+      image t addr = none → image (t+1) addr ≠ none →
+        publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
+    (loadFlag : ∀ i < xmss+fors, let r := (raw.flag i).event
+      p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.flagAddress xmss i)).modified t →
+        p.sameLoc ((raw.location (out.flagAddress xmss i)).event t) r)
+    (loadByte : ∀ i < xmss+fors, ∀ k, let r := (raw.byte i k).event
+      p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.payloadByte xmss i k.val)).modified t →
+        p.sameLoc ((raw.location (out.payloadByte xmss i k.val)).event t) r)
+    (jobs : TypedPlan N) (admitted : Nat → Nat → Prop) :
+    ∃ mem : MemoryReadback jobs out xmss fors (.claimed epochs j) co trace admitted last initialBytes image,
+      mem.toPhysicalReads = raw := by
+  obtain ⟨epoch,binding,before,after⟩ :=
+    joined.epoch_memory g ns s p value c legal normal aligned one epochs j co size zero active effect rf pairs dec acq
+  let visibility := Visibility.arm p binding
+  refine ⟨{ toPhysicalReads := raw, epoch := epoch, visibility := visibility,
+            flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }, rfl⟩
+  · intro i hi
+    exact (after _ _).mpr ⟨flags i hi,raw.programOrder guardReturn (flags i hi)⟩
+  · intro i hi k
+    exact (after _ _).mpr ⟨bytes i hi k,raw.programOrder guardReturn (bytes i hi k)⟩
+  · intro i hi t ht location store
+    obtain ⟨modified,w,wm,ord⟩ := flagStore i hi t ht store
+    obtain ⟨r,rm,loc⟩ := loadFlag i hi
+    exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
+  · intro i hi k t ht addr empty filled
+    obtain ⟨modified,w,wm,ord⟩ := byteStore i hi k t ht empty filled
+    obtain ⟨r,rm,loc⟩ := loadByte i hi k
+    exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
+
+end CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill

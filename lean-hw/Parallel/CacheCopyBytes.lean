@@ -546,17 +546,12 @@ def sourceTick : Nat → Option Nat
   | 0 => none
   | t+1 => some t
 
-/-- A single candidate execution for the acquire flags and ordinary payload
-    bytes. Both use the same reads-from and happens-before relations. The
-    observed issue times, address bindings and pool retirement edges remain
-    inputs from the platform. -/
-structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
-    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence) (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
+/-- Physical reads and returned values, before supplying the proof that
+    a particular pool invocation orders the stores before those reads. -/
+structure PhysicalReads (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat → FillState N)
     (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies) where
   events : Type
   model : Events events
-  epoch : EpochMemory model.candidate dispatch
-  visibility : ParallelCached.ArmReadback.Visibility model (epoch.guard co)
   callerReturn : events
   programOrder : ∀ {a b c}, model.po a b → model.po b c → model.po a c
   location : Nat → Location model.candidate
@@ -573,6 +568,13 @@ structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss for
   byteValue : ∀ i<xmss+fors, ∀ k, let addr := out.payloadByte xmss i k.val
     (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? =
       (image (byte i k).source addr).getD (initialBytes addr)
+/-- Both flags and payloads use the same physical reads and the same dispatch guard. -/
+structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
+    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence) (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
+    (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies)
+    extends PhysicalReads out xmss fors trace last initialBytes image where
+  epoch : EpochMemory model.candidate dispatch
+  visibility : ParallelCached.ArmReadback.Visibility model (epoch.guard co)
   flagOrder : ∀ i<xmss+fors, (epoch.guard co).afterReturn callerReturn (flag i).event
   byteOrder : ∀ i<xmss+fors, ∀ k, (epoch.guard co).afterReturn callerReturn (byte i k).event
   flagEvents : ∀ i<xmss+fors, ∀ t<last, let loc := location (out.flagAddress xmss i)
