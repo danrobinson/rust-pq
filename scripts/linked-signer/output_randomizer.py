@@ -40,12 +40,12 @@ def argument_locations(project,code,edges,predecessors,start,frame,fp_offset,roo
     return track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,8)
 
 
-def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,width,cut=None):
+def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,width,cut=None,zero_extended=False):
     """Track the low width bytes of an arbitrary GPR or direct frame slot."""
     def full(reg):
         return 'x'+reg[1:] if reg.startswith('w') else reg
     def gpr(reg):
-        return reg[0] in ('x','w') and reg not in ('xzr','wzr') and (width==4 or reg.startswith('x'))
+        return reg[0] in ('x','w') and reg not in ('xzr','wzr') and (width==4 or zero_extended or reg.startswith('x'))
     live = set(roots)
     pending = list(roots)
     while pending:
@@ -64,7 +64,7 @@ def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,w
         new = set(old)
         def reg(number):
             return ins.reg_name(number)
-        for r in ins.regs_access()[1]:
+        for r in (() if ins.mnemonic in ('cmp','cmn','tst') else ins.regs_access()[1]):
             name = reg(r)
             new.discard('x'+name[1:] if name.startswith('w') else name)
         operands = ins.operands

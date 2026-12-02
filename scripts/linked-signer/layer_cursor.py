@@ -68,4 +68,4 @@ def check_cursor(project,code,edges,predecessors,fp_offset,diverging,header,reco
     walk(project,st,{header:lambda s:stepped(s,False),exit_pc:lambda s:stepped(s,True)},28)
     for pc in range(advance.address+4,header,4):
         require(set(predecessors[pc])=={pc-4},'unchecked entry into the layer advance')
-    return first,advance.address
+    return first,advance.address,size_slot

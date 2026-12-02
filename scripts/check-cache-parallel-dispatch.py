@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheAppleTreeOutput", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheAppleLayerRecords", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -518,6 +518,9 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheAppleCellInit", [
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
     ])
+    facade["audit_theorems"]("Parallel.CacheAppleLayerRecords", [
+        f"{module}.AppleAllocator.{name}" for name in ("machineLocation_spec", "buildLayerImage_byte", "layer_fields")
+    ])
     facade["audit_theorems"]("Parallel.CacheAppleTreeOutput", [
         f"{module}.AppleAllocator.{name}" for name in ("TreeView.load_node", "cached_height_step", "cached_xmss_layer", "layer_record_step")
     ])
@@ -533,7 +536,7 @@ def audit():
             "Appends.from_empty", "Appends.readback")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCellHeader", [
-        f"{module}.AppleAllocator.{name}" for name in ("WordStored.decode", "header_stable", "SavedHeader.fromStores", "SavedHeader.fields",
+        f"{module}.AppleAllocator.{name}" for name in ("readBytes_le", "WordStored.decode", "header_stable", "SavedHeader.fromStores", "SavedHeader.fields",
             "SavedHeader.release", "execution_stack_cleanup")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCellDrop", [

@@ -54,12 +54,14 @@ def transfer(ins,incoming,fp_offset):
         val = read(operands[1])
         if val is not None:
             write(register(operands[0]),tuple(~x for x in val) if op=='mvn' else val)
-    elif op in ('add','sub','subs','lsl','lsr') and len(operands)==3:
+    elif op in ('add','sub','subs','lsl','lsr','and') and len(operands)==3:
         a,b = read(operands[1]),read(operands[2])
         dst = register(operands[0])
         if a is not None and b is not None and dst[0] in 'wx':
             bits = 8*size(dst)
             def calculate(x,y):
+                if op=='and':
+                    return x & y
                 if op=='add':
                     return x+y
                 if op in ('sub','subs'):
@@ -122,7 +124,7 @@ def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loop
     require(leaf_load.op_str==f'{cached.leafreg}, [{record}, #0x20]' and not leaf_load.writeback
             and all(record not in {full(code[q].reg_name(r)) for r in code[q].regs_access()[1]}
                     for q in range(header,leaf_load.address,4)), 'cached leaf load lost its layer record')
-    table_init,advance = check_cursor(project,code,edges,predecessors,fp_offset,diverging,header,record)
+    table_init,advance,size_slot = check_cursor(project,code,edges,predecessors,fp_offset,diverging,header,record)
     hits = [obj for obj in loops if isinstance(obj,CachedRows)]
     leafs = track_word(code,edges,predecessors,leaf_load.address+4,full(cached.leafreg),
                        fp_offset,{obj.head for obj in hits},diverging,4,cut=header)
@@ -157,6 +159,7 @@ def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loop
     for layer in range(22):
         states,inputs = until_header(header,inputs)
         check_inputs(states,layer,code,predecessors,loops,heights,fp_offset)
+    return table_init,size_slot,before
 
 
 def check_inputs(states,layer,code,predecessors,loops,heights,fp_offset):

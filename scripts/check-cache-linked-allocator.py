@@ -153,6 +153,9 @@ example (s : State) (start : s.pc={drop}) :
                                 raise
                         else:
                             raise ValueError(f'signature checker accepted mutation at {at:#x}')
+                    tree_store, = [p for p in range(start,installed-4,4)
+                                   if word(image,p)==0xf81e0114 and word(image,p+4)==0xf81f411f]
+                    reject_append(tree_store,0xf81e0115,'incorrect layer record value')
                     reject_append(copy-12,mov,'signature memcpy escaped its allocation')
                     # Keep the destination intact, but store the wrong SIMD register.
                     vector_store, = [p for p in range(installed,copy,4) if word(image,p)==0x3ca16920]
@@ -205,7 +208,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleTreeOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleLayerRecords','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

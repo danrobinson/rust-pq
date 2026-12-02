@@ -6,6 +6,7 @@ from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
 from fors_recovery import RecoverySlice
+from layer_builder import check_builder
 from height_inputs import check_heights
 from cached_output import CachedRows
 from xmss_output import AuthRows
@@ -275,5 +276,6 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
                 for pc in (recovery.visited | {recovery.call})-origins),
             'unchecked entry to the FORS recovery arguments')
-    check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
+    table_init,table_size,height_facts = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
+    check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts)
     return result,header,transitions

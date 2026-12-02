@@ -32,23 +32,24 @@ private theorem readBytes_same (m n : Nat → UInt8) (a k : Nat)
 def WordStored (m : Nat → UInt8) (a v : Nat) : Prop :=
   v<256^8 ∧ ∀ i<8, (m (a+i)).toNat=(v/256^i)%256
 
+theorem readBytes_le (m : Nat → UInt8) (k a v : Nat) (fits : v<256^k)
+    (bytes : ∀ i<k, (m (a+i)).toNat=(v/256^i)%256) : readBytes m a k=v := by
+  induction k generalizing a v with
+  | zero => simp at fits; simp [readBytes,fits]
+  | succ k ih =>
+    have head := bytes 0 (Nat.zero_lt_succ _)
+    simp only [Nat.add_zero,pow_zero,Nat.div_one] at head
+    have rest : readBytes m (a+1) k=v/256 := by
+      apply ih
+      · rw [Nat.div_lt_iff_lt_mul (by decide), ← Nat.pow_succ]
+        exact fits
+      · intro i hi
+        simpa [Nat.add_assoc,Nat.add_comm 1 i,Nat.div_div_eq_div_mul,pow_succ,Nat.mul_comm 256]
+          using bytes (i+1) (by omega)
+    rw [readBytes,head,rest,Nat.mod_add_div]
+
 theorem WordStored.decode (h : WordStored m a v) : readWord m a=v := by
-  have decode (k a v : Nat) (fits : v<256^k)
-      (bytes : ∀ i<k, (m (a+i)).toNat=(v/256^i)%256) : readBytes m a k=v := by
-    induction k generalizing a v with
-    | zero => simp at fits; simp [readBytes,fits]
-    | succ k ih =>
-      have head := bytes 0 (Nat.zero_lt_succ _)
-      simp only [Nat.add_zero,pow_zero,Nat.div_one] at head
-      have rest : readBytes m (a+1) k=v/256 := by
-        apply ih
-        · rw [Nat.div_lt_iff_lt_mul (by decide), ← Nat.pow_succ]
-          exact fits
-        · intro i hi
-          simpa [Nat.add_assoc,Nat.add_comm 1 i,Nat.div_div_eq_div_mul,pow_succ,Nat.mul_comm 256]
-            using bytes (i+1) (by omega)
-      rw [readBytes,head,rest,Nat.mod_add_div]
-  exact decode 8 a v h.1 h.2
+  exact readBytes_le m 8 a v h.1 h.2
 
 def readHeader (m : Nat → UInt8) (a : Nat) : VecHeader :=
   ⟨readWord m a,readWord m (a+8),readWord m (a+16)⟩
