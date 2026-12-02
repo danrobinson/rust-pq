@@ -1,10 +1,11 @@
 """Specify the batched FORS requests and publication sequence of one SHAKE ticket."""
+from cache_fors_producers import check as check_forest
 from wots_chains import STACK,agrees,blob,c,integer,load,put,require,return_call
 
 
 class PackedGroup:
     def __init__(self,env,geometry,active,small,first,*,height=None,digits=None):
-        self.n = env.n
+        self.env,self.n = env,env.n
         self.a,self.k = geometry
         self.active,self.small,self.first = active,small,first
         self.cutoff = min(self.a,7)
@@ -51,8 +52,14 @@ class PackedGroup:
         agrees(t,load(t,address_ptr,32),addr,'grouped FORS tree address')
         out = integer(t,t.regs.x8)
         require(integer(t,t.regs.sp)<=out<=STACK-8*self.n,'group output outside frame')
+        if t.globals.get('solo_execution',False):
+            mode = 'group_secret' if h is None else 'group_level'
+            returned,value = check_forest(self.env,self.env.zero,self.a,self.k,mode,integer(t,self.first),state=t)
+            self.values[stage] = value.chop(8*self.n)
+            return returned
         t.memory.store(out,c.Concat(*self.values[stage]),size=8*self.n,endness='Iend_BE')
         return_call(t)
+        return t
 
     def events(self):
         return tuple(event for _ in self.stages for event in ('batch',*('acquire','publish')*self.active))

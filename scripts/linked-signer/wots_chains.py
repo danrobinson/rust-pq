@@ -4,6 +4,7 @@
 # ///
 """Inductive proof of both masked Apple SHAKE WOTS chains, including their full hash addresses."""
 
+from functools import cached_property
 import argparse
 from pathlib import Path
 import re
@@ -88,6 +89,16 @@ class ImageEnv:
             ]
             self.stubs[at] = name
         self.permute = self.fun(b"4sha37permute", b"6slhdsa8shake2568parallel")[0]
+
+    @cached_property
+    def packed_lanes(self):
+        from cache_packed_keccak import LaneBindings
+        return LaneBindings(self.image,self.permute)
+
+    @cached_property
+    def zero(self):
+        from pure_sign import import_address
+        return import_address(self.image,self.path,'_bzero')
 
     def fun(self, suffix, part=b"6slhdsa5shake"):
         pc, words = self.image.function(suffix, part)

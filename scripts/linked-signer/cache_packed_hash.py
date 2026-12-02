@@ -2,7 +2,7 @@
 import angr
 import claripy as c
 import arm_vector_ir
-from driver import clobber_scratch
+from driver import clobber_scratch, integer as unique
 from image import require
 from cell_drop import prove
 from wots_chains import matrix,padded
@@ -22,8 +22,6 @@ def verify(project,image,imports,n,kind):
     seed,secret = c.BVS('public_seed',n*8),c.BVS('secret_seed',n*8)
     def store(at,v,end='Iend_BE'):
         s.memory.store(at,v,endness=end)
-    def load(at,size):
-        return s.memory.load(at,size,endness='Iend_BE')
     store(pk,seed)
     store(sk,secret)
     def seed_args(data,at):
@@ -58,6 +56,35 @@ def verify(project,image,imports,n,kind):
         full = c.Concat(layer,c.BVV(0,32),tree,typ,kp,w2,w3)
         inputs.append(padded(c.Concat(seed,full,*parts)))
         outputs.append(c.BVS('independent_permuted_state',1600))
+    return run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs)
+
+
+def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs):
+    """Run the packed hash and its header on the calling worker's actual inputs."""
+    require(s.addr==body[0],'wrong packed hash entry')
+    def pointer(reg):
+        return unique(s,getattr(s.regs,f'x{reg}'))
+    out = pointer(0)
+    j = 3 if n==16 else 2
+    if n!=16:
+        pk = pointer(1)
+    if kind=='secrets':
+        if n!=16:
+            sk = pointer(j)
+        j += 2 if n==16 else 1
+    addr = pointer(j)
+    if kind=='secrets':
+        ids = pointer(j+1)
+    elif kind!='header':
+        left = pointer(j+1)
+        if kind=='pair':
+            right = pointer(j+2)
+    sp,ret = [unique(s,v) for v in (s.regs.sp,s.regs.x30)]
+    domain = tuple(s.solver.constraints)
+    def load(at,size):
+        return s.memory.load(at,size,endness='Iend_BE')
+    def store(at,value):
+        s.memory.store(at,value,size=value.size()//8,endness='Iend_BE')
     const,size,_ = image.sections[b'__const']
     def integer(value):
         if isinstance(value,int):
@@ -78,13 +105,13 @@ def verify(project,image,imports,n,kind):
                 ranges.append((ids,ids+64))
                 if n!=16:
                     ranges.append((sk,sk+n))
-            else:
+            elif kind!='header':
                 ranges.append((left,left+8*n))
                 if kind=='pair':
                     ranges.append((right,right+8*n))
         require(any(lo<=address and address+size_read<=hi for lo,hi in ranges),'packed hash memory extent')
-    for event in ('mem_read','mem_write'):
-        s.inspect.b(event,when=angr.BP_BEFORE,action=lambda t,e=event:access(t,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:access(t,e)))
+              for ev in ('mem_read','mem_write')]
     regs = [(f'x{i}',getattr(s.regs,f'x{i}')) for i in range(18,31)]
     vec = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
     called = False
@@ -123,9 +150,15 @@ def verify(project,image,imports,n,kind):
         if imports.get(s.addr)=='_memcpy':
             s.regs.x0 = dst
         s.regs.pc = resume
-    require(called==(kind!='header') and s.addr==ret and not s.solver.constraints,'incomplete packed hash return')
+    require(called==(kind!='header') and s.addr==ret,'incomplete packed hash return')
+    solver = c.Solver()
+    solver.add(domain)
+    require(not solver.satisfiable(extra_constraints=[~c.And(*s.solver.constraints)]),'restricted packed hash inputs')
     expected = matrix(inputs) if kind=='header' else c.Concat(*(v.get_bytes(0,n) for v in outputs))
     prove(s,c.And(load(out,expected.size()//8)==expected,s.regs.sp==sp,
                   *(getattr(s.regs,r)==v for r,v in regs),
                   *(getattr(s.regs,f'q{i}')[63:0]==v for i,v in enumerate(vec,8))),
           'incorrect packed hash output or ABI')
+    for ev,bp in guards:
+        s.inspect.remove_breakpoint(ev,bp=bp)
+    return s

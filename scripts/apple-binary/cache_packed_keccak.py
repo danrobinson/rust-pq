@@ -1,4 +1,6 @@
 """Replay the four interleaved loops of the cached eight-state Apple Keccak-f."""
+from functools import lru_cache, reduce
+from operator import xor
 import re
 from pathlib import Path
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
@@ -26,30 +28,116 @@ class Words:
     def bic(self,a,b):
         return self.atom('bic',a,b)
 
+    def constant(self,k):
+        return self.atom('constant',k)
+
     def schedule(self):
-        spec = (Path(__file__).resolve().parents[2]/'lean/Spec/Shake256.lean').read_text()
-        def entries(name):
-            array = spec.split('def '+name+' : Array ',1)[1].split('#[',1)[1].split(']',1)[0]
-            return [int(v,0) for v in array.split(',')]
-        rot,constants = entries('rotations'),entries('rc')
-        require(len(rot)==25 and len(constants)==24,'incorrect Keccak geometry')
-        states = [[self.atom('input',lane,i) for i in range(25)] for lane in range(8)]
-        initial = [s.copy() for s in states]
-        for constant in constants:
-            for a in states:
-                parity = [self.xor(*a[x::5]) for x in range(5)]
-                b = []
-                for i in range(25):
-                    x,y = i%5,i//5
-                    src = (x+3*y)%5+5*x
-                    b.append(self.rol(self.xor(a[src],parity[(src+4)%5],self.rol(parity[(src+1)%5],1)),rot[src]))
-                for i in range(25):
-                    row = i//5*5
-                    terms = [b[i],self.bic(b[row+(i+2)%5],b[row+(i+1)%5])]
-                    if i==0:
-                        terms.append(self.atom('constant',constant))
-                    a[i] = self.xor(*terms)
-        return initial,states
+        initial = [[self.atom('input',lane,i) for i in range(25)] for lane in range(8)]
+        return initial,[rounds(self,lane) for lane in initial]
+
+
+@lru_cache(maxsize=1)
+def tables():
+    spec = (Path(__file__).resolve().parents[2]/'lean/Spec/Shake256.lean').read_text()
+    def entries(name):
+        array = spec.split('def '+name+' : Array ',1)[1].split('#[',1)[1].split(']',1)[0]
+        return tuple(int(v,0) for v in array.split(','))
+    rot,constants = entries('rotations'),entries('rc')
+    require(len(rot)==25 and len(constants)==24,'incorrect Keccak geometry')
+    return rot,constants
+
+
+def rounds(ops,lane):
+    rot,constants = tables()
+    a = list(lane)
+    for constant in constants:
+        parity = [ops.xor(*a[x::5]) for x in range(5)]
+        b = []
+        for i in range(25):
+            x,y = i%5,i//5
+            src = (x+3*y)%5+5*x
+            b.append(ops.rol(ops.xor(a[src],parity[(src+4)%5],ops.rol(parity[(src+1)%5],1)),rot[src]))
+        for i in range(25):
+            row = i//5*5
+            terms = [b[i],ops.bic(b[row+(i+2)%5],b[row+(i+1)%5])]
+            if i==0:
+                terms.append(ops.constant(constant))
+            a[i] = ops.xor(*terms)
+    return a
+
+
+class BitVectors:
+    @staticmethod
+    def xor(*args):
+        return reduce(xor,args)
+
+    @staticmethod
+    def rol(a,bits):
+        import claripy as c
+        return c.RotateLeft(a,bits)
+
+    @staticmethod
+    def bic(a,b):
+        return a & ~b
+
+    @staticmethod
+    def constant(k):
+        return k
+
+
+def permute_lane(state):
+    import claripy as c
+    require(state.size()==1600,'wrong Keccak input size')
+    words = [state.get_bytes(8*i,8).reversed for i in range(25)]
+    return c.Concat(*(word.reversed for word in rounds(BitVectors,words)))
+
+
+class LaneBindings:
+    """Let-bind the certified circuit at each actual lane input until public return."""
+    def __init__(self,image,entry):
+        require(verify(image)==entry,'packed permutation certificate belongs to another entry')
+        self.inputs = {}
+        self.definitions = {}
+
+    def apply(self,source):
+        import claripy as c
+        key = source.hash()
+        if key not in self.inputs:
+            lane = c.BVS('linked_Keccak_f',1600)
+            self.inputs[key] = lane
+            name, = lane.variables
+            self.definitions[name] = (lane,source)
+        return self.inputs[key]
+
+    def public_return(self,state):
+        import claripy as c
+        names = self.definitions.keys()
+        # The dataflow check quantifies over the bound values. Its path domain
+        # must admit their simultaneous substitution by the exact Keccak terms.
+        require(all(not (clause.variables & names) for clause in state.solver.constraints),
+                'public return constrained a bound permutation result')
+        @lru_cache(maxsize=16)
+        def definition(name):
+            _,source = self.definitions[name]
+            return permute_lane(expand(source))
+        def expand(expr):
+            refs = expr.variables & names
+            if not refs:
+                return expr
+            subst = {self.definitions[name][0].hash():definition(name) for name in refs}
+            value = c.replace_dict(expr,subst)
+            require(not (value.variables & names),'unexpanded packed permutation in public signature')
+            return value
+        def check(actual,expected,required):
+            refs = expected.variables & names
+            require(refs or not required,'public FORS block lacks a verified permutation result')
+            if (actual.variables & names) or refs:
+                # Normalize the byte projections before instantiation, while the
+                # 24-round subterms are still shared let variables.
+                lhs = expand(c.simplify(actual))
+                rhs = expand(c.simplify(expected))
+                require(lhs is rhs,'different instantiated Keccak expressions at public return')
+        return check
 
 
 def verify(image):
@@ -108,7 +196,7 @@ def verify(image):
                     'packed permutation clobbered its ABI')
             require(all(mem[state+64*i+8*j]==expected[j][i] for i in range(25) for j in range(8)),
                     'packed permutation output differs from 24 Keccak rounds')
-            return
+            return pc
         if op=='b.ne':
             require(flag is not None,'undefined packed permutation branch')
             if flag:

@@ -1,10 +1,11 @@
 """Check packed SHAKE FORS secrets, sibling selection and the recursive forest node."""
+from cache_packed_hash import run as run_packed_hash
 from reject import branch
 from wots_chains import (KEY,STACK,RESULT,RETURN,agrees,angr,blob,c,integer,load,matrix,padded,
                          put,require,return_call,wrbytes)
 
 
-def check(env,zero,a,k,mode,first=0):
+def check(env,zero,a,k,mode,first=0,*,state=None):
     n = env.n
     group = mode.startswith('group')
     active = min(8,k-first)
@@ -21,38 +22,75 @@ def check(env,zero,a,k,mode,first=0):
             for name,addr in env.image.symbols:
                 if addr==at and b'7try_map' in name:
                     allowed.append(env.fun(name,b''))
-    par,sk,pk,ad,ids = [KEY+0x730000+65536*j for j in range(5)]
-    secret,seed = blob('secret_seed',n),blob('public_seed',n)
-    native = blob('forest_address',32)
-    tree,layer,kp = [native.get_bytes(off,size).reversed for off,size in ((0,8),(8,4),(16,4))]
-    s = env.blank(begin)
-    wrbytes(s,sk,secret)
-    wrbytes(s,pk,seed)
-    wrbytes(s,ad,native)
-    if group:
-        digits = [blob('selected_leaf',4) for _ in range(k)]
-        raw = [(first+min(j,active-1))*(1<<a)+digits[first+min(j,active-1)] for j in range(8)]
-        wrbytes(s,ids,c.Concat(*(d.reversed for d in digits)))
-    else:
-        raw = [blob('forest_node_index',4) for j in range(8)]
-        wrbytes(s,ids,c.Concat(*(d.reversed for d in raw)))
-    h = c.BVS('height',4).zero_extend(28)
-    s.add_constraints(c.ULT(h,a if group else 15))
-    put(s,par+28,a,4)
-    by_sk = [v.reversed for v in secret.chop(64)] if n==16 else [sk]
-    by_pk = [v.reversed for v in seed.chop(64)] if n==16 else [pk]
-    if group:
-        args = [par,ids,k,first,active]+([h.zero_extend(32)] if mode=='group_level' else [])+[sk,pk,ad]
-        for j,v in enumerate(args):
-            if j==8:
-                put(s,STACK,v,8)
-            else:
+    if state is None:
+        stack,out,resume = STACK,RESULT,RETURN
+        par,sk,pk,ad,ids = [KEY+0x730000+65536*j for j in range(5)]
+        secret,seed = blob('secret_seed',n),blob('public_seed',n)
+        native = blob('forest_address',32)
+        s = env.blank(begin)
+        wrbytes(s,sk,secret)
+        wrbytes(s,pk,seed)
+        wrbytes(s,ad,native)
+        if group:
+            digits = [blob('selected_leaf',4) for _ in range(k)]
+            raw = [(first+min(j,active-1))*(1<<a)+digits[first+min(j,active-1)] for j in range(8)]
+            wrbytes(s,ids,c.Concat(*(d.reversed for d in digits)))
+        else:
+            raw = [blob('forest_node_index',4) for j in range(8)]
+            wrbytes(s,ids,c.Concat(*(d.reversed for d in raw)))
+        h = c.BVS('height',4).zero_extend(28)
+        s.add_constraints(c.ULT(h,a if group else 15))
+        put(s,par+28,a,4)
+        by_sk = [v.reversed for v in secret.chop(64)] if n==16 else [sk]
+        by_pk = [v.reversed for v in seed.chop(64)] if n==16 else [pk]
+        if group:
+            args = [par,ids,k,first,active]+([h.zero_extend(32)] if mode=='group_level' else [])+[sk,pk,ad]
+            for j,v in enumerate(args):
+                if j==8:
+                    put(s,stack,v,8)
+                else:
+                    setattr(s.regs,f'x{j}',v)
+            s.regs.x8 = out
+        else:
+            args = [out,*by_sk,*by_pk,ad,ids]+([h.zero_extend(32)] if mode=='node' else [])
+            for j,v in enumerate(args):
                 setattr(s.regs,f'x{j}',v)
-        s.regs.x8 = RESULT
     else:
-        args = [RESULT,*by_sk,*by_pk,ad,ids]+([h.zero_extend(32)] if mode=='node' else [])
-        for j,v in enumerate(args):
-            setattr(s.regs,f'x{j}',v)
+        require(state.addr==begin,'incorrect live FORS producer entry')
+        s = state
+        stack,resume = integer(s,s.regs.sp),integer(s,s.regs.lr)
+        if group:
+            out = integer(s,s.regs.x8)
+            par,ids = integer(s,s.regs.x0),integer(s,s.regs.x1)
+            if mode=='group_level':
+                h = s.regs.w5
+                sk,pk,ad = integer(s,s.regs.x6),integer(s,s.regs.x7),integer(s,load(s,stack,8).reversed)
+                agrees(s,c.ULT(h,a),True,'group height exceeds the FORS tree')
+            else:
+                sk,pk,ad = [integer(s,getattr(s.regs,f'x{j}')) for j in (5,6,7)]
+            secret,seed = load(s,sk,n),load(s,pk,n)
+            agrees(s,load(s,par+28,4).reversed,a,'public FORS height')
+            digits = [load(s,ids+4*j,4).reversed for j in range(k)]
+            raw = [(first+min(j,active-1))*(1<<a)+digits[first+min(j,active-1)] for j in range(8)]
+            by_sk = [v.reversed for v in secret.chop(64)] if n==16 else [sk]
+            by_pk = [v.reversed for v in seed.chop(64)] if n==16 else [pk]
+        else:
+            out = integer(s,s.regs.x0)
+            if n==16:
+                by_sk,by_pk = [s.regs.x1,s.regs.x2],[s.regs.x3,s.regs.x4]
+                secret,seed = [c.Concat(*(v.reversed for v in words)) for words in (by_sk,by_pk)]
+            else:
+                sk,pk = integer(s,s.regs.x1),integer(s,s.regs.x2)
+                by_sk,by_pk = [sk],[pk]
+                secret,seed = load(s,sk,n),load(s,pk,n)
+            j = 1+len(by_sk)+len(by_pk)
+            ad,ids = [integer(s,getattr(s.regs,f'x{i}')) for i in (j,j+1)]
+            raw = [load(s,ids+4*i,4).reversed for i in range(8)]
+            if mode=='node':
+                h = getattr(s.regs,f'w{j+2}')
+                agrees(s,c.ULT(h,a),True,'recursive FORS height exceeds the tree')
+        native = load(s,ad,32)
+    tree,layer,kp = [native.get_bytes(off,size).reversed for off,size in ((0,8),(8,4),(16,4))]
     saved = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     outputs = [blob('permuted',200) for j in range(8)]
@@ -62,7 +100,7 @@ def check(env,zero,a,k,mode,first=0):
     batch = [blob('packed_subresult',8*n) for _ in range(3)]
     def projected(st,pos):
         depth = integer(st,pos)
-        require(integer(st,st.regs.sp)<=depth<=STACK-32,'forest ids outside frame')
+        require(integer(st,st.regs.sp)<=depth<=stack-32,'forest ids outside frame')
         return [load(st,depth+4*j,4).reversed for j in range(8)]
     def argvals(st,args,offset=0):
         for j,v in enumerate(args,offset):
@@ -72,21 +110,27 @@ def check(env,zero,a,k,mode,first=0):
         width = getattr(st.inspect,e+'_length')
         if width is None:
             width = getattr(st.inspect,e+'_expr').size()//8
-        ranges = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+8*n)]
+        ranges = [(integer(st,st.regs.sp),stack),(out,out+8*n)]
         if e=='mem_read':
             cp,cs = env.const
-            ranges += [(cp,cp+cs),(sk,sk+n),(pk,pk+n),(ad,ad+32),(ids,ids+4*(k if group else 8)),
-                       (par+28,par+32),(STACK,STACK+8 if mode=='group_level' else STACK)]
+            ranges += [(cp,cp+cs),(ad,ad+32),(ids,ids+4*(k if group else 8))]
+            if group or n!=16:
+                ranges.extend(((sk,sk+n),(pk,pk+n)))
+            if group:
+                ranges.append((par+28,par+32))
+            if mode=='group_level':
+                ranges.append((stack,stack+8))
         require(any(lo<=at and at+width<=hi for lo,hi in ranges),'FORS producer escaped its input or output')
-    for e in ('mem_read','mem_write'):
-        s.inspect.b(e,when=angr.BP_BEFORE,action=lambda st,ev=e:guard(st,ev))
+    guards = [(e,s.inspect.b(e,when=angr.BP_BEFORE,action=lambda st,ev=e:guard(st,ev)))
+              for e in ('mem_read','mem_write')]
+    previous_events = s.globals.get('events',())
     s.globals['events'] = ()
     todo,ends = [(s,0)],[]
     while todo:
         st,i = todo.pop()
         seq = st.globals['events']
         require(i<250,'FORS producer failed to return')
-        if st.addr==RETURN:
+        if st.addr==resume:
             if mode=='node':
                 agrees(st,h==0,seq==('secret','short'),'FORS node base case')
                 require(seq in (('secret','short'),('left','right','pair')),'invalid recursive FORS episode')
@@ -97,17 +141,24 @@ def check(env,zero,a,k,mode,first=0):
             else:
                 require(seq==('permute',),'incorrect secret generation')
                 expected = c.Concat(*(o.get_bytes(0,n) for o in outputs))
-            agrees(st,load(st,RESULT,8*n),expected,'packed forest returned bytes')
-            agrees(st,st.regs.sp,STACK,'FORS producer frame')
+            observed = load(st,out,8*n)
+            agrees(st,observed,expected,'packed forest returned bytes')
+            agrees(st,st.regs.sp,stack,'FORS producer frame')
             for j,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'FORS producer ABI')
             for j,v in enumerate(simd,8):
                 agrees(st,getattr(st.regs,f'q{j}')[63:0],v,'FORS producer SIMD ABI')
-            ends.append(st)
+            for event,bp in guards:
+                st.inspect.remove_breakpoint(event,bp=bp)
+            st.globals['events'] = previous_events
+            ends.append((st,observed))
             continue
         if st.addr==env.permute:
             ptr = integer(st,st.regs.x0)
-            agrees(st,load(st,ptr,1600),matrix([padded_secret(idx) for idx in raw]),'FORS PRF permutation inputs')
+            inputs = [padded_secret(idx) for idx in raw]
+            agrees(st,load(st,ptr,1600),matrix(inputs),'FORS PRF permutation inputs')
+            if state is not None:
+                outputs = [env.packed_lanes.apply(lane) for lane in inputs]
             wrbytes(st,ptr,matrix(outputs))
             st.globals['events'] += ('permute',)
             return_call(st)
@@ -124,17 +175,23 @@ def check(env,zero,a,k,mode,first=0):
             for v,w in zip(projected(st,getattr(st.regs,f'x{j+1}')),values):
                 agrees(st,v,w,'FORS child index')
             agrees(st,getattr(st.regs,f'x{j+2}'),height.zero_extend(32),'FORS child depth')
-            wrbytes(st,integer(st,st.regs.x0),result)
+            if state is not None and mode=='group_level':
+                st,batch[0] = check(env,zero,a,k,'node',state=st)
+            else:
+                wrbytes(st,integer(st,st.regs.x0),result)
+                return_call(st)
             st.globals['events'] += (label,)
-            return_call(st)
         elif mode=='node' and st.addr==funcs['secret'][0]:
             argvals(st,[*by_sk,*by_pk,ad,ids],1)
-            wrbytes(st,integer(st,st.regs.x0),batch[0])
+            if state is not None:
+                st,batch[0] = check(env,zero,a,k,'secret',state=st)
+            else:
+                wrbytes(st,integer(st,st.regs.x0),batch[0])
+                return_call(st)
             st.globals['events'] += ('secret',)
-            return_call(st)
         elif mode=='node' and st.addr in (funcs['pair'][0],funcs['short'][0]):
             pair = st.addr==funcs['pair'][0]
-            argvals(st,[RESULT,*by_pk])
+            argvals(st,[out,*by_pk])
             j = 1+len(by_pk)
             at = integer(st,getattr(st.regs,f'x{j}'))
             for lane,idx in enumerate(raw):
@@ -143,9 +200,23 @@ def check(env,zero,a,k,mode,first=0):
             agrees(st,load(st,getattr(st.regs,f'x{j+1}'),8*n),batch[0],'FORS leaf or left payload')
             if pair:
                 agrees(st,load(st,getattr(st.regs,f'x{j+2}'),8*n),batch[1],'FORS right payload')
-            wrbytes(st,RESULT,batch[-1])
-            st.globals['events'] += ('pair' if pair else 'short',)
-            return_call(st)
+            kind = 'pair' if pair else 'short'
+            if state is None:
+                wrbytes(st,out,batch[-1])
+                return_call(st)
+            else:
+                inputs = []
+                for lane,idx in enumerate(raw):
+                    address = c.Concat(layer,c.BVV(0,32),tree,native.get_bytes(12,4).reversed,kp,h,idx)
+                    parts = [v.get_bytes(n*lane,n) for v in batch[:2 if pair else 1]]
+                    inputs.append(padded(c.Concat(seed,address,*parts)))
+                outputs = [env.packed_lanes.apply(lane) for lane in inputs]
+                imports = {p:'_'+sym for p,sym in env.stubs.items()}
+                imports[zero] = '_bzero'
+                st = run_packed_hash(env.project,env.image,imports,n,kind,st,funcs[kind],funcs['header'],
+                                     env.permute,inputs,outputs)
+                batch[-1] = c.Concat(*(lane.get_bytes(0,n) for lane in outputs))
+            st.globals['events'] += (kind,)
         elif st.addr==zero:
             length = integer(st,st.regs.x1)
             require(0<length<=1600,'unexpected FORS zero span')
@@ -161,4 +232,7 @@ def check(env,zero,a,k,mode,first=0):
             continue
         todo.append((st,i+1))
     require(ends and not c.Solver().satisfiable(extra_constraints=[*s.solver.constraints,
-            ~c.Or(*(c.And(*t.solver.constraints) for t in ends))]),'restricted packed FORS inputs')
+            ~c.Or(*(c.And(*t.solver.constraints) for t,_ in ends))]),'restricted packed FORS inputs')
+    if state is not None:
+        require(len(ends)==1,'concrete FORS group has multiple return paths')
+        return ends[0]

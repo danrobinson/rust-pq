@@ -14,7 +14,7 @@ class PublicCall:
     digest: int
     capacity: object
 
-    def finish(self,env,t,signature,size,parts):
+    def finish(self,env,t,signature,size,parts,shake_fors_count):
         free = env.fun(b'___rust_dealloc',b'___rustc')[0]
         freed = False
         def access(st,event):
@@ -36,10 +36,14 @@ class PublicCall:
                     agrees(t,getattr(t.regs,name),value,'public signature return '+name)
                 for j,value in enumerate((size,signature,size)):
                     agrees(t,unsigned(t,RESULT+8*j),value,'joined public signature descriptor')
+                instantiate = env.packed_lanes.public_return(t) if shake_fors_count else None
                 offset = 0
-                for part in parts:
+                for position,part in enumerate(parts):
                     length = part.size()//8
-                    agrees(t,load(t,signature+offset,length),part,'joined public signature bytes')
+                    actual = load(t,signature+offset,length)
+                    agrees(t,actual,part,'joined public signature bytes')
+                    if instantiate is not None:
+                        instantiate(actual,part,required=0<position<=shake_fors_count)
                     offset += length
                 require(offset==size,'incomplete public signature readback')
                 return

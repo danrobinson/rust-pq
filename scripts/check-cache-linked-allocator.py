@@ -147,6 +147,25 @@ example (s : State) (start : s.pc={drop}) :
     from wots_order import prove as check_order
     from wots_chains import ImageEnv
     env = ImageEnv(snapshot,image,16)
+    from wots_chains import blob, c, padded
+    for width in (16,24,32):
+        for length in (2*width+32,3*width+32):
+            message = bytes(range(length))
+            lane = cache_packed_keccak.permute_lane(padded(c.BVV(message)))
+            actual = lane.get_bytes(0,width).concrete_value.to_bytes(width,'big')
+            require(actual==hashlib.shake_256(message).digest(width),'incorrect reference SHAKE lane')
+    bindings = env.packed_lanes
+    leaf = bindings.apply(padded(blob('vector_input',64))).get_bytes(0,16)
+    parent = bindings.apply(padded(leaf)).get_bytes(0,16)
+    check_bound = bindings.public_return(env.blank(packed_pc))
+    check_bound(parent,parent,True)
+    try:
+        check_bound(leaf,parent,True)
+    except ValueError as exc:
+        if 'different instantiated' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a swapped nested Keccak result')
     check_public_digest(env,True,34)
     from cache_sponge_contract import certify_digest
     try:
@@ -651,8 +670,9 @@ def batch_worker_dispatch(snapshot,width):
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.
         mutant = replace_word(image,pc+4*slot,0x4ea01c00)
+        proof = check_publication(mutant,snapshot,ROOT,(width,))[width]
         try:
-            check_fors_producer(ImageEnv(snapshot,mutant,width),zero,6,33,'group_level')
+            check_native_plan(ImageEnv(snapshot,mutant,width),(66,22,3,6,33),True,True,imports,publication=proof)
         except ValueError as exc:
             if 'FORS child index' not in str(exc):
                 raise

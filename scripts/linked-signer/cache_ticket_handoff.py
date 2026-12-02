@@ -113,7 +113,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     shared = {(pool+120,1),(pool+24,8),(pool+32,8),(pool+40,1),(pool+80,8),(pool+121,1),(arc+128,4)}
     def write(st):
         at = integer(st,st.inspect.mem_write_address)
-        size = integer(st,st.inspect.mem_write_length)
+        length = st.inspect.mem_write_length
+        size = st.inspect.mem_write_expr.size()//8 if length is None else integer(st,length)
         if st.globals['in_dispatch'] and (at,size) in shared:
             return
         require(integer(st,st.regs.sp)<=at and at+size<=st.globals['stack_top'],
@@ -185,7 +186,9 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         done = next((u for u in succ.flat_successors if u.addr==target),None)
         return valid,done
 
+    tag_site = None
     def first_fetch(t,on_return,before_fetch=None):
+        nonlocal tag_site
         t.globals['in_dispatch'] = False
         agrees(t,t.regs.x0,closure,'worker receiver')
         saved = preserved(t)
@@ -247,6 +250,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                         head = site
                     if op==0xb9400109:  # LDR W9,[X8]
                         require(head is not None,'worker skipped row pointer load')
+                        require(tag_site in (None,site),'callback entries reached different tag loads')
+                        tag_site = site
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
                         if sorted_rows is not None:
                             require(fetch==first,'unexpected first ticket site')
@@ -360,12 +365,13 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                     thread = exhausted
                     break
                 require(valid is not None and exhausted is None,'helper abandoned a live ticket')
-                for _ in range(16):
-                    if worker_ops[valid.addr].mnemonic=='ldr' and worker_ops[valid.addr].op_str=='w9, [x8]':
-                        break
+                # The first lookup also initializes closure captures. Follow the
+                # measured prologue until the tag load reached by the symbolic path.
+                seen = set()
+                while valid.addr!=tag_site:
+                    require(valid.addr in worker_ops and valid.addr not in seen,'solo worker missed the job tag')
+                    seen.add(valid.addr)
                     valid = next_instruction(env,valid)
-                else:
-                    raise ValueError('solo worker missed the job tag')
                 agrees(valid,valid.regs.x8,rows+24*number,'solo helper selected a different row')
                 ends = []
                 check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,worker_ops,
@@ -562,7 +568,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
     setter, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
                f'8OnceLockAhj{env.n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
     prf = env.fun(f'4hash11thash_shortKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0] if small else None
-    results = [group.value(i) if group else blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
+    results = [] if group else [blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
     ordinal = 0
     def produced():
         t.memory.store(integer(t,t.regs.x8),results[ordinal],size=env.n,endness='Iend_BE')
@@ -573,7 +579,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
     for _ in range(84*(1+publications)):
         if group and t.addr in (group.secrets,group.level):
             require(not called,'duplicate grouped FORS producer')
-            group.produce(t,ordinal,capture(6),sk,seed,address)
+            t = group.produce(t,ordinal,capture(6),sk,seed,address)
             called = True
         elif t.addr==producer:
             require(group is None,'scalar producer in grouped FORS job')
@@ -613,7 +619,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             called = True
         elif t.addr==setter:
             require(called and acquired,f'{kind} setter before node or acquire')
-            result = results[ordinal]
+            result = group.value(ordinal) if group else results[ordinal]
             agrees(t,t.regs.x0,cell,f'selected {kind} setter destination')
             agrees(t,unsigned(t,t.regs.x1,1),1,f'selected {kind} setter Option tag')
             agrees(t,load(t,t.regs.x1+1,env.n),result,f'selected {kind} setter payload')
