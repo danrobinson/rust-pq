@@ -56,7 +56,8 @@ def check_flag_graph(edges,root):
         todo.extend((dst,(op,)+ops if op else ops) for src,op,dst in edges if src==node)
     transitions = ','.join(f"({a},{'some .'+op if op else 'none'},{b})" for a,op,b in edges)
     states = ','.join(f"({pc},[{','.join('.'+op for op in ops)}])" for pc,ops in sorted(seen))
-    text = f"""import Parallel.PoolBusyProjection
+    text = f"""import Parallel.CacheArmDispatchWalk
+open ParallelCached.ArmBusy
 open ParallelPool.Borrow
 set_option maxRecDepth 100000
 set_option maxHeartbeats 5000000
@@ -67,6 +68,12 @@ example {{Call : Type}} [DecidableEq Call] {{pcs : Call → Nat}} {{events : Lis
     ∃ epoch live history, BusyMachine epoch byte live history ∧
       ∀ id, id ∈ live ↔ invocation id events = [.win] :=
   run.ownership (states:=fun _ => states) (fun _ => checked)
+example {{Call : Type}} [DecidableEq Call] (w : Writes n Call)
+    (paths : ∀ id, ∃ thread pc next xs, FrameWalk w id thread graph pc next xs ∧
+      ∀ i, w.actor i = id → i ∈ xs) :
+    ∃ epoch live history, BusyMachine epoch (w.byte (Fin.last n)) live history ∧
+      ∀ id, id ∈ live ↔ invocation id (w.log n (Nat.le_refl _)) = [.win] :=
+  w.frame_ownership (fun _ => graph) (fun _ => states) (fun _ => checked) paths
 """
     subprocess.run(['lake','env','lean','--stdin'],input=text,text=True,cwd=root/'lean-hw',check=True)
 
