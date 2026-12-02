@@ -4,9 +4,9 @@ import Parallel.CacheRC11
 namespace ParallelCached.ArmTickets
 
 /-- Finite projection of one aligned word. Writes are numbered in coherence
-    order, starting with the reset. Each later write is the write half of a
-    successful single-instruction RMW. Both halves have the same instruction
-    position. The read source is an arbitrary write in this enumeration. -/
+    order, starting with initialization. For a successful single-instruction
+    RMW, both halves have the same instruction position. The source field
+    is unused at indices occupied by ordinary stores. -/
 structure Counter (n : Nat) where
   thread : Fin (n+1) → Nat
   position : Fin (n+1) → Nat
@@ -19,27 +19,27 @@ variable {n : Nat} (c : Counter n)
     word. External rf, rmw (aob), and external co are included in ob. The
     atomic exception is relational subtraction: its internal witness may
     differ from the original intervening write. -/
-structure ArmRules where
+structure MixedRules (isRmw : Fin n → Prop) where
   ob : Sum (Fin n) (Fin (n+1)) → Sum (Fin n) (Fin (n+1)) → Prop
   trans : IsTrans _ ob
   irrefl : ∀ a, ¬ ob a a
-  rfExternal : ∀ i, c.thread (c.source i) ≠ c.thread i.succ →
+  rfExternal : ∀ i, isRmw i → c.thread (c.source i) ≠ c.thread i.succ →
     ob (.inr (c.source i)) (.inl i)
-  rmw : ∀ i, ob (.inl i) (.inr i.succ)
+  rmw : ∀ i, isRmw i → ob (.inl i) (.inr i.succ)
   coExternal : ∀ a b, a < b → c.thread a ≠ c.thread b → ob (.inr a) (.inr b)
   /-- coRW1-Exp, with the rmw or po-loc alternative respectively. -/
-  rw : ∀ i, c.thread (c.source i) = c.thread i.succ →
+  rw : ∀ i, isRmw i → c.thread (c.source i) = c.thread i.succ →
     c.source i ≠ i.succ ∧ ¬ c.position i.succ < c.position (c.source i)
   /-- coWW-Exp and coWR-Exp. -/
   ww : ∀ a b, c.thread a = c.thread b → c.position a < c.position b → ¬ b < a
-  wr : ∀ i a, c.thread a = c.thread i.succ → c.position a < c.position i.succ →
+  wr : ∀ i a, isRmw i → c.thread a = c.thread i.succ → c.position a < c.position i.succ →
     ¬ c.source i < a
-  atomic : ∀ i a, c.source i < a → a < i.succ →
+  atomic : ∀ i a, isRmw i → c.source i < a → a < i.succ →
     ∃ b, c.source i < b ∧ b < i.succ ∧ c.thread b = c.thread i.succ
 
-theorem source_precedes (h : ArmRules c) (i : Fin n) : c.source i < i.succ := by
+theorem MixedRules.precedes {isRmw} (h : MixedRules c isRmw) (i : Fin n) (active : isRmw i) : c.source i < i.succ := by
   by_cases localThread : c.thread (c.source i) = c.thread i.succ
-  · obtain ⟨different,after⟩ := h.rw i localThread
+  · obtain ⟨different,after⟩ := h.rw i active localThread
     have before : c.position (c.source i) < c.position i.succ :=
       Nat.lt_of_le_of_ne (Nat.le_of_not_gt after)
         (fun eq => different (c.uniquePosition _ _ localThread eq))
@@ -47,11 +47,11 @@ theorem source_precedes (h : ArmRules c) (i : Fin n) : c.source i < i.succ := by
   · by_contra! later
     have different : i.succ ≠ c.source i := fun eq => localThread (congrArg c.thread eq.symm)
     have co := h.coExternal _ _ (lt_of_le_of_ne later different) (Ne.symm localThread)
-    exact h.irrefl _ (h.trans.trans _ _ _ (h.rfExternal i localThread)
-      (h.trans.trans _ _ _ (h.rmw i) co))
+    exact h.irrefl _ (h.trans.trans _ _ _ (h.rfExternal i active localThread)
+      (h.trans.trans _ _ _ (h.rmw i active) co))
 
-theorem source_index (h : ArmRules c) (i : Fin n) : c.source i = i.castSucc := by
-  have lt := source_precedes c h i
+theorem MixedRules.predecessor {isRmw} (h : MixedRules c isRmw) (i : Fin n) (active : isRmw i) : c.source i = i.castSucc := by
+  have lt := h.precedes c i active
   apply Fin.ext
   change (c.source i).val = i.val
   by_contra ne
@@ -59,11 +59,19 @@ theorem source_index (h : ArmRules c) (i : Fin n) : c.source i = i.castSucc := b
     change (c.source i).val < i.val
     change (c.source i).val < i.val + 1 at lt
     omega
-  obtain ⟨b,after,before,same⟩ := h.atomic i i.castSucc skipped Fin.castSucc_lt_succ
+  obtain ⟨b,after,before,same⟩ := h.atomic i i.castSucc active skipped Fin.castSucc_lt_succ
   rcases lt_trichotomy (c.position b) (c.position i.succ) with earlier|eq|later
-  · exact h.wr i b same earlier after
+  · exact h.wr i b active same earlier after
   · exact (ne_of_lt before) (c.uniquePosition _ _ same eq)
   · exact h.ww _ _ same.symm later before
+
+abbrev ArmRules := MixedRules c (fun _ => True)
+
+theorem source_precedes (h : ArmRules c) (i : Fin n) : c.source i < i.succ :=
+  h.precedes c i trivial
+
+theorem source_index (h : ArmRules c) (i : Fin n) : c.source i = i.castSucc :=
+  h.predecessor c i trivial
 
 /-- Bind the actual read and write values of LDADD to the queue proof. -/
 def history (h : ArmRules c) (value : Fin (n+1) → BitVec width)

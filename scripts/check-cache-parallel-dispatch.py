@@ -469,7 +469,7 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+    facade["run"](["lake", "build", "Parallel.CacheArmBusy", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
                    "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
@@ -567,6 +567,10 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmReadback", [
         f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmBusy", [
+        f"ParallelCached.ArmBusy.Writes.{name}"
+        for name in ("flagTrace", "ownership", "previous_unlock", "reset_order")
     ])
     facade["audit_theorems"]("Parallel.CacheArmGuardWindow", [
         f"ParallelCached.ArmReadback.{name}" for name in ("CounterOrderFacts.of_internal", "guard_before_reset", "guard_final_source")
