@@ -548,8 +548,7 @@ def sourceTick : Nat → Option Nat
 
 /-- Physical reads and returned values, before supplying the proof that
     a particular pool invocation orders the stores before those reads. -/
-structure PhysicalReads (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat → FillState N)
-    (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies) where
+structure ReadSamples (out : PhysicalReturn N) (xmss fors last : Nat) where
   events : Type
   model : Events events
   callerReturn : events
@@ -561,6 +560,10 @@ structure PhysicalReads (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat 
   byteTime : Nat → Fin N.val → Nat
   flagIssued : ∀ i<xmss+fors, last≤flagTime i ∧ (flag i).source≤flagTime i
   byteIssued : ∀ i<xmss+fors, ∀ k, last≤byteTime i k ∧ (byte i k).source≤byteTime i k
+
+structure PhysicalReads (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat → FillState N)
+    (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies)
+    extends ReadSamples out xmss fors last where
   flagValue : ∀ i<xmss+fors, let addr := out.flagAddress xmss i
     match sourceTick (flag i).source with
     | none => out.flag addr=3

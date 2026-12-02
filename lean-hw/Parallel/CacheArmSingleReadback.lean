@@ -1,5 +1,5 @@
 import Parallel.CacheArmSingleHelper
-import Parallel.CacheCopyBytes
+import Parallel.CacheArmCellStores
 
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
 
@@ -17,9 +17,10 @@ private abbrev publicationStore {E : Type} {model : RC11.Events E} (p : Projecti
     MachineFill.Execution. The same events model supplies all store, load
     and counter observations. The resulting record retains the given
     reads-from choices, returned values, and allocation addresses. -/
-theorem PhysicalReads.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
-    {trace : Nat → FillState N} {last : Nat} {initialBytes : Nat → Option U8} {image : Nat → Copies}
-    (raw : PhysicalReads out xmss fors trace last initialBytes image) (p : Projection raw.model)
+theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
+    {jobs : TypedPlan N} {admitted : Nat → Nat → Prop} {trace : Nat → State N} {last : Nat} {initialBytes : Nat → Option U8} {image : Nat → Copies}
+    (clock : ProgramClock jobs out xmss fors trace image admitted) (geometry : ArrayGeometry xmss fors out)
+    (raw : ReadSamples out xmss fors last) (facts : SampleValues raw clock initialBytes) (p : Projection raw.model)
     {A : Type} (g : ArmCoherence.Execution raw.events A) {a : A} {n count : Nat}
     (ns : Numbering g a n) (s : EpochSlices n count) {e : Fin count}
     (value : raw.events → BitVec 64) (c : ClosedGuard g ns s p.toEvents value e)
@@ -40,10 +41,10 @@ theorem PhysicalReads.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fo
     (flags : ∀ i < xmss+fors, raw.model.po raw.callerReturn (raw.flag i).event)
     (bytes : ∀ i < xmss+fors, ∀ k, raw.model.po raw.callerReturn (raw.byte i k).event)
     (flagStore : ∀ i < xmss+fors, ∀ t < last, let addr := out.flagAddress xmss i
-      FlagStore out xmss fors trace t addr 0 →
+      FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr 0 →
         publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
     (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < last, let addr := out.payloadByte xmss i k.val
-      image t addr = none → image (t+1) addr ≠ none →
+      clock.StoreAt t i k →
         publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
     (loadFlag : ∀ i < xmss+fors, let r := (raw.flag i).event
       p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.flagAddress xmss i)).modified t →
@@ -51,13 +52,13 @@ theorem PhysicalReads.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fo
     (loadByte : ∀ i < xmss+fors, ∀ k, let r := (raw.byte i k).event
       p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.payloadByte xmss i k.val)).modified t →
         p.sameLoc ((raw.location (out.payloadByte xmss i k.val)).event t) r)
-    (jobs : TypedPlan N) (admitted : Nat → Nat → Prop) :
-    ∃ mem : MemoryReadback jobs out xmss fors (.claimed epochs j) co trace admitted last initialBytes image,
-      mem.toPhysicalReads = raw := by
+    :
+    ∃ mem : MemoryReadback jobs out xmss fors (.claimed epochs j) co (fun t => ((trace t).view jobs).erase) admitted last initialBytes image,
+      mem.toPhysicalReads.toReadSamples = raw := by
   obtain ⟨epoch,binding,before,after⟩ :=
     joined.epoch_memory g ns s p value c legal normal aligned one epochs j co size zero active effect rf pairs dec acq
   let visibility := Visibility.arm p binding
-  refine ⟨{ toPhysicalReads := raw, epoch := epoch, visibility := visibility,
+  refine ⟨{ toPhysicalReads := raw.physical clock geometry facts, epoch := epoch, visibility := visibility,
             flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }, rfl⟩
   · intro i hi
     exact (after _ _).mpr ⟨flags i hi,raw.programOrder guardReturn (flags i hi)⟩
@@ -68,7 +69,7 @@ theorem PhysicalReads.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fo
     obtain ⟨r,rm,loc⟩ := loadFlag i hi
     exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
   · intro i hi k t ht addr empty filled
-    obtain ⟨modified,w,wm,ord⟩ := byteStore i hi k t ht empty filled
+    obtain ⟨modified,w,wm,ord⟩ := byteStore i hi k t ht (clock.new_store geometry hi k empty filled)
     obtain ⟨r,rm,loc⟩ := loadByte i hi k
     exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
 
