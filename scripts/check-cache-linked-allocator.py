@@ -54,8 +54,6 @@ def check_image(snapshot):
     check_retirement(image,snapshot,ROOT)
     from cache_pool_guard import verify as check_guard
     check_guard(image,ROOT)
-    from cache_publication import verify as check_publication
-    check_publication(image,snapshot,ROOT)
 
     worker_pc,worker_words = image.function(b'4pool11worker_loop',b'6slhdsa')
     # Substitute x23 (+1) for x28 (-2) at the retiring fetch-add.
@@ -436,6 +434,7 @@ def check_width(snapshot,width):
     from cache_sha2_digest_leaves import verify as check_digest_leaves
     from cache_job_collect import verify as check_job_collect
     from cache_pool_dispatch import verify as check_pool_dispatch
+    from cache_publication import verify as check_publication
     from cache_worker_ticket import verify as check_worker_tickets
     from cache_public_entry import verify as check_public_entry
     from cache_sha2_sign_gather import verify as check_sign_gather
@@ -504,11 +503,12 @@ def check_width(snapshot,width):
     for mode in ('secret','node'):
         check_fors_producer(producer,zero,6,33,mode)
     check_compatibility(ImageEnv(snapshot,image,width))
+    publication = check_publication(image,snapshot,ROOT,widths=(width,))[width]
     for shake in (False,True):
         check_job_collect(ImageEnv(snapshot,image,width),shake)
         for builder in (False,True):
             check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
-        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
+        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),publication,
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
     for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
                      32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
@@ -657,7 +657,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleSourcePlan','Parallel.CacheAppleCellInit','Parallel.CacheArmCopyStores','Parallel.CacheArmDispatchSites','Parallel.CacheArmWorkerPath'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleSourcePlan','Parallel.CacheAppleCellInit','Parallel.CacheArmCallbackEntry','Parallel.CacheArmDispatchSites','Parallel.CacheArmWorkerPath'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

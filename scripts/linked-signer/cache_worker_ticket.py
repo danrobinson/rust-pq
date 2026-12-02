@@ -8,7 +8,7 @@ from wots_batch import READBUF
 from wots_chains import KEY,STACK,RETURN,angr,agrees,blob,c,integer,load,put,require,return_call,wrbytes
 
 
-def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,first=0):
+def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_small=False,first=0):
     small = geometry is not None and not shake
     family = "9shake_ops" if shake else "8sha2_ops"
     n = env.n
@@ -53,6 +53,18 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
     for vec,p,count in ((jobs,row_base,length),(layers,layer_base,layer_count),(xslots if xmss else fslots,cell_base,count)):
         put(s,vec+8,p,8)
         put(s,vec+16,count,8)
+    # A live result vector has a nonwrapping aligned allocation, disjoint
+    # from the loaded image. The actual worker frame is known at loop entry.
+    stride_bytes = n+8
+    if isinstance(count,int):
+        count = c.BVV(count,64)
+    end = cell_base + count*stride_bytes
+    s.add_constraints(cell_base != 0,cell_base % 8 == 0,c.ULE(count,((1<<64)-1)//stride_bytes),
+                      c.UGE(end,cell_base))
+    reserved = [(start,start+size) for start,size,_ in env.image.sections.values() if size]
+    reserved += [(address,address+8) for address in publication.method_slots]
+    for lo,hi in reserved:
+        s.add_constraints(c.Or(c.ULE(end,lo),c.UGE(cell_base,hi)))
     if group:
         group.start(s,indices)
         put(s,stride,group.a+1,8)
@@ -107,7 +119,7 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
         env.project.hook(ins.address,fetch,length=4)
     def destination(ordinal):
         return cell_base+group.location(ordinal)*(n+8) if group else cell+ordinal*(n+8)
-    # The acquire reads an unpublished cell. The initializer proof covers the claim and release.
+    # Start with fresh cells and retain every release from this ticket.
     for ins in code:
         if ins.mnemonic not in ('ldapr','ldapur'):
             continue
@@ -123,9 +135,16 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
             agrees(t,getattr(t.regs,f'x{(w>>5)&31}')+disp,destination(col)+(0 if n==24 else n),'wrong Once flag address')
             require(t.globals['events'] and t.globals['events'][-1] in ('node','batch','publish'),'acquire before producer')
             t.globals['events'] += ('acquire',)
-            setattr(t.regs,f'x{w&31}',3)
+            flag_word = c.BVV(3,64)
+            at = destination(col)
+            for published,release,_,_ in t.globals['publications']:
+                flag_word = c.If(at==published,release,flag_word)
+            agrees(t,flag_word,3,'worker selected a previously published cell')
+            t.globals['acquired_cell'] = (at,flag_word)
+            setattr(t.regs,f'x{w&31}',c.simplify(flag_word))
         env.project.hook(ins.address,acquire,length=4)
     s.globals['events'] = ()
+    s.globals['publications'] = ()
     head = next(i.address for i in code if i.address>rmw[1].address and i.mnemonic=='ldr' and i.op_str.endswith(', #8]'))
     prf = env.fun(f'4hash11thash_shortKj{n:x}_EB4_'.encode(),b'6slhdsa')[0]
     values = [blob('digest',n) for _ in range(cutoff+1)] if small else [value]
@@ -177,11 +196,13 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
                 return_call(t)
                 todo.append((t,i+1))
             elif t.addr==init:
-                agrees(t,t.regs.x0,destination(col),'worker published to wrong cell')
                 p = integer(t,t.regs.x1)
                 require(integer(t,t.regs.sp)<=p<=STACK-1-n,'option outside worker frame')
-                agrees(t,load(t,p,n+1),c.Concat(c.BVV(1,8),group.value(col) if group else values[col]),'worker publication payload')
-                put(t,p,0,1)
+                expected = group.value(col) if group else values[col]
+                acquired,old_flag = t.globals['acquired_cell']
+                agrees(t,acquired,destination(col),'initializer cell changed since acquire')
+                effects = publication.apply(env,t,acquired,p,expected,old_flag)
+                t.globals['publications'] += (effects,)
                 t.globals['events'] += ('publish',)
                 return_call(t)
                 todo.append((t,i+1))
@@ -204,6 +225,9 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
         agrees(exhausted,getattr(exhausted.regs,f'x{j}'),v,'worker return register')
     for j,v in enumerate(vector_saved,8):
         agrees(exhausted,getattr(exhausted.regs,f'q{j}')[63:0],v,'worker return SIMD')
+    floor = integer(body,body.regs.sp)-publication.stack_size
+    body.add_constraints(c.Or(c.ULE(end,floor),c.UGE(cell_base,STACK)))
+    require(body.solver.satisfiable(),'empty worker call domain')
     template = body.copy()
     live = trace_reads(body)
     ends = walk(body,{head,RETURN})
@@ -214,6 +238,22 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
         expected = group.events() if group else ('node','acquire','publish')*len(values)
         require(t.globals['events']==expected,'incomplete worker job')
         agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
+        require(len(t.globals['publications'])==expected.count('publish'),'missing initializer return')
+        for ordinal,(at,flag,digest,writes) in enumerate(t.globals['publications']):
+            expected_digest = group.value(ordinal) if group else values[ordinal]
+            agrees(t,at,destination(ordinal),'returned worker cell')
+            agrees(t,flag,0,'returned worker release')
+            agrees(t,digest,expected_digest,'returned worker digest')
+            require(tuple(site for site,_,_ in writes)==publication.sites,'worker callback instruction order')
+            covered = set()
+            for _,addr,data in writes:
+                offset = integer(t,addr-at-(8 if n==24 else 0))
+                width = data.size()//8
+                lanes = set(range(offset,offset+width))
+                require(0<=offset and offset+width<=n and not covered & lanes,'worker store footprint')
+                agrees(t,data,expected_digest.get_bytes(offset,width),'worker stored digest bytes')
+                covered.update(lanes)
+            require(len(covered)==n,'incomplete worker digest publication')
         if t.addr==RETURN:
             agrees(t,t.regs.sp,STACK,'worker exit after last job')
             for j,v in enumerate(stack_saved,18):
@@ -224,7 +264,7 @@ def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,firs
     return template,recurrent,live,{ticket.hash():next_ticket}
 
 
-def verify(environment,geometries,shake=False):
+def verify(environment,publication,geometries,shake=False):
     cases = [(True,None,True)] if shake else [(False,), (True,)]
     for a,k in geometries:
         if shake:
@@ -239,7 +279,7 @@ def verify(environment,geometries,shake=False):
     live = set()
     checked = []
     def check(case):
-        entry,recurrent,reads,replace = check_arm(environment(),*case)
+        entry,recurrent,reads,replace = check_arm(environment(),publication,*case)
         live.update(reads)
         check_backedge(recurrent,entry,live,set(),replace)
 

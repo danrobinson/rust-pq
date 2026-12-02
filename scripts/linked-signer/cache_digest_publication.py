@@ -1,5 +1,45 @@
 """Follow the pinned initializer, backend and indirect digest callback in one machine state."""
+from dataclasses import dataclass
+
 from wots_chains import KEY, RETURN, STACK, agrees, angr, blob, c, integer, load, put, require, unsigned, wrbytes
+
+
+@dataclass(frozen=True)
+class FreshPublication:
+    """Effects and input domain of one successfully checked linked initializer."""
+    image: object
+    width: int
+    setter: int
+    stack_size: int
+    method_slots: tuple
+    inputs: tuple
+    domain: tuple
+    sites: tuple
+    writes: tuple
+    returned_tag: object
+    returned_flag: object
+    returned_digest: object
+
+    def apply(self, env, state, destination, option, expected, old_flag):
+        require(env.image is self.image and env.n == self.width and state.addr == self.setter,
+                'worker publication contract does not match the linked call')
+        agrees(state,old_flag,3,'fresh publication flag at entry')
+        agrees(state,state.regs.x0,destination,'worker publication address')
+        agrees(state,state.regs.x1,option,'worker publication option')
+        agrees(state,unsigned(state,option,1),1,'worker option presence')
+        digest = load(state,option+1,self.width)
+        agrees(state,digest,expected,'worker publication payload')
+        values = (state.regs.x0,state.regs.x1,state.regs.sp,digest)
+        substitution = {key.hash():value for key,value in zip(self.inputs,values,strict=True)}
+        def instantiate(expr):
+            return c.replace_dict(expr,substitution)
+        agrees(state,c.And(*(instantiate(expr) for expr in self.domain)),True,
+               'worker arguments outside verified initializer domain')
+        # Only the option tag changes in the caller frame. Cell effects
+        # retain their physical address and instruction order across the call.
+        put(state,option,instantiate(self.returned_tag),1)
+        return (destination,instantiate(self.returned_flag),instantiate(self.returned_digest),
+                tuple((site,destination+offset,instantiate(data)) for site,offset,data in self.writes))
 
 
 def verify(env, setter, backend, callback, rebases, stores, fresh):
@@ -56,6 +96,7 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
              [*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16))]]
     phase = 'entry'
     writes = []
+    store_bytes = []
     slot = None
     capture = None
     backend_calls = 0
@@ -86,7 +127,11 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
                 if payload <= at < payload+n:
                     agrees(st,st.inspect.mem_write_expr,incoming.get_bytes(at-payload,length).reversed,
                            'callback register bytes at store')
-                    writes.append((st.addr,at-payload,length))
+                    part = writes[-1][0][1]+1 if writes and writes[-1][0][0] == st.addr else 0
+                    site = (st.addr,part)
+                    writes.append((site,at-payload,length))
+                    word = int.from_bytes(env.image.read(b'__text',st.addr,4),'little')
+                    store_bytes.append(((site,word),at-cell,st.inspect.mem_write_expr.reversed))
         require(any(lo <= at and at+length <= hi for lo,hi in spans),
                 f'digest publication {event} outside live storage at {st.addr:#x}')
 
@@ -109,7 +154,14 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
             for condition in set(s.solver.constraints)-initial_constraints:
                 require(not entry_state.solver.satisfiable(extra_constraints=[c.Not(condition)]),
                         'normal path excluded an admissible input')
-            return (route_pc,slot-32) if fresh else None
+            if not fresh:
+                return None
+            contract = FreshPublication(env.image,n,setter,stack_size,tuple(method_slots),
+                                        (cell_ptr,option_ptr,stack_ptr,incoming),tuple(initial_constraints),
+                                        tuple((site,int.from_bytes(env.image.read(b'__text',site[0],4),'little'))
+                                              for site,_,_ in stores),
+                                        tuple(store_bytes),unsigned(s,option,1),unsigned(s,flag),load(s,payload,n))
+            return (route_pc,slot-32),contract
         if pc == backend:
             require(phase == 'observed' and fresh and not backend_calls,'unexpected Once backend')
             backend_calls += 1

@@ -61,7 +61,8 @@ def method_check(image, route_pc, table, rebases, member):
             f'example : {fetch(text[:-1],pointers)} = none := by rfl']
 
 
-def verify(image, path, root):
+def verify(image, path, root, widths=(16,24,32)):
+    contracts = {}
     directory = root/'scripts/parallel-proof'
     callback = runpy.run_path(str(directory/'publication_callback.py'))
     init = runpy.run_path(str(directory/'publication_initializer.py'))
@@ -95,7 +96,7 @@ def verify(image, path, root):
     from cache_digest_publication import verify as check_digest
     from cache_vec_publication import verify as check_vec
     from wots_chains import ImageEnv
-    for width,vector in ((n,v) for n in (16,24,32) for v in (False,True)):
+    for width,vector in ((n,v) for n in widths for v in (False,True)):
         tag = f'8OnceLockAhj{width:x}_E10initialize'.encode()
         if vector:
             tag = f'3VecAhj{width:x}_EE10initialize'.encode()
@@ -116,11 +117,12 @@ def verify(image, path, root):
 
         if not vector:
             # The backend loads the FnMut entry at vtable offset 32.
-            writes = [(pc,row[0][0],len(row)) for (pc,_),row in zip(replay[2],replay[0],strict=True)]
+            writes = [(site,row[0][0],len(row)) for site,row in zip(replay[2],replay[0],strict=True)]
             env = ImageEnv(path,image,width)
             for fresh in (False,True):
-                route = check_digest(env,symbols[setter],symbols[backend],members[1],rebases,writes,fresh)
+                result = check_digest(env,symbols[setter],symbols[backend],members[1],rebases,writes,fresh)
                 if fresh:
+                    route,contracts[width] = result
                     certificates.extend(method_check(image,*route,rebases,members[1]))
 
         class Table:
@@ -181,3 +183,4 @@ def verify(image, path, root):
                     'linked digest initializer failed to publish or preserve its caller')
     subprocess.run(['lake','env','lean','--stdin'],input='\n'.join(certificates),
                    cwd=root/'lean-hw',text=True,check=True)
+    return contracts

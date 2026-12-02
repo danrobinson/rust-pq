@@ -30,6 +30,88 @@ def image (log : Nat → Issued N) (out : PhysicalReturn N) (xmss : Nat)
       row.foldl (operandStore out xmss slot input) (image log out xmss code t)
     | _ => image log out xmss code t
 
+/-- The native stores issued to this result cell before a given tick.
+    Interleaved work on other cells leaves its instruction order intact. -/
+def sitesBefore (log : Nat → Issued N) (slot : Nat) : Nat → List (StoreSite × Nat)
+  | 0 => []
+  | t+1 => match log t with
+    | .store _ dest site word _ =>
+      if dest = slot then sitesBefore log slot t ++ [(site,word)] else sitesBefore log slot t
+    | _ => sitesBefore log slot t
+
+private theorem cursor_length (log : Nat → Issued N) (slot t : Nat) :
+    cursor log t slot = (sitesBefore log slot t).length := by
+  induction t with
+  | zero => rfl
+  | succ t ih =>
+    cases h : log t with
+    | other | machine => simpa [cursor,sitesBefore,h] using ih
+    | store _ dest _ _ _ =>
+      by_cases same : dest = slot
+      · subst dest; simp [cursor,sitesBefore,h,ih]
+      · simp [cursor,sitesBefore,h,same,Ne.symm same,Function.update,ih]
+
+private theorem sites_prefix (log : Nat → Issued N) (slot : Nat) (le : u ≤ t) :
+    ∃ tail, sitesBefore log slot t = sitesBefore log slot u ++ tail := by
+  induction le with
+  | refl => exact ⟨[],by simp⟩
+  | @step m _ ih =>
+    obtain ⟨tail,prior⟩ := ih
+    cases h : log m with
+    | other | machine => exact ⟨tail,by simpa [sitesBefore,h] using prior⟩
+    | store a dest site word v =>
+      by_cases same : dest = slot
+      · exact ⟨tail ++ [(site,word)],by simp [sitesBefore,h,same,prior,List.append_assoc]⟩
+      · exact ⟨tail,by simpa [sitesBefore,h,same] using prior⟩
+
+/-- The input captured by one cell's successful worker invocation. -/
+structure Invocation (N : Usize) where
+  claim : Nat
+  actor : Nat
+  value : Array U8 N
+
+def Invocation.start (run : Invocation N) := run.claim+1
+
+private theorem frame_elsewhere {left right : List α} {before after : α} (apart : i ≠ left.length) :
+    (left ++ after::right)[i]? = (left ++ before::right)[i]? := by
+  by_cases early : i < left.length
+  · simp [List.getElem?_append_left early]
+  · rw [List.getElem?_append_right (by omega),List.getElem?_append_right (by omega)]
+    obtain ⟨k,h⟩ := Nat.exists_eq_succ_of_ne_zero (show i-left.length ≠ 0 by omega)
+    simp [h]
+
+private theorem other_frame {s post : State N} (step : Step jobs a s post) (apart : worker ≠ a) :
+    post.frames[worker]? = s.frames[worker]? := by
+  cases step <;> first | rfl | exact frame_elsewhere apart
+
+private theorem other_owner {s post : State N} (step : Step jobs a s post) (apart : worker ≠ a)
+    (owns : s.cells i = .running worker v) : post.cells i = .running worker v := by
+  cases step with
+  | cell left right dest input tail op one =>
+    by_cases same : i = dest
+    · subst dest
+      dsimp only at owns
+      rw [owns] at one
+      cases one
+      exact False.elim (apart rfl)
+    · simpa [same] using owns
+  | _ => exact owns
+
+private theorem claim_frame {s post : State N} (step : Step jobs a s post)
+    (fresh : s.cells i = .empty) (owned : post.cells i = .running a v) :
+    ∃ tail, post.frames[a]? = some (.write ((i,v)::tail)) := by
+  cases step with
+  | cell left right dest input tail op one =>
+    dsimp only at fresh owned
+    by_cases same : i = dest
+    · subst dest
+      simp only at owned
+      rw [fresh] at one
+      cases one <;> cases owned
+      exact ⟨tail,by simp⟩
+    · simp [same,fresh] at owned
+  | _ => dsimp only at fresh owned; rw [fresh] at owned; contradiction
+
 /-- Local obligations for classifying issued instructions. Both the
     expected row index and the byte image are computed from the log. -/
 structure Classified (log : Nat → Issued N) (jobs : TypedPlan N) (out : PhysicalReturn N)
@@ -42,14 +124,20 @@ structure Classified (log : Nat → Issued N) (jobs : TypedPlan N) (out : Physic
   body : CallbackWords
   fetched : fetchCallback text rebase callSite table count = some body
   checked : body.check N.val = true
+  invocation : Nat → Invocation N
+  stop : Nat → Nat
+  claimed : ∀ i < xmss+fors, let run := invocation i
+    log run.claim = .machine run.actor ∧ (trace run.claim).cells i = .empty ∧
+    (trace run.start).cells i = .running run.actor run.value
+  copying : ∀ i < xmss+fors, ∀ t, (invocation i).start ≤ t → t < stop i → log t ≠ .machine (invocation i).actor
+  completed : ∀ i < xmss+fors, sitesBefore log i (stop i) = body.storeSites N.val
   other : ∀ t, log t = .other → trace (t+1) = trace t
   machine : ∀ t a, log t = .machine a → admitted t a ∧ Step jobs a (trace t) (trace (t+1)) ∧
     ∀ i < xmss+fors, ∀ actor v, (trace t).cells i = .running actor v →
-      (trace (t+1)).cells i = .written actor v → cursor log t i = (body.storeSites N.val).length
-  store : ∀ t a i site word v, log t = .store a i site word v →
-    admitted t a ∧ i < xmss+fors ∧ (body.storeSites N.val)[cursor log t i]? = some (site,word) ∧
-    trace (t+1) = trace t ∧ (∃ tail, (trace t).frames[a]? = some (.write ((i,v)::tail))) ∧
-    (trace t).cells i = .running a v
+      (trace (t+1)).cells i = .written actor v → stop i ≤ t
+  issued : ∀ t a i site word v, log t = .store a i site word v →
+    admitted t a ∧ i < xmss+fors ∧ t < stop i ∧
+    trace (t+1) = trace t ∧ (invocation i).start ≤ t ∧ a = (invocation i).actor ∧ v = (invocation i).value
 
 variable {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N} {out : PhysicalReturn N}
   {trace : Nat → State N}
@@ -69,6 +157,63 @@ theorem Classified.linked (c : Classified log jobs out xmss fors trace admitted)
     armSites (c.code i) (c.sites i) = true := by
   obtain ⟨_,_,decoded,_,valid⟩ := CallbackWords.checked c.checked
   simpa [code,sites,CallbackWords.storeSites,decoded] using valid
+
+theorem Classified.opened (c : Classified log jobs out xmss fors trace admitted)
+    (i : Nat) (live : i < xmss+fors) :
+    let run := c.invocation i
+    (trace run.start).cells i = .running run.actor run.value ∧
+      ∃ tail, (trace run.start).frames[run.actor]? = some (.write ((i,run.value)::tail)) := by
+  obtain ⟨ev,fresh,owned⟩ := c.claimed i live
+  exact ⟨owned,claim_frame (c.machine _ _ ev).2.1 fresh owned⟩
+
+theorem Classified.captured (c : Classified log jobs out xmss fors trace admitted)
+    (live : i < xmss+fors) (began : (c.invocation i).start ≤ t) (inside : t < c.stop i) :
+    (trace t).cells i = .running (c.invocation i).actor (c.invocation i).value ∧
+    (trace t).frames[(c.invocation i).actor]? = (trace (c.invocation i).start).frames[(c.invocation i).actor]? := by
+  induction began with
+  | refl => exact ⟨(c.opened i live).1,rfl⟩
+  | @step u began ih =>
+    have early : u < c.stop i := by omega
+    obtain ⟨owner,frame⟩ := ih early
+    cases h : log u with
+    | other => rw [c.other u h]; exact ⟨owner,frame⟩
+    | store a dest site word v =>
+      rw [(c.issued u a dest site word v h).2.2.2.1]
+      exact ⟨owner,frame⟩
+    | machine a =>
+      have apart : (c.invocation i).actor ≠ a := fun eq => c.copying i live u began early (eq ▸ h)
+      have step := (c.machine u a h).2.1
+      exact ⟨other_owner step apart owner,(other_frame step apart).trans frame⟩
+
+theorem Classified.store (c : Classified log jobs out xmss fors trace admitted)
+    (t a i : Nat) (site : StoreSite) (word : Nat) (v : Array U8 N) (ev : log t = .store a i site word v) :
+    admitted t a ∧ i < xmss+fors ∧ (c.sites i)[cursor log t i]? = some (site,word) ∧
+    trace (t+1) = trace t ∧ (∃ tail, (trace t).frames[a]? = some (.write ((i,v)::tail))) ∧
+    (trace t).cells i = .running a v := by
+  obtain ⟨allow,live,before,stutter,began,rfl,rfl⟩ := c.issued t a i site word v ev
+  obtain ⟨owns,frame⟩ := c.captured live began before
+  obtain ⟨work,opened⟩ := (c.opened i live).2
+  obtain ⟨tail,order⟩ := sites_prefix log i (Nat.succ_le_of_lt before)
+  rw [c.completed i live] at order
+  have ordered : c.sites i = sitesBefore log i t ++ (site,word)::tail := by
+    simpa [sites,sitesBefore,ev,List.append_assoc] using order
+  refine ⟨allow,live,?_,stutter,⟨work,frame.trans opened⟩,owns⟩
+  rw [cursor_length,ordered,List.getElem?_append_right (by omega)]
+  simp
+
+private theorem Classified.finished (c : Classified log jobs out xmss fors trace admitted)
+    (live : i < xmss+fors) (after : c.stop i ≤ t) : cursor log t i = (c.sites i).length := by
+  induction after with
+  | refl => rw [cursor_length,c.completed i live]; rfl
+  | @step t after ih =>
+    cases h : log t with
+    | other | machine => simpa [cursor,h] using ih
+    | store a dest site word v =>
+      by_cases same : dest = i
+      · subst dest
+        have early := (c.issued t a i site word v h).2.2.1
+        exact False.elim ((Nat.not_lt_of_ge after) early)
+      · simpa [cursor,h,Function.update,Ne.symm same] using ih
 
 theorem Classified.fetch_store {v : Array U8 N} (c : Classified log jobs out xmss fors trace admitted)
     (issued : log t = .store a i site w v) : c.text site.1 = some w := by
@@ -96,7 +241,7 @@ def Classified.program (c : Classified log jobs out xmss fors trace admitted) :
       refine .inr ⟨a,allow,?_⟩
       simp only [image,cursor,h]
       exact .machine step _ _ (fun i hi actor v old new =>
-        (done i hi actor v old new).trans (site_length (c.linked i)))
+        (c.finished hi (done i hi actor v old new)).trans (site_length (c.linked i)))
     | store a i site word v =>
       obtain ⟨allow,hi,hit,st,⟨tail,frame⟩,owner⟩ := c.store t a i site word v h
       change (c.sites i)[cursor log t i]? = some (site,word) at hit

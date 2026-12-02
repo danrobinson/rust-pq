@@ -595,7 +595,7 @@ def audit():
         f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("SampleTrace.samples", "Issued.CellEvents.captured")
     ])
     facade["audit_theorems"]("Parallel.CacheArmIssuedClock", [
-        f"{module}.CachePoolHeap.Replay.MachineFill.Issued.{name}" for name in ("Classified.program", "Classified.fetch_store", "Classified.storeAt", "Classified.issued_store", "CapturedValues.sampleValues")
+        f"{module}.CachePoolHeap.Replay.MachineFill.Issued.{name}" for name in ("Classified.program", "Classified.opened", "Classified.captured", "Classified.store", "Classified.fetch_store", "Classified.storeAt", "Classified.issued_store", "CapturedValues.sampleValues")
     ])
     facade["audit_theorems"]("Parallel.CacheArmCellStores", [
         f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("ProgramClock.new_store", "ProgramClock.store_value", "ReadSamples.physical")
