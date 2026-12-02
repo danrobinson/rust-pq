@@ -8,6 +8,36 @@ from pathlib import Path
 from image import require
 
 
+def callback_words(image, entry, width, sites):
+    """Read the contiguous callback path directly from the linked text section."""
+    end = image.starts[image.starts.index(entry)+1]
+    words = []
+    for pc in range(entry, end, 4):
+        words.append(int.from_bytes(image.read(b'__text', pc, 4), 'little'))
+        if words[-1] == 0xd65f03c0:
+            break
+    require(words and words[-1] == 0xd65f03c0, 'missing callback return')
+
+    def body(code):
+        return f'(⟨{entry},{code}⟩ : CallbackWords)'
+
+    rows = [(site, words[(site[0]-entry)//4]) for site in sites]
+    checked = [f'example : {body(words)}.check {width} = true := by decide',
+               f'example : ({body(words)}.decode {width}).map Prod.snd = some {rows} := by decide']
+    # Change data register, base register, source displacement, or store PC.
+    first_store = (sites[0][0]-entry)//4
+    mutations = [(first_store, 1), (first_store, 32), (9, 4096), (8, 32), (-1, 1)]
+    if any(part == 1 for _,part in sites):
+        mutations.append((first_store, 1 << 10))  # STP's second data register
+    for index, mask in mutations:
+        changed = words.copy()
+        changed[index] ^= mask
+        checked.append(f'example : {body(changed)}.check {width} = false := by decide')
+    shifted = [((pc+4,part),word) for (pc,part),word in rows]
+    checked.append(f'example : ({body(words)}.decode {width}).map Prod.snd ≠ some {shifted} := by decide')
+    return checked
+
+
 def verify(image, path, root):
     directory = root/'scripts/parallel-proof'
     callback = runpy.run_path(str(directory/'publication_callback.py'))
@@ -38,7 +68,7 @@ def verify(image, path, root):
             and all(backend_machine.read(k)==v for k,v in backend_machine.saved.items()),
             'Once backend lost its uncontended publication or caller state')
 
-    certificates = ['import Parallel.CacheArmCopyStores','open ParallelCached.CopyProgram']
+    certificates = ['import Parallel.CacheArmCallbackWords','open ParallelCached.CopyProgram']
     from cache_vec_publication import verify as check_vec
     from wots_chains import ImageEnv
     for width,vector in ((n,v) for n in (16,24,32) for v in (False,True)):
@@ -55,6 +85,7 @@ def verify(image, path, root):
                 check_vec(ImageEnv(path,image,width),symbols[member])
             else:
                 replay = callback['check'](objdump,'aarch64-apple-darwin',member.decode()[1:],path,width)
+                certificates.extend(callback_words(image,symbols[member],width,replay[2]))
                 certificates.extend(callback['coverage'](width,replay,
                     linked_word=lambda pc: int.from_bytes(image.read(b'__text',pc,4),'little')))
             members.append(symbols[member])

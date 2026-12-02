@@ -1,5 +1,5 @@
 import Parallel.CacheArmCellStores
-import Parallel.CacheArmCopyStores
+import Parallel.CacheArmCallbackWords
 
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
 open Aeneas Aeneas.Std ParallelCached.CopyProgram
@@ -34,18 +34,42 @@ def image (log : Nat → Issued N) (out : PhysicalReturn N) (xmss : Nat)
     expected row index and the byte image are computed from the log. -/
 structure Classified (log : Nat → Issued N) (jobs : TypedPlan N) (out : PhysicalReturn N)
     (xmss fors : Nat) (trace : Nat → State N) (admitted : Nat → Nat → Prop) where
-  code : Nat → List (Transfer N.val)
-  sites : Nat → List (StoreSite × Nat)
-  accepted : ∀ i < xmss+fors, accepts (code i) = true
-  linked : ∀ i < xmss+fors, armSites (code i) (sites i) = true
+  text : Nat → Option Nat
+  body : Nat → CallbackWords
+  fetched : ∀ i < xmss+fors, ∀ pc w, (body i).wordAt pc = some w → text pc = some w
+  checked : ∀ i < xmss+fors, (body i).check N.val = true
   other : ∀ t, log t = .other → trace (t+1) = trace t
   machine : ∀ t a, log t = .machine a → admitted t a ∧ Step jobs a (trace t) (trace (t+1)) ∧
     ∀ i < xmss+fors, ∀ actor v, (trace t).cells i = .running actor v →
-      (trace (t+1)).cells i = .written actor v → cursor log t i = (sites i).length
+      (trace (t+1)).cells i = .written actor v → cursor log t i = ((body i).storeSites N.val).length
   store : ∀ t a i site word v, log t = .store a i site word v →
-    admitted t a ∧ i < xmss+fors ∧ (sites i)[cursor log t i]? = some (site,word) ∧
+    admitted t a ∧ i < xmss+fors ∧ ((body i).storeSites N.val)[cursor log t i]? = some (site,word) ∧
     trace (t+1) = trace t ∧ (∃ tail, (trace t).frames[a]? = some (.write ((i,v)::tail))) ∧
     (trace t).cells i = .running a v
+
+variable {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N} {out : PhysicalReturn N}
+  {trace : Nat → State N}
+
+def Classified.code (c : Classified log jobs out xmss fors trace admitted) (i : Nat) :=
+  (((c.body i).decode N.val).getD ([],[])).1
+
+def Classified.sites (c : Classified log jobs out xmss fors trace admitted) (i : Nat) :=
+  (c.body i).storeSites N.val
+
+theorem Classified.accepted (c : Classified log jobs out xmss fors trace admitted) (hi : i < xmss+fors) :
+    accepts (c.code i) = true := by
+  obtain ⟨_,_,decoded,valid,_⟩ := CallbackWords.checked (c.checked i hi)
+  simpa [code,decoded] using valid
+
+theorem Classified.linked (c : Classified log jobs out xmss fors trace admitted) (hi : i < xmss+fors) :
+    armSites (c.code i) (c.sites i) = true := by
+  obtain ⟨_,_,decoded,_,valid⟩ := CallbackWords.checked (c.checked i hi)
+  simpa [code,sites,CallbackWords.storeSites,decoded] using valid
+
+theorem Classified.fetch_store {v : Array U8 N} (c : Classified log jobs out xmss fors trace admitted)
+    (issued : log t = .store a i site w v) : c.text site.1 = some w := by
+  obtain ⟨_,live,hit,_⟩ := c.store t a i site w v issued
+  exact c.fetched i live _ _ (CallbackWords.store_word (c.checked i live) (List.mem_of_getElem? hit))
 
 private theorem site_length {code : List (Transfer w)} {sites : List (StoreSite × Nat)}
     (ok : armSites code sites = true) : sites.length = (decodedOperands code).length := by
@@ -55,7 +79,7 @@ private theorem site_length {code : List (Transfer w)} {sites : List (StoreSite 
 def Classified.program (c : Classified log jobs out xmss fors trace admitted) :
     ProgramClock jobs out xmss fors trace (image log out xmss c.code) admitted where
   code := c.code
-  checked := c.accepted
+  checked := fun _ hi => c.accepted hi
   cursor := cursor log
   entry := rfl
   fresh := rfl
@@ -68,13 +92,14 @@ def Classified.program (c : Classified log jobs out xmss fors trace admitted) :
       refine .inr ⟨a,allow,?_⟩
       simp only [image,cursor,h]
       exact .machine step _ _ (fun i hi actor v old new =>
-        (done i hi actor v old new).trans (site_length (c.linked i hi)))
+        (done i hi actor v old new).trans (site_length (c.linked hi)))
     | store a i site word v =>
       obtain ⟨allow,hi,hit,st,⟨tail,frame⟩,owner⟩ := c.store t a i site word v h
+      change (c.sites i)[cursor log t i]? = some (site,word) at hit
       have bound : cursor log t i < (c.sites i).length := by
         by_contra! outside
         simp [List.getElem?_eq_none outside] at hit
-      rw [site_length (c.linked i hi)] at bound
+      rw [site_length (c.linked hi)] at bound
       refine .inr ⟨a,allow,?_⟩
       simp only [st,image,cursor,h,List.getElem?_eq_getElem bound,Option.getD_some]
       exact .store _ _ _ (List.getElem?_eq_getElem bound) frame hi owner
@@ -89,16 +114,17 @@ theorem Classified.storeAt {N : Usize} {log : Nat → Issued N} {v : Array U8 N}
     (lo : offset ≤ lane.val) (hi : lane.val < offset+len) :
     c.program.StoreAt t i lane := by
   obtain ⟨_,live,hit,_⟩ := c.store t a i site word v issued
+  change (c.sites i)[cursor log t i]? = some (site,word) at hit
   have bound : cursor log t i < (c.sites i).length := by
     by_contra! outside
     simp [List.getElem?_eq_none outside] at hit
   have br := bound
-  rw [site_length (c.linked i live)] at br
+  rw [site_length (c.linked live)] at br
   let row := (decodedOperands (c.code i))[cursor log t i]
   have entry : ((site,word),row) ∈ (c.sites i).zip (decodedOperands (c.code i)) := by
     apply List.mem_of_getElem? (i := cursor log t i)
     exact List.getElem?_zip_eq_some.mpr ⟨hit,List.getElem?_eq_getElem br⟩
-  obtain ⟨off,n,decoded,lanes⟩ := (armSites_sound (c.linked i live)).2 _ entry
+  obtain ⟨off,n,decoded,lanes⟩ := (armSites_sound (c.linked live)).2 _ entry
   rw [range] at decoded
   cases decoded
   have member : lane.val ∈ row.map (fun p => p.1.val) := by
@@ -106,7 +132,7 @@ theorem Classified.storeAt {N : Usize} {log : Nat → Issued N} {v : Array U8 N}
     exact List.mem_map.mpr ⟨lane.val-offset,List.mem_range.mpr (by omega),by omega⟩
   obtain ⟨⟨dst,src⟩,present,eq⟩ := List.mem_map.mp member
   have d : dst = lane := Fin.ext eq
-  have r := (operands_sound (ParallelCached.CopyProgram.accepted (c.accepted i live)).2).2 row
+  have r := (operands_sound (ParallelCached.CopyProgram.accepted (c.accepted live)).2).2 row
     (List.mem_of_getElem? (List.getElem?_eq_getElem br)) dst src present
   subst dst
   subst src
@@ -130,7 +156,7 @@ theorem Classified.issued_store {N : Usize} {log : Nat → Issued N} {jobs : Typ
       obtain ⟨_,live,hit,_⟩ := c.store t a i site word v h
       have entry : ((site,word),row) ∈ (c.sites i).zip (decodedOperands (c.code i)) :=
         List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hit,idx⟩)
-      obtain ⟨off,len,range,lanes⟩ := (armSites_sound (c.linked i live)).2 _ entry
+      obtain ⟨off,len,range,lanes⟩ := (armSites_sound (c.linked live)).2 _ entry
       have inside := List.mem_map_of_mem (f := fun p : Fin N.val × Fin N.val => p.1.val) member
       change lane.val ∈ row.map _ at inside
       rw [lanes] at inside

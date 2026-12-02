@@ -8,12 +8,13 @@ open Aeneas Aeneas.Std ParallelCached.CopyProgram
     one byte of a possibly wider callback instruction. -/
 inductive Modification {N : Usize} (log : Nat → Issued N) (jobs : TypedPlan N)
     (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat → State N)
+    (c : Classified log jobs out xmss fors trace admitted)
     (t addr wordValue : Nat) (byteValue : Option U8) : Prop where
   | flag (change : FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr wordValue)
   | payload (a slot : Nat) (site : StoreSite) (word : Nat) (v : Array U8 N) (lane : Fin N.val)
-      (off len : Nat) (issued : log t = .store a slot site word v)
-      (range : armStoreRow word site.2 = some (off,len)) (lo : off ≤ lane.val) (hi : lane.val < off+len)
-      (address : out.payloadByte xmss slot lane.val = addr) (data : byteValue = v.val[lane.val]?)
+      (issued : log t = .store a slot site word v)
+      (address : out.payloadByte xmss slot lane.val = addr)
+      (emitted : Emits (c.code slot) (fun l => v.val[l.val]?) (cursor log t slot) lane byteValue)
   | other (outside : ∀ i < xmss+fors, addr < out.cellBase xmss i ∨
       out.cellBase xmss i + (out.arrayAt xmss i).stride ≤ addr)
 
@@ -36,7 +37,7 @@ structure CellEvents {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N} {
     (samples.location addr).modified 0 → byte ((samples.location addr).event 0) = initialBytes addr
   modifications : ∀ addr t, (samples.location addr).modified (t+1) →
     let w := (samples.location addr).event (t+1)
-    Modification log jobs out xmss fors trace t addr (word w) (byte w)
+    Modification log jobs out xmss fors trace c t addr (word w) (byte w)
 
 private theorem flag_width {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out) (i : Nat) :
     0 < (out.layoutAt xmss i).flagBytes := by
@@ -64,7 +65,7 @@ def CellEvents.captured {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N
       rw [stamp] at data valid
       cases m.modifications addr t valid with
       | flag change => exact data ▸ change
-      | payload a slot site word v lane off len issued range lo bound address =>
+      | payload a slot site word v lane issued address =>
         have live := (c.store t a slot site word v issued).2.1
         exact False.elim (g.flag_ne_payload live hi lane.isLt (flag_width g i) (by simpa [addr,PhysicalReturn.flagAddress] using address.symm))
       | other outside =>
@@ -78,7 +79,13 @@ def CellEvents.captured {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N
     | flag change =>
       obtain ⟨j,hj,same,_⟩ := change
       exact False.elim (g.flag_ne_payload hi hj k.isLt (flag_width g j) (by simpa [PhysicalReturn.flagAddress] using same))
-    | payload a slot site word v lane off len issued range lo bound address data =>
+    | payload a slot site word v lane issued address emitted =>
+      obtain ⟨_,live,_,_⟩ := c.store t a slot site word v issued
+      obtain ⟨data,row,idx,member⟩ := emitted.lane (c.accepted live)
+      have store : c.program.StoreAt t slot lane := ⟨by simp [Classified.program,cursor,issued],row,idx,member⟩
+      obtain ⟨_,_,_,_,off,len,took,range,lo,bound⟩ := c.issued_store lane store
+      rw [issued] at took
+      cases took
       exact ⟨a,slot,site,word,v,lane,off,len,issued,range,lo,bound,address,data⟩
     | other outside =>
       have within := g.payload_inside (i:=i) k.isLt

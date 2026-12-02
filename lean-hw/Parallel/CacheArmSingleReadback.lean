@@ -46,7 +46,7 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
         publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
     (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < last, let addr := out.payloadByte xmss i k.val
       ∀ a site word v off len, log t = .store a i site word v →
-        ParallelCached.CopyProgram.armStoreRow word site.2 = some (off,len) → off ≤ k.val → k.val < off+len →
+        (issued.text site.1).bind (fun op => ParallelCached.CopyProgram.armStoreRow op site.2) = some (off,len) → off ≤ k.val → k.val < off+len →
         publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
     (loadFlag : ∀ i (hi : i < xmss+fors), let r := (obs.flag ⟨i,hi⟩)
       p.read r ∧ p.mem r ∧ ∀ t, (obs.location (out.flagAddress xmss i)).modified t →
@@ -73,7 +73,7 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
   · intro i hi k t ht addr empty filled
     obtain ⟨a,site,word,v,off,len,ev,range,lo,bound⟩ :=
       issued.issued_store k (issued.program.new_store geometry hi k empty filled)
-    obtain ⟨modified,w,wm,ord⟩ := byteStore i hi k t ht a site word v off len ev range lo bound
+    obtain ⟨modified,w,wm,ord⟩ := byteStore i hi k t ht a site word v off len ev (by simpa [issued.fetch_store ev] using range) lo bound
     obtain ⟨r,rm,loc⟩ := loadByte i hi k
     exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
 
