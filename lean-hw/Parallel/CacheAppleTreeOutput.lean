@@ -18,6 +18,27 @@ theorem dense_parent_slices (hp h : Nat) (inside : h<hp) :
   simp only [levelOff,treeSize,ex,ey,Nat.pow_succ] at fit ⊢
   omega
 
+private theorem dense_rows {α : Type} (height first : Nat) (row node : Nat → Nat → α)
+    (leaf : Nat → α) (parent : Nat → Nat → α → α → α)
+    (leafNode : ∀ i, node i 0=leaf i)
+    (parentNode : ∀ i h, node i (h+1)=parent (h+1) i (node (2*i) h) (node (2*i+1) h))
+    (leaves : ∀ i<2^height, row 0 i=leaf (first*2^height+i))
+    (parents : ∀ h<height, ∀ i<2^(height-(h+1)), row (h+1) i=
+      parent (h+1) (first*2^(height-(h+1))+i) (row h (2*i)) (row h (2*i+1))) :
+    ∀ h≤height, ∀ i<2^(height-h), row h i=node (first*2^(height-h)+i) h := by
+  intro h
+  induction h with
+  | zero => simpa [leafNode] using leaves
+  | succ h ih =>
+    intro hh i inside
+    have step : height-h = (height-(h+1))+1 := by omega
+    have size : 2^(height-h) = 2^(height-(h+1))*2 := by rw [step,Nat.pow_succ]
+    have left : 2*i<2^(height-h) := by omega
+    have right : 2*i+1<2^(height-h) := by omega
+    rw [parentNode _ h, parents h (by omega) i inside,ih (by omega) _ left,ih (by omega) _ right]
+    simp only [size,← Nat.mul_assoc,Nat.mul_add,Nat.mul_comm 2 (first * _),
+      Nat.add_assoc]
+
 /-- A dense subtree can start at any XMSS node index. Each packed parent
     consumes consecutive nodes from the preceding level. -/
 theorem dense_subtree_nodes (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
@@ -28,18 +49,9 @@ theorem dense_subtree_nodes (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adr
       Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := h+1, word3 := first*2^(height-(h+1))+i}
         (row h (2*i) ++ row h (2*i+1))) :
     ∀ h≤height, ∀ i<2^(height-h), row h i = Spec.xmssNode p sk (first*2^(height-h)+i) h pk a := by
-  intro h
-  induction h with
-  | zero => simpa [Spec.xmssNode] using leaves
-  | succ h ih =>
-    intro hh i inside
-    have step : height-h = (height-(h+1))+1 := by omega
-    have size : 2^(height-h) = 2^(height-(h+1))*2 := by rw [step,Nat.pow_succ]
-    have left : 2*i<2^(height-h) := by omega
-    have right : 2*i+1<2^(height-h) := by omega
-    rw [parents h (by omega) i inside,ih (by omega) _ left,ih (by omega) _ right]
-    simp only [Spec.xmssNode,size,← Nat.mul_assoc,Nat.mul_add,Nat.mul_comm 2 (first * _),
-      Nat.add_assoc]
+  exact dense_rows height first row (fun i h => Spec.xmssNode p sk i h pk a) _
+    (fun z i l r => Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := z, word3 := i} (l++r))
+    (fun _ => rfl) (fun _ _ => rfl) leaves parents
 
 /-- An authentication job selected from a valid leaf always fits the
     32-bit working range required by the dense worker. -/
@@ -103,6 +115,68 @@ theorem dense_worker_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
       Nat.sub_zero] using leaves i hi
   · intro h hh i hi
     simpa only [dense_worker_index first height (h+1) i hh fits hi] using parents h hh i hi
+
+/-- A FORS signing ticket adds the tree offset to the selected sibling.
+    This global index and every leaf below it fit the worker's 32-bit fields. -/
+theorem fors_ticket_index (p : Spec.Params) (valid : p.Valid) (tree digit : BitVec 32)
+    (h : Nat) (live : h<p.a) (which : tree.toNat<p.k) (decoded : digit.toNat<2^p.a) :
+    let first := (tree <<< (p.a-h)) + ((digit >>> h) ^^^ 1)
+    first.toNat = tree.toNat*2^(p.a-h)+((digit.toNat/2^h) ^^^ 1) ∧
+      (first.toNat+1)*2^h≤2^32 := by
+  have split : 2^(p.a-h)*2^h=2^p.a := by rw [← Nat.pow_add,Nat.sub_add_cancel (by omega)]
+  have q := (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos h)).2 (split.symm ▸ decoded)
+  have one : 1<2^(p.a-h) := lt_of_lt_of_le (by decide : 1<2^1)
+    (Nat.pow_le_pow_right (by decide) (by omega))
+  have sib := Nat.xor_lt_two_pow q one
+  have forest : p.k*2^p.a ≤ 2^32 :=
+    (Nat.mul_le_mul valid.k_le (Nat.pow_le_pow_right (by decide) valid.a_le)).trans (by decide)
+  have endRow := Nat.mul_le_mul_right (2^(p.a-h)) (Nat.succ_le_of_lt which)
+  rw [Nat.succ_mul] at endRow
+  have indexBound : tree.toNat*2^(p.a-h)+((digit.toNat/2^h) ^^^ 1)+1≤p.k*2^(p.a-h) := by omega
+  have fits := Nat.mul_le_mul_right (2^h) indexBound
+  rw [Nat.mul_assoc,split] at fits
+  have limit := fits.trans forest
+  have row := Nat.le_mul_of_pos_right (tree.toNat*2^(p.a-h)+((digit.toNat/2^h) ^^^ 1)+1) (Nat.two_pow_pos h)
+  dsimp only
+  rw [BitVec.toNat_add,BitVec.toNat_shiftLeft,Nat.shiftLeft_eq,
+    Nat.mod_eq_of_lt (by omega : tree.toNat*2^(p.a-h)<2^32),BitVec.toNat_xor,BitVec.toNat_ushiftRight,Nat.shiftRight_eq_div_pow]
+  simp only [show (1 : BitVec 32).toNat=1 from rfl, Nat.mod_eq_of_lt
+    (by omega : tree.toNat*2^(p.a-h)+((digit.toNat/2^h) ^^^ 1)<2^32)]
+  exact ⟨True.intro,limit⟩
+
+/-- The FORS worker reduces adjacent children in place. Its 32-bit row starts
+    and lane indices identify the leaves and parents of Algorithm 15. -/
+theorem dense_fors_worker_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (first : BitVec 32) (height : Nat) (fits : (first.toNat+1)*2^height≤2^32)
+    (row : Nat → Nat → Spec.Bytes) :
+    let index := fun (z i : Nat) => ((first <<< (height-z)) + BitVec.ofNat 32 i).toNat
+    (∀ i<2^height, row 0 i = Spec.F p pk {a with word2 := 0, word3 := index 0 i}
+      (Spec.forsSkGen p sk pk a (index 0 i))) →
+    (∀ h<height, ∀ i<2^(height-(h+1)), row (h+1) i =
+      Spec.H p pk {a with word2 := h+1, word3 := index (h+1) i}
+        (row h (2*i) ++ row h (2*i+1))) →
+    row height 0 = Spec.forsNode p sk first.toNat height pk a := by
+  dsimp only
+  intro leaves parents
+  have addr (z i : Nat) (hi : i<2^(height-z)) :
+      ((first <<< (height-z)) + BitVec.ofNat 32 i).toNat = first.toNat*2^(height-z)+i := by
+    have bound := (Nat.mul_le_mul_left (first.toNat+1)
+      (Nat.pow_le_pow_right (by decide : 0<2) (Nat.sub_le height z))).trans fits
+    simpa using dense_worker_index first (height-z) 0 i (Nat.zero_le _) bound (by simpa using hi)
+  apply Eq.trans (dense_rows height first.toNat row (fun i h => Spec.forsNode p sk i h pk a)
+    (fun i => Spec.F p pk {a with word2 := 0, word3 := i} (Spec.forsSkGen p sk pk a i))
+    (fun z i l r => Spec.H p pk {a with word2 := z, word3 := i} (l++r))
+    (fun _ => rfl) (fun _ _ => rfl) ?_ ?_ height le_rfl 0 (by simp))
+  · simp
+  · intro i hi
+    have loc := addr 0 i (by simpa using hi)
+    simp only [Nat.sub_zero] at loc
+    have value := leaves i hi
+    simp only [Nat.sub_zero] at value
+    rw [loc] at value
+    exact value
+  · intro h hh i hi
+    simpa only [addr (h+1) i hi] using parents h hh i hi
 
 /-- The generated top tree and each complete cached subtree start at index
     zero. Their level-order layout supplies the tree invariant for readback. -/
