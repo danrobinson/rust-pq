@@ -171,11 +171,10 @@ def clobber_scratch(s):
     for i in range(18):
         setattr(s.regs, f"x{i}", c.BVS("scratch", 64))
     for i in range(32):
-        old = getattr(s.regs, f"q{i}")
         setattr(
             s.regs,
             f"q{i}",
-            c.Concat(c.BVS("scratch_high", 64), old[63:0])
+            c.Concat(c.BVS("scratch_high", 64), getattr(s.regs, f"d{i}"))
             if 8 <= i < 16
             else c.BVS("scratch_simd", 128),
         )

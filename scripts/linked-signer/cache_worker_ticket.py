@@ -1,0 +1,211 @@
+"""Check SHA-2 worker tickets from relaxed fetch-add through direct node publication."""
+from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
+from cache_tail_live import trace_reads,check_backedge
+from wots_batch import READBUF
+from wots_chains import KEY,STACK,RETURN,angr,agrees,blob,c,integer,load,put,require,return_call,wrbytes
+
+
+def check_arm(env,xmss,geometry=None):
+    small = geometry is not None
+    n = env.n
+    name, = [name for name,_ in env.image.symbols if name.startswith(b'__RNCINv') and
+             f'5cache8sha2_ops13sign_parallelKj{n:x}_'.encode() in name]
+    pc,words = env.image.function(name,b'')
+    decode = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
+    code = list(decode.disasm(b''.join(w.to_bytes(4,'little') for w in words),pc))
+    rmw = [i for i in code if i.mnemonic=='ldadd']
+    require(len(rmw)==2,'missing initial or recurrent relaxed worker fetch-add')
+    node = (b'4xmss9xmss_node' if xmss else b'4fors9fors_node')+f'Kj{n:x}_EB4_'.encode()
+    producer = env.fun(node,b'6slhdsa')[0]
+    init, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
+             f'8OnceLockAhj{n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
+    base = KEY+0x480000
+    closure = base
+    captures = [base+0x1000*(j+1) for j in range(10)]
+    counter,jobs,layers,sk,seed,xslots,adrs,fslots,stride,params = captures
+    ticket,length,layer,slot = [blob(name,8) for name in ('ticket','jobs_length','layer','slot')]
+    next_ticket = blob('next_ticket',8)
+    height,index,leaf = [blob(name,4) for name in ('height','node_index','leaf')]
+    if small:
+        a,k = geometry
+        cutoff = min(a,8)
+        tree = blob('tree_number',4)
+        digit = blob('selected_fors_leaf',4)
+        slot = tree.zero_extend(32)*(a+1)
+    count = k*(a+1) if small else blob('cell_count',8)
+    layer_count = blob('layer_count',8)
+    row_base,layer_base,cell_base = [blob(name,8) for name in ('jobs_ptr','layers_ptr','cells_ptr')]
+    cell = cell_base+slot*(n+8)
+    addr,value = blob('tree_address_with_padding',32),blob('node_result',n)
+    s = env.blank(pc)
+    s.regs.x0 = closure
+    s.add_constraints(c.ULT(height,32),c.ULT(layer,layer_count),c.ULT(slot,count))
+    for j,v in enumerate(captures):
+        put(s,closure+8*j,v,8)
+    for vec,p,count in ((jobs,row_base,length),(layers,layer_base,layer_count),(xslots if xmss else fslots,cell_base,count)):
+        put(s,vec+8,p,8)
+        put(s,vec+16,count,8)
+    if small:
+        put(s,params+28,a,4)
+        put(s,stride,a+1,8)
+        s.add_constraints(c.ULT(tree,k),c.ULT(digit,1<<a))
+    wrbytes(s,adrs,addr)
+    stack_saved = [getattr(s.regs,f'x{j}') for j in range(18,31)]
+    vector_saved = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
+    row = c.Concat(c.BVV(0 if xmss else 1,32).reversed,height.reversed,
+                   layer.reversed if xmss else c.Concat(index.reversed,blob('row_padding',4)),slot.reversed)
+    if small:
+        row = c.Concat(c.BVV(2,32).reversed,tree.reversed,digit.reversed,c.BVV(cutoff,32).reversed,blob('padding',8))
+    layer_row = c.Concat(addr,leaf.reversed,blob('layer_padding',4))
+    def access(t,ev):
+        p = getattr(t.inspect,ev+'_address')
+        k = getattr(t.inspect,ev+'_length')
+        if k is None:
+            k = getattr(t.inspect,ev+'_expr').size()//8
+        if not isinstance(p,int) and p.symbolic:
+            require(ev=='mem_read','worker mutated indexed shared state outside publication')
+            for ptr,off,data in ((row_base,24*ticket,row),(layer_base,40*layer,layer_row)):
+                if ptr.variables<=p.variables:
+                    delta = integer(t,p-ptr-off)
+                    require(0<=delta and delta+k<=data.size()//8,'worker indexed outside row')
+                    t.memory.store(READBUF,data.get_bytes(delta,k),endness='Iend_BE',inspect=False)
+                    t.inspect.mem_read_address = READBUF
+                    return
+            raise ValueError('unmodeled indexed worker access')
+        at = integer(t,p)
+        ranges = [(integer(t,t.regs.sp),STACK)]
+        if ev=='mem_read':
+            ranges += [(closure,closure+80),(jobs+8,jobs+24),(layers+8,layers+24),(adrs,adrs+32),(stride,stride+8),(params+28,params+32)]
+            vs = xslots if xmss else fslots
+            ranges += [(vs+8,vs+24)]
+        require(any(a<=at and at+k<=b for a,b in ranges),'worker accessed unrelated storage')
+    for ev in ('mem_read','mem_write'):
+        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:access(t,e))
+    # The memory model supplies the old value of each relaxed atomic fetch-add.
+    for ins in rmw:
+        word = words[(ins.address-pc)//4]
+        require(word&0xffe0fc00==0xf8200000 and (word>>16)&31==8 and word&31==8,'wrong ticket RMW')
+        def fetch(t,w=word,first=ins.address==rmw[0].address):
+            agrees(t,getattr(t.regs,f'x{(w>>5)&31}'),counter,'wrong shared ticket counter')
+            agrees(t,t.regs.x8,1,'ticket increment')
+            t.regs.x8 = ticket if first else next_ticket
+        env.project.hook(ins.address,fetch,length=4)
+    # The acquire reads an unpublished cell. The initializer proof covers the claim and release.
+    for ins in code:
+        if ins.mnemonic not in ('ldapr','ldapur'):
+            continue
+        w = words[(ins.address-pc)//4]
+        if ins.mnemonic=='ldapr':
+            require(w&0xfffffc00==0xf8bfc000,'unexpected LDAPR encoding')
+            disp = 0
+        else:
+            require(w&0xffe00c00==0xd9400000,'unexpected LDAPUR encoding')
+            disp = ((w>>12&511)^256)-256
+        def acquire(t,w=w,disp=disp):
+            col = t.globals['events'].count('publish')
+            agrees(t,getattr(t.regs,f'x{(w>>5)&31}')+disp,cell+col*(n+8)+(0 if n==24 else n),'wrong Once flag address')
+            require(t.globals['events'][-1:]==('node',),'acquire before node')
+            t.globals['events'] += ('acquire',)
+            setattr(t.regs,f'x{w&31}',3)
+        env.project.hook(ins.address,acquire,length=4)
+    s.globals['events'] = ()
+    head = next(i.address for i in code if i.address>rmw[1].address and i.mnemonic=='ldr' and i.op_str.endswith(', #8]'))
+    prf = env.fun(f'4hash11thash_shortKj{n:x}_EB4_'.encode(),b'6slhdsa')[0]
+    values = [blob('digest',n) for _ in range(cutoff+1)] if small else [value]
+    def walk(origin,stops):
+        todo,ends = [(origin,0)],[]
+        while todo:
+            t,i = todo.pop()
+            if i and t.addr in stops:
+                t.globals['trace_tail'] = False
+                ends.append(t)
+                continue
+            require(i<500,'unbounded ticket path')
+            col = t.globals['events'].count('publish')
+            if t.addr==producer:
+                agrees(t,t.regs.x0,sk,'worker secret seed')
+                if small:
+                    require(1<=col<=cutoff,'wrong FORS node count')
+                    h = col-1
+                    expected_index = (tree << (a-h))+(c.LShR(digit,h)^1)
+                    agrees(t,t.regs.x2,h,'small tree height')
+                else:
+                    expected_index = (c.LShR(leaf,height)^1) if xmss else index
+                    agrees(t,t.regs.x2,height.zero_extend(32),'worker node height')
+                agrees(t,t.regs.x1,expected_index.zero_extend(32),'worker node index')
+                agrees(t,t.regs.x3,seed,'worker public seed context')
+                agrees(t,load(t,t.regs.x4,32),addr,'worker tree address')
+                out = integer(t,t.regs.x8)
+                require(integer(t,t.regs.sp)<=out<=STACK-n,'node result outside worker frame')
+                wrbytes(t,out,values[col])
+                t.globals['events'] += ('node',)
+                return_call(t)
+                todo.append((t,i+1))
+            elif small and t.addr==prf:
+                require(not t.globals['events'],'wrong FORS secret call order')
+                agrees(t,t.regs.x0,seed,'FORS PRF seed context')
+                agrees(t,t.regs.x2,sk,'FORS PRF secret seed')
+                agrees(t,t.regs.x3,n,'FORS PRF input length')
+                address = c.Concat(addr.get_bytes(0,12),c.BVV(6,32).reversed,addr.get_bytes(16,4),
+                                   c.BVV(0,32),((tree<<a)+digit).reversed)
+                agrees(t,load(t,t.regs.x1,28),address,'FORS secret address')
+                out = integer(t,t.regs.x8)
+                require(integer(t,t.regs.sp)<=out<=STACK-n,'secret result outside frame')
+                wrbytes(t,out,values[0])
+                t.globals['events'] += ('node',)
+                return_call(t)
+                todo.append((t,i+1))
+            elif t.addr==init:
+                agrees(t,t.regs.x0,cell+col*(n+8),'worker published to wrong cell')
+                p = integer(t,t.regs.x1)
+                require(integer(t,t.regs.sp)<=p<=STACK-1-n,'option outside worker frame')
+                agrees(t,load(t,p,n+1),c.Concat(c.BVV(1,8),values[col]),'worker publication payload')
+                put(t,p,0,1)
+                t.globals['events'] += ('publish',)
+                return_call(t)
+                todo.append((t,i+1))
+            else:
+                require(pc<=t.addr<pc+4*len(words),'unexpected worker call')
+                nx = env.project.factory.successors(t,extra_stop_points=stops)
+                require(nx.flat_successors and not nx.unconstrained_successors,'unresolved worker branch')
+                todo.extend((kid,i+1) for kid in nx.flat_successors)
+        return ends
+    ins = tuple(s.solver.constraints)
+    entry = walk(s,{head,RETURN})
+    require(len(entry)==2,'incomplete ticket entry')
+    require(not c.Solver().satisfiable(extra_constraints=[*ins,~c.Or(*(c.And(*t.solver.constraints) for t in entry))]),'restricted ticket domain')
+    exhausted, = [t for t in entry if t.addr==RETURN]
+    body, = [t for t in entry if t.addr==head]
+    agrees(exhausted,c.UGE(ticket,length),True,'valid ticket skipped')
+    agrees(body,c.ULT(ticket,length),True,'invalid ticket accepted')
+    agrees(exhausted,exhausted.regs.sp,STACK,'worker return frame')
+    for j,v in enumerate(stack_saved,18):
+        agrees(exhausted,getattr(exhausted.regs,f'x{j}'),v,'worker return register')
+    for j,v in enumerate(vector_saved,8):
+        agrees(exhausted,getattr(exhausted.regs,f'q{j}')[63:0],v,'worker return SIMD')
+    template = body.copy()
+    live = trace_reads(body)
+    ends = walk(body,{head,RETURN})
+    require(len(ends)==2,'incomplete worker recurrence')
+    require(not c.Solver().satisfiable(extra_constraints=[*template.solver.constraints,
+            ~c.Or(*(c.And(*t.solver.constraints) for t in ends))]),'restricted worker job inputs')
+    for t in ends:
+        require(t.globals['events']==('node','acquire','publish')*len(values),'incomplete worker job')
+        agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
+        if t.addr==RETURN:
+            agrees(t,t.regs.sp,STACK,'worker exit after last job')
+            for j,v in enumerate(stack_saved,18):
+                agrees(t,getattr(t.regs,f'x{j}'),v,'worker final register')
+            for j,v in enumerate(vector_saved,8):
+                agrees(t,getattr(t.regs,f'q{j}')[63:0],v,'worker final SIMD')
+    recurrent, = [t for t in ends if t.addr==head]
+    return template,recurrent,live,{ticket.hash():next_ticket}
+
+
+def verify(environment,geometries):
+    arms = [check_arm(environment(),False),check_arm(environment(),True)]
+    arms.extend(check_arm(environment(),False,geometry) for geometry in geometries)
+    # The next claim can select any job, even one that reads different captures.
+    live = set.union(*(reads for _,_,reads,_ in arms))
+    for entry,recurrent,_,replace in arms:
+        check_backedge(recurrent,entry,live,set(),replace)
