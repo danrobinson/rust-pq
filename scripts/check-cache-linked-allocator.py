@@ -84,7 +84,19 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted changed SIMD checksum bias')
+    import cache_packed_keccak
     import cache_single
+    cache_packed_keccak.verify(image)
+    packed_pc,packed_code = image.function(b'4sha37permute')
+    shift = next(i for i,w in enumerate(packed_code) if w&0xffe00000==0xce800000)
+    mutated = replace_word(packed_pc+4*shift,packed_code[shift]^(1<<10))
+    try:
+        cache_packed_keccak.verify(mutated)
+    except ValueError as exc:
+        if 'packed permutation output differs' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted an incorrect packed Keccak rotation')
     from bulk import decode as decode_bulk
     from check import certificate
     from absorb import verify as check_absorb
@@ -115,8 +127,13 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted a shortened Keccak permutation')
+    from cache_packed_hash import verify as check_packed_hash
+    from signer_inventory import import_stubs
+    imports = import_stubs(image,snapshot)
     from cache_wots_sign import verify as check_wots_driver
     for width in (16,24,32):
+        for kind in ('short','pair','secrets'):
+            check_packed_hash(project,image,imports,width,kind)
         check_wots_driver(project,image,width)
         if width==16:
             signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')

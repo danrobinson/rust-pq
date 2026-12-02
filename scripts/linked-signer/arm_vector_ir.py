@@ -21,18 +21,20 @@ for high in (64, 96):
     irop.operations.setdefault(f"Iop_ZeroHI{high}ofV128", ZeroHigh(high))
 
 
-class Reverse8sIn32:
-    """AArch64 REV32 byte order within each 32-bit word of a vector."""
-
+class ReverseBytes:
+    """Reverse the bytes independently within each REV32 or REV64 group."""
     _float = False
 
-    @staticmethod
-    def calculate(value):
-        require(value.size() == 128, "wrong REV32 operand")
-        return c.Concat(*(word.reversed for word in value.chop(32)))
+    def __init__(self, width):
+        self.width = width
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong byte-reversal operand")
+        return c.Concat(*(word.reversed for word in value.chop(self.width)))
 
 
-irop.operations.setdefault("Iop_Reverse8sIn32_x4", Reverse8sIn32())
+for width in (32, 64):
+    irop.operations.setdefault(f"Iop_Reverse8sIn{width}_x{128//width}", ReverseBytes(width))
 
 
 class UnsignedLaneShift:

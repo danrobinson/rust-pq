@@ -73,6 +73,7 @@ def vector_operations():
     check("ZeroHI64ofV128", c.Concat(c.BVV(0, 64), value[63:0]))
     check("ZeroHI96ofV128", c.Concat(c.BVV(0, 96), value[31:0]))
     check("Reverse8sIn32_x4", c.Concat(*(value.get_byte(i ^ 3) for i in range(16))))
+    check("Reverse8sIn64_x2", c.Concat(*(value.get_byte(i ^ 7) for i in range(16))))
     for width in (16, 32, 64):
         # Enumerate bits in the *result* and index the original 128-bit input.
         half = width // 2
