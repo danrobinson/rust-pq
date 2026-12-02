@@ -4,7 +4,7 @@ import Parallel.CacheArmSampleTrace
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
 
 open Aeneas Aeneas.Std ParallelCached ParallelCached.ArmCoherence ParallelCached.ArmReadback
-open ParallelCached.ArmWorkerPath ParallelPool.Borrow
+open ParallelCached.ArmWorkerPath ParallelPool.Borrow ParallelPool.Lease
 
 /-- Register the exact location and the retiring thread of a published store.
     This is required only for stores to the returned cell arrays. -/
@@ -18,17 +18,18 @@ private abbrev publicationStore {E : Type} {model : RC11.Events E} (p : Projecti
     and counter observations. The resulting record retains the given
     reads-from choices, returned values, and allocation addresses. -/
 theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
-    {jobs : TypedPlan N} {admitted : Nat → Nat → Prop} {trace : Nat → State N} {last : Nat} {initialBytes : Nat → Option U8}
+    {jobs : TypedPlan N} {admitted : Nat → Nat → Prop} {trace : Nat → State N} {initialBytes : Nat → Option U8}
     {log : Nat → Issued N}
     (issued : Issued.Classified log jobs out xmss fors trace admitted) (geometry : ArrayGeometry xmss fors out)
-    {E A : Type} (g : ArmCoherence.Execution E A) (obs : SampleTrace out xmss fors last g)
+    (records : (k : Nat) → Worker.DispatchRecord k) (j : Nat) (co : Coherent (fun k => (records k).epoch))
+    (guard : ReturnLog records j (fun t => (trace t).frames) .returned)
+    {E A : Type} (g : ArmCoherence.Execution E A) (obs : SampleTrace out xmss fors (records j).time g)
     (facts : Issued.CellEvents obs.samples issued initialBytes) (p : Projection obs.model) {a : A} {n count : Nat}
     (ns : Numbering g a n) (s : EpochSlices n count) {e : Fin count}
     (value : E → BitVec 64) (c : ClosedGuard g ns s p.toEvents value e)
     (joined : JoinedSlice s e c.src) (legal : ArmCoherence.Legal g) (normal : value (ns.event g c.src) = 0)
     (aligned : ∀ i, s.origin e i = e) (one : s.workers e = 1)
-    (epochs : (j : Nat) → Epoch j) (j : Nat) (co : Coherent epochs)
-    (size : (epochs j).workers = s.workers e) (zero : (epochs j).counter.seen.count = 0)
+    (size : (records j).workers = s.workers e)
     (active : ∀ i, g.lse (ns.event g (s.updateIndex e i)))
     (effect : ∀ i, let w := ns.event g (s.updateIndex e i); let old := value (g.source (g.half w))
       value w = if s.flag e i then old ||| 1 else old + -(2 : BitVec 64))
@@ -41,10 +42,10 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
     (guardReturn : obs.model.po c.join obs.callerReturn)
     (flags : ∀ i (hi : i < xmss+fors), obs.model.po obs.callerReturn (obs.flag ⟨i,hi⟩))
     (bytes : ∀ i (hi : i < xmss+fors), ∀ k, obs.model.po obs.callerReturn (obs.byte ⟨i,hi⟩ k))
-    (flagStore : ∀ i < xmss+fors, ∀ t < last, let addr := out.flagAddress xmss i
+    (flagStore : ∀ i < xmss+fors, ∀ t < (records j).time, let addr := out.flagAddress xmss i
       FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr 0 →
         publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
-    (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < last, let addr := out.payloadByte xmss i k.val
+    (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < (records j).time, let addr := out.payloadByte xmss i k.val
       ∀ a site word v off len, log t = .store a i site word v →
         (issued.text site.1).bind (fun op => ParallelCached.CopyProgram.armStoreRow op site.2) = some (off,len) → off ≤ k.val → k.val < off+len →
         publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
@@ -55,10 +56,10 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
       p.read r ∧ p.mem r ∧ ∀ t, (obs.location (out.payloadByte xmss i k.val)).modified t →
         p.sameLoc ((obs.location (out.payloadByte xmss i k.val)).event t) r)
     :
-    ∃ mem : MemoryReadback jobs out xmss fors (.claimed epochs j) co (fun t => ((trace t).view jobs).erase) admitted last initialBytes (Issued.image log out xmss issued.code),
+    ∃ mem : MemoryReadback jobs out xmss fors (.claimed (fun k => (records k).epoch) j) co (fun t => ((trace t).view jobs).erase) admitted (records j).time initialBytes (Issued.image log out xmss issued.code),
       mem.toPhysicalReads.toReadSamples = obs.samples := by
   obtain ⟨epoch,binding,before,after⟩ :=
-    joined.epoch_memory g ns s p value c legal normal aligned one epochs j co size zero active effect (fun i => ⟨readHalf i,rfl⟩) pairs dec acq
+    joined.epoch_memory g ns s p value c legal normal aligned one (fun k => (records k).epoch) j co size ((records j).success guard.exit guard.notUnwinding).zero active effect (fun i => ⟨readHalf i,rfl⟩) pairs dec acq
   let visibility := Visibility.arm p binding
   refine ⟨{ toPhysicalReads := obs.samples.physical issued.program geometry (facts.captured geometry).sampleValues, epoch := epoch, visibility := visibility,
             flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }, rfl⟩
