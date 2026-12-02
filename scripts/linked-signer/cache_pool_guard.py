@@ -79,6 +79,31 @@ def verify(image,root):
     source.append(cert('observedLow',[(9,10),(31,10),(90,91)],[11,12,19]))
     source.append(cert('clearedBeforeRelease',[(11,12)],[19]))
     source.append(cert('releasedBeforeReturn',[(12,13)],[19]))
+    # Each invocation consumes its guard exactly once on normal return, and
+    # never twice on any prefix (including failure after clearing busy).
+    graph_edges = [(a,b) for a,dests in edges.items() for b in dests]
+    states,todo = set(),[(pc,0)]
+    while todo:
+        at,count = todo.pop()
+        if (at,count) in states:
+            continue
+        require(count<=1,'pool guard released busy twice')
+        states.add((at,count))
+        todo.extend((dst,count+int(at==pc+12*4)) for dst in edges[at])
+    def pairs(values):
+        return '['+','.join(f'({a},{b})' for a,b in values)+']'
+    source.extend([f'private def guardEdges : List (Nat × Nat) := {pairs(graph_edges)}',
+        f'private def guardStates : List (Nat × Nat) := {pairs(sorted(states))}',
+        f'private theorem guardChecked : countCertificate guardEdges guardStates {pc+12*4} {pc} = true := by decide',
+        f'theorem guardAtMostOnce (run : Counted guardEdges {pc+12*4} {pc} ip n) : n ≤ 1 := (counted_at_most_once guardChecked run).2',
+        f'theorem guardExactlyOnce (run : Counted guardEdges {pc+12*4} {pc} {pc+19*4} n) : n = 1 := by',
+        '  have member := (counted_at_most_once guardChecked run).1',
+        '  have bound := (counted_at_most_once guardChecked run).2',
+        '  have nonzero : n ≠ 0 := by',
+        '    intro eq',
+        '    subst n',
+        f'    exact (by decide : ({pc+19*4},0) ∉ guardStates) member',
+        '  omega'])
     normal = edges.copy()
     # Without an existing panic the std query returns true, so the helper
     # panic path invokes panic_fmt. A normally returning call must observe zero.
