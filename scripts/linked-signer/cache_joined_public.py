@@ -1,0 +1,189 @@
+"""Carry a public immutable cache call across the linked parallel signer."""
+from dataclasses import dataclass
+
+from cache_public_digest import replay as replay_digest
+from wots_chains import KEY,RESULT,RETURN,STACK,agrees,angr,blob,c,integer,load,put,require,return_call,unsigned,wrbytes
+
+
+@dataclass
+class PublicCall:
+    start: int
+    end: int
+    stack: int
+    saved: dict
+    digest: int
+    capacity: object
+
+    def finish(self,env,t,signature,size,parts):
+        free = env.fun(b'___rust_dealloc',b'___rustc')[0]
+        freed = False
+        def access(st,event):
+            at = integer(st,getattr(st.inspect,event+'_address'))
+            width = integer(st,getattr(st.inspect,event+'_length'))
+            require(STACK<=at and at+width<=self.stack or RESULT<=at and at+width<=RESULT+24,
+                    'public continuation escaped its frame or return descriptor')
+        guards = []
+        for event in ('mem_read','mem_write'):
+            bp = t.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:access(st,e))
+            guards.append((event,bp))
+        for _ in range(24):
+            if t.addr==RETURN:
+                require(freed,'public signing leaked its digest')
+                for event,bp in guards:
+                    t.inspect.remove_breakpoint(event,bp=bp)
+                agrees(t,t.regs.sp,self.stack,'public signature return SP')
+                for name,value in self.saved.items():
+                    agrees(t,getattr(t.regs,name),value,'public signature return '+name)
+                for j,value in enumerate((size,signature,size)):
+                    agrees(t,unsigned(t,RESULT+8*j),value,'joined public signature descriptor')
+                offset = 0
+                for part in parts:
+                    length = part.size()//8
+                    agrees(t,load(t,signature+offset,length),part,'joined public signature bytes')
+                    offset += length
+                require(offset==size,'incomplete public signature readback')
+                return
+            if t.addr==free:
+                require(not freed and self.digest!=signature,'wrong public digest ownership')
+                for j,arg in enumerate((self.digest,self.capacity,1)):
+                    agrees(t,getattr(t.regs,f'x{j}'),arg,'public digest release after signing')
+                freed = True
+                return_call(t)
+            else:
+                require(self.start<=t.addr<self.end,'public signature missed its caller continuation')
+                nx = env.project.factory.successors(t)
+                require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous public return')
+                t = nx.flat_successors[0]
+        raise ValueError('public signature did not return')
+
+
+def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomizer,digest,cache_root):
+    n = env.n
+    h,d,hp,a,k = geometry
+    m = digest.size()//8
+    cache,key,msg,ctx,rnd,entries = [KEY+0xb00000+i*65536 for i in range(6)]
+    wrapper,end = env.fun(f'12TopTreeCacheKj{n:x}_E4signB4_'.encode(),b'5cache')
+    compatibility,compat_end = env.fun(f'12TopTreeCacheKj{n:x}_E17assert_compatibleB4_'.encode(),b'5cache')
+    pure = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),b'9shake_ops' if shake else b'8sha2_ops')[0]
+    first = int.from_bytes(env.image.read(b'__text',wrapper,4),'little')
+    require(first&0xffc003ff==0xd10003ff,'public frame is not a fixed SP subtraction')
+    stack = STACK+((first>>10)&4095)
+    t = env.blank(wrapper)
+    t.regs.sp = stack
+    saved = {name:getattr(t.regs,name) for name in
+             (*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
+    msglen = blob('joined_public_message_length',8)
+    ctxlen = blob('joined_public_context_length',1).zero_extend(56)
+    for j,v in enumerate((cache,params,msg,msglen,ctx,ctxlen,key,4*n)):
+        setattr(t.regs,f'x{j}',v)
+    t.regs.x8 = RESULT
+    put(t,stack,rnd,8)
+    keys = (secret,blob('joined_sk_prf',n),public,blob('joined_pk_root',n))
+    wrbytes(t,key,c.Concat(*keys))
+    nodes = (2<<hp)-1
+    put(t,params,n,8)
+    put(t,params+8,m,8)
+    for j,v in enumerate(geometry):
+        put(t,params+16+4*j,v,4)
+    cache_length = 1 if hit else c.BVS('public_cache_length',1).zero_extend(63)
+    for off,v in ((0,nodes),(8,top),(16,nodes),(24,1),(32,entries),(40,cache_length)):
+        put(t,cache+off,v,8)
+    wrbytes(t,cache+48,public)
+    put(t,cache+56+n,hp,4)
+    put(t,cache+60+n,d,4)
+    put(t,cache+n+64,int(shake),1)
+    wrbytes(t,top+(nodes-1)*n,keys[3])
+    wrbytes(t,sub+(nodes-1)*n,cache_root)
+    md = (k*a+7)//8
+    tree = digest.get_bytes(md,(h-hp+7)//8)[h-hp-1:0].zero_extend(64-h+hp)
+    target = c.LShR(tree,(d-2)*hp)
+    for off,v in ((0,nodes),(8,sub),(16,nodes),(24,target if hit else target^1)):
+        put(t,entries+off,v,8)
+    stage = 0
+    # Successful allocations are disjoint; a digest Vec may have spare capacity.
+    cap = m if shake else blob('joined_public_digest_capacity',8)
+    if not shake:
+        t.add_constraints(c.UGE(cap,m),c.ULE(cap,65536))
+    def access(st,event):
+        addr = getattr(st.inspect,event+'_address')
+        size = getattr(st.inspect,event+'_length')
+        if size is None:
+            size = getattr(st.inspect,event+'_expr').size()//8
+        width = integer(st,size)
+        at = integer(st,addr)
+        in_compat = compatibility<=st.addr<compat_end
+        ranges = [(integer(st,st.regs.sp),STACK)] if in_compat else [(STACK,stack)]
+        if in_compat and event=='mem_read':
+            ranges.append((top+(nodes-1)*n,top+nodes*n))
+        if event=='mem_read' and stage==2 and entries<=at<entries+32:
+            agrees(st,st.memory.load(cache+40,8,endness='Iend_LE',inspect=False),1,'public lookup accessed an empty table')
+            ranges.append((entries+8,entries+32))
+        if event=='mem_read':
+            ranges += [(stack,stack+8),(cache,cache+n+65),(params,params+36),(key,key+4*n),(dig,dig+m)]
+        require(any(lo<=at and at+width<=hi for lo,hi in ranges),'public signing accessed outside live inputs')
+    def guard_wrapper(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:access(t,e)))
+                for ev in ('mem_read','mem_write')]
+    guards = guard_wrapper(t)
+    pending,ends = [],[]
+    for _ in range(240):
+        if t.addr==compatibility:
+            require(stage==0,'public signer repeated compatibility')
+            for j,arg in enumerate((cache,params,key,4*n)):
+                agrees(t,getattr(t.regs,f'x{j}'),arg,'joined public compatibility arguments')
+            resume = integer(t,t.regs.lr)
+            for _ in range(90):
+                if t.addr==resume:
+                    break
+                require(compatibility<=t.addr<compat_end,'compatible key or cache rejected')
+                nx = env.project.factory.successors(t)
+                require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous compatibility')
+                t = nx.flat_successors[0]
+            require(t.addr==resume,'compatibility failed to return to public wrapper')
+            agrees(t,t.regs.sp,STACK,'joined compatibility return SP')
+            stage = 1
+        elif t.addr==pure:
+            require(stage==1,'public digest bypassed cache compatibility')
+            for j,arg in ((0,params),(4,rnd),(5,ctx),(6,ctxlen),(7,msg)):
+                agrees(t,getattr(t.regs,f'x{j}'),arg,'joined public digest arguments')
+            agrees(t,unsigned(t,t.regs.sp),msglen,'public digest message length')
+            for j in (1,2,3):
+                agrees(t,load(t,getattr(t.regs,f'x{j}'),n),keys[j],'public digest key component')
+            out = integer(t,t.regs.x8)
+            require(STACK<=out and out+n+24<=stack,'digest output outside public frame')
+            for event,bp in guards:
+                t.inspect.remove_breakpoint(event,bp=bp)
+            t = replay_digest(env,t,shake,m,KEY+0xbc0000,dig,cap,randomizer,digest)
+            guards = guard_wrapper(t)
+            stage = 2
+            domain = t.copy()
+        elif t.addr==signer:
+            require(stage==2,'public signer bypassed original digest')
+            for j,arg in ((0,params),(4,dig),(5,m),(6,top),(7,nodes)):
+                agrees(t,getattr(t.regs,f'x{j}'),arg,'public signer arguments')
+            agrees(t,t.regs.sp,STACK,'public call frame at signing')
+            agrees(t,unsigned(t,STACK),sub if hit else 0,'public selected subtree')
+            if hit:
+                agrees(t,unsigned(t,STACK+8),nodes,'public selected subtree size')
+            for j,v in enumerate((secret,public,randomizer),1):
+                agrees(t,load(t,getattr(t.regs,f'x{j}'),n),v,'public signer input bytes')
+            for event,bp in guards:
+                t.inspect.remove_breakpoint(event,bp=bp)
+            ends.append(t)
+            if pending:
+                t = pending.pop()
+                continue
+            covered = c.Or(*(c.And(*st.solver.constraints) for st in ends))
+            require(not domain.solver.satisfiable(extra_constraints=[~covered]),'public lookup excluded a digest')
+            if len(ends)>1:
+                t,_,_ = ends[0].merge(*ends[1:])
+            return t,PublicCall(wrapper,end,stack,saved,dig,cap)
+        else:
+            require(wrapper<=t.addr<end,'unexpected callee before public signing')
+            nx = env.project.factory.successors(t)
+            require(nx.flat_successors and not nx.unconstrained_successors,'unresolved public signing prefix')
+            if len(nx.flat_successors)>1:
+                require(stage==2,'unexpected branch before subtree lookup')
+                pending.extend(nx.flat_successors[1:])
+            t = nx.flat_successors[0]
+    raise ValueError('public wrapper missed the signer')

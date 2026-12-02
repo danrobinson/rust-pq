@@ -3,10 +3,11 @@ from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
 from cache_joined_fors import ForsRecovery,fors_appends
 from cache_joined_auth import auth_recovery
+from cache_joined_public import enter as enter_public
 from cache_joined_return import cached_auth,signature_return
 from cache_joined_wots import wots_append
 from cache_ticket_handoff import follow_claimed
-from wots_chains import (KEY,STACK,RESULT,agrees,angr,blob,c,integer,load,put,require,
+from wots_chains import (KEY,STACK,agrees,angr,blob,c,integer,load,put,require,
                          return_call,unsigned,wrbytes)
 
 
@@ -44,33 +45,23 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
         seed_context = compression.seed
     seedfn = env.fun(b'4hash8seed_ctx'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')[0] if not shake and n!=16 else None
     decoder = env.fun(b'4util7base_2b',b'6slhdsa')[0]
-    par,sk,pk,r,dig,top,sub,layers,indices,queue = [KEY+0xd00000+65536*j for j in range(10)]
-    s = env.blank(pc)
+    par,dig,top,sub,layers,indices,queue = [KEY+0xd00000+65536*j for j in (0,4,5,6,7,8,9)]
+    secret_seed = blob('signing_secret_seed',n)
+    randomizer = blob('signing_randomizer',n)
+    digest = blob('public_digest',m)
+    cache_root = blob('joined_penultimate_cache_root',n)
+    s,caller = enter_public(env,geometry,shake,hit,pc,par,dig,top,sub,secret_seed,public_seed,randomizer,digest,cache_root)
+    sk,pk,r = [integer(s,getattr(s.regs,f'x{j}')) for j in (1,2,3)]
+    output = integer(s,s.regs.x8)
+    resume = integer(s,s.regs.lr)
+    require(STACK<=output and output+24<=caller.stack,'public signer output outside wrapper frame')
     saved = {name:getattr(s.regs,name) for name in
              (*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
-    cache_root = blob('joined_penultimate_cache_root',n)
     root_ptr = sub+((2<<hp)-2)*n
-    if hit:
-        wrbytes(s,root_ptr,cache_root)
     workers = blob('available_threads',8)
     s.add_constraints(c.UGE(workers,2))
     if cold:
         s.add_constraints(once_state!=0)
-    for j,v in enumerate((par,sk,pk,r,dig,m,top,(2<<hp)-1)):
-        setattr(s.regs,f'x{j}',v)
-    s.regs.x8 = RESULT
-    put(s,STACK,sub if hit else 0,8)
-    put(s,STACK+8,(2<<hp)-1 if hit else 0,8)
-    put(s,par,n,8)
-    secret_seed = blob('signing_secret_seed',n)
-    wrbytes(s,sk,secret_seed)
-    randomizer = blob('signing_randomizer',n)
-    wrbytes(s,r,randomizer)
-    for i,v in enumerate(geometry):
-        put(s,par+16+4*i,v,4)
-    digest = blob('public_digest',m)
-    wrbytes(s,dig,digest)
-    wrbytes(s,pk,public_seed)
     if not cold:
         put(s,available+8,workers,8)
     digits = [digest[(m*8-1)-a*j:(m*8)-a*(j+1)].zero_extend(32-a) for j in range(k)]
@@ -162,7 +153,8 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             leaf = tree[hp-1:0].zero_extend(32-hp)
             tree = c.LShR(tree,hp)
         allocations = {p:(end-p,4 if p==indices else 8) for p,end in spans}
-        signature_return(env,resumed,pc,len(ws),allocations,signature,capacity,parts,saved)
+        returned = signature_return(env,resumed,pc,len(ws),allocations,signature,capacity,parts,saved,output,resume)
+        caller.finish(env,returned,signature,capacity,parts)
     spans = []
     def guard(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
@@ -172,7 +164,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
         valid = [(integer(st,st.regs.sp),STACK),*spans]
         if event=='mem_read':
             cp,cs = env.const
-            valid += [(cp,cp+cs),(available,available+16),(par+16,par+36),(pk,pk+n),
+            valid += [(cp,cp+cs),(available,available+16),(par+16,par+36),(pk,pk+n),(sk,sk+n),(r,r+n),
                       (dig,dig+m),(STACK,STACK+16)]
         require(any(lo<=at and at+size<=end for lo,end in valid),f'queue planner {event} outside live storage {at:#x}')
     guards = [(event,s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:guard(st,e)))

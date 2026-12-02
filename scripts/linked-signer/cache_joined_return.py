@@ -1,7 +1,7 @@
 """Replay cached siblings and normal cleanup of the parallel signature."""
 from cache_callback_join import next_instruction
 from wots_batch import READBUF
-from wots_chains import RESULT,RETURN,STACK,agrees,angr,blob,c,integer,load,require,return_call,unsigned
+from wots_chains import STACK,agrees,angr,blob,c,integer,load,require,return_call,unsigned
 
 
 def cached_auth(env,t,signer,length,base,leaf,hp,dest,temp):
@@ -60,13 +60,13 @@ def cached_auth(env,t,signer,length,base,leaf,hp,dest,temp):
     raise ValueError('incomplete cached authentication path')
 
 
-def signature_return(env,t,signer,length,allocations,signature,capacity,parts,saved):
+def signature_return(env,t,signer,length,allocations,signature,capacity,parts,saved,output,resume):
     free = env.fun(b'___rust_dealloc',b'___rustc')[0]
     frame = integer(t,t.regs.sp)
     def access(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
         size = integer(st,getattr(st.inspect,event+'_length'))
-        if frame<=at and at+size<=STACK or RESULT<=at and at+size<=RESULT+24:
+        if frame<=at and at+size<=STACK or output<=at and at+size<=output+24:
             return
         require(event=='mem_read' and any(p<=at and at+size<=p+sz for p,(sz,_) in allocations.items()),
                 f'joined signature cleanup {event} outside live storage at {at:#x}')
@@ -75,12 +75,12 @@ def signature_return(env,t,signer,length,allocations,signature,capacity,parts,sa
         bp = t.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:access(st,e))
         guards.append((event,bp))
     for _ in range(5000):
-        if t.addr==RETURN:
+        if t.addr==resume:
             require(not allocations,'joined signature returned with unreleased temporaries')
             for event,bp in guards:
                 t.inspect.remove_breakpoint(event,bp=bp)
             for i,value in enumerate((capacity,signature,capacity)):
-                agrees(t,unsigned(t,RESULT+i*8),value,'joined returned signature descriptor')
+                agrees(t,unsigned(t,output+i*8),value,'joined returned signature descriptor')
             offset = 0
             for part in parts:
                 size = part.size()//8
@@ -90,7 +90,7 @@ def signature_return(env,t,signer,length,allocations,signature,capacity,parts,sa
             agrees(t,t.regs.sp,STACK,'joined signature return SP')
             for name,value in saved.items():
                 agrees(t,getattr(t.regs,name),value,'joined signature return '+name)
-            return
+            return t
         if t.addr==free:
             ptr,size,align = [integer(t,getattr(t.regs,f'x{i}')) for i in range(3)]
             require(allocations.pop(ptr,None)==(size,align),'joined cleanup released wrong allocation')

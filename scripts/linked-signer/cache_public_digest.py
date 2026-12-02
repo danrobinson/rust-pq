@@ -1,17 +1,14 @@
 """Verify public cached signing's SHAKE transcript and both SHA-2 message routes."""
-from wots_chains import KEY,RESULT,STACK,RETURN,agrees,angr,blob,c,integer,load,put,require,return_call,wrbytes
+from wots_chains import KEY,RESULT,STACK,agrees,angr,blob,c,integer,load,put,require,return_call,wrbytes
 
 
 def verify(env,shake,m):
     n = env.n
     stem = b'5cache9shake_ops' if shake else b'5cache8sha2_ops'
-    pc,end = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),stem)
-    def fn(name,part):
-        return env.fun(name,part)[0]
+    pc,_ = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),stem)
     params,prf,seed,root,rnd,ctx,msg,framed,digest = [KEY+0x280000+j*65536 for j in range(9)]
     ctx_len = blob('valid_context_length',1).zero_extend(56)
     msg_len = blob('message_length',8)
-    total = 2+ctx_len+msg_len
     r,h = blob('prf_result',n),blob('message_digest',m)
     capacity = c.BVS('digest_capacity',63).zero_extend(1)
     s = env.blank(pc)
@@ -21,6 +18,23 @@ def verify(env,shake,m):
     s.regs.x8 = RESULT
     put(s,params+8,m,8)
     put(s,STACK,msg_len,8)
+    replay(env,s,shake,m,framed,digest,capacity,r,h)
+
+
+def replay(env,s,shake,m,framed,digest,capacity,r,h):
+    """Run pure_digest with the live caller frame, including both SHA-2 routes."""
+    n = env.n
+    stem = b'5cache9shake_ops' if shake else b'5cache8sha2_ops'
+    pc,end = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),stem)
+    require(s.addr==pc,'digest replay entered at the wrong symbol')
+    def fn(name,part):
+        return env.fun(name,part)[0]
+    params,prf,seed,root,rnd,ctx = [integer(s,getattr(s.regs,f'x{i}')) for i in range(6)]
+    ctx_len,msg = s.regs.x6,integer(s,s.regs.x7)
+    stack = integer(s,s.regs.sp)
+    result,resume = integer(s,s.regs.x8),integer(s,s.regs.lr)
+    msg_len = s.memory.load(stack,8,endness='Iend_LE')
+    total = 2+ctx_len+msg_len
     s.globals['calls'] = ()
     saved = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     def access(st,ev):
@@ -28,12 +42,12 @@ def verify(env,shake,m):
         k = getattr(st.inspect,ev+'_length')
         if k is None:
             k = getattr(st.inspect,ev+'_expr').size()//8
-        ranges = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+n+24),(digest,digest+m)]
+        ranges = [(integer(st,st.regs.sp),stack),(result,result+n+24),(digest,digest+m)]
         if ev=='mem_read':
-            ranges.extend(((params+8,params+16),(STACK,STACK+8)))
+            ranges.extend(((params+8,params+16),(stack,stack+8)))
         require(any(a<=p and p+k<=b for a,b in ranges),'digest caller escaped live storage')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e)))
+              for ev in ('mem_read','mem_write')]
     if shake:
         calls = {fn(b'6Sponge6absorb',b'8shake256'):'absorb',fn(b'6Sponge6finish',b'8shake256'):'finish'}
         for suffix,label in ((b'___rust_alloc_zeroed','allocate'),(b'___rust_no_alloc_shim_is_unstable_v2','shim')):
@@ -49,7 +63,7 @@ def verify(env,shake,m):
         calls[drop] = 'drop'
     def local(st,v,k):
         p = integer(st,v)
-        require(integer(st,st.regs.sp)<=p and p+k<=STACK,'hash argument outside digest frame')
+        require(integer(st,st.regs.sp)<=p and p+k<=stack,'hash argument outside digest frame')
         return p
     def args(st,vs):
         for j,v in enumerate(vs):
@@ -65,20 +79,22 @@ def verify(env,shake,m):
         st,i = todo.pop()
         require(i<240,'digest replay did not return')
         seq = st.globals['calls']
-        if st.addr==RETURN:
+        if st.addr==resume:
             if shake:
                 require(seq==('absorb',)*5+('finish',)+('absorb',)*6+('shim','allocate','finish'),
                         'incomplete SHAKE message transcript')
             else:
                 require(seq in (('frame','prf','hash','drop'),('seg_prf','seg_hash')),'wrong SHA-2 digest route')
                 agrees(st,c.ULT(msg_len,1024),seq[0]=='frame','SHA-2 message boundary')
-            agrees(st,load(st,RESULT,n),r,'returned randomizer')
-            agrees(st,load(st,RESULT+n,24),c.Concat(c.BVV(m,64).reversed if shake else capacity.reversed,
+            agrees(st,load(st,result,n),r,'returned randomizer')
+            agrees(st,load(st,result+n,24),c.Concat(c.BVV(m,64).reversed if shake else capacity.reversed,
                     c.BVV(digest,64).reversed,c.BVV(m,64).reversed),'returned digest descriptor')
             agrees(st,load(st,digest,m),h,'returned digest allocation')
-            agrees(st,st.regs.sp,STACK,'digest return frame')
+            agrees(st,st.regs.sp,stack,'digest return frame')
             for j,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'digest return register')
+            for ev,bp in guards:
+                st.inspect.remove_breakpoint(ev,bp=bp)
             ends.append(st)
             continue
         name = calls.get(st.addr)
@@ -102,7 +118,7 @@ def verify(env,shake,m):
                     (params,None,seed,root,ctx,ctx_len,msg,msg_len))
             agrees(st,load(st,local(st,st.regs.x1,n),n),r,'SHA-2 H_msg randomizer')
             dst = integer(st,st.regs.x8)
-            if dst!=RESULT+n:
+            if dst!=result+n:
                 local(st,dst,24)
             output_vec(st,dst,capacity)
         elif name=='drop':
@@ -143,3 +159,7 @@ def verify(env,shake,m):
     full.add(init)
     require(not full.satisfiable(extra_constraints=[~c.Or(*(c.And(*st.solver.constraints) for st in ends))]),
             'restricted cached digest inputs')
+    if len(ends)==1:
+        return ends[0]
+    merged,_,_ = ends[0].merge(*ends[1:])
+    return merged

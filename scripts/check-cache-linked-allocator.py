@@ -499,12 +499,14 @@ def batch_worker_dispatch(snapshot,width):
     producer = ImageEnv(snapshot,image,width)
     if width==16:
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
-        for index,original,replacement,diagnostic in (
-            (652,0x3ca86940,0x3ca86941,'wrong signature FORS digest'),  # Store Q1 instead of Q0.
-            (1024,0xf9000274,0xf900027f,'joined returned signature descriptor'),  # Store XZR, losing capacity.
+        public,public_words = image.function(b'12TopTreeCacheKj10_E4signB4_',b'5cache')
+        for start,body,index,original,replacement,diagnostic in (
+            (pc,words,652,0x3ca86940,0x3ca86941,'wrong signature FORS digest'),  # Store Q1 instead of Q0.
+            (pc,words,1024,0xf9000274,0xf900027f,'joined returned signature descriptor'),  # Store XZR, losing capacity.
+            (public,public_words,154,0xf9000a68,0xf9000a7f,'joined public signature descriptor'),
         ):
-            require(words[index]==original,'unexpected joined signature store')
-            mutant = replace_word(image,pc+index*4,replacement)
+            require(body[index]==original,'unexpected joined signature store')
+            mutant = replace_word(image,start+index*4,replacement)
             contract = check_publication(mutant,snapshot,ROOT,(width,))[width]
             try:
                 check_native_plan(ImageEnv(snapshot,mutant,width),(66,22,3,6,33),False,False,imports,
