@@ -45,22 +45,25 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
     backing = [blob('xmss_node',n) for _ in range(nodes)]
     ctx = pk if shake else None
     context = blob('seed_context',96+n)
-    if not shake and n==16:
-        sh = SeedCompression(seed)
-        sh.install(env.project,entry,words[:acq])
-        context = sh.seed
     num_chunks = (leaves+chunk-1)//chunk if chunk else 0
     threads = blob('available_threads',8)
     workers = c.If(c.ULT(threads,leaves//4),threads,c.BVV(leaves//4,64))
     s = env.blank(entry) if caller is None else caller
     if caller is not None:
-        require(shake and hp<4 and chunk==0 and s.addr==entry and allocation is not None,
+        require(hp<4 and chunk==0 and s.addr==entry and allocation is not None,
                 'unexpected live cache tree builder')
         buf = allocation
         sk,pk = [integer(s,getattr(s.regs,f'x{i}')) for i in (3,4)]
         secret,seed,layer,tree = load(s,sk,n),load(s,pk,n),s.regs.w1,s.regs.x2
         agrees(s,s.regs.x0,hp,'live cache tree height')
-        ctx = pk
+        ctx = pk if shake else None
+    if not shake and n==16:
+        sh = SeedCompression(seed)
+        prefix_sites = range(entry,entry+4*acq,4)
+        require(not any(env.project.is_hooked(at) for at in prefix_sites),'unexpected SHA-2 builder prefix hook')
+        sh.install(env.project,entry,words[:acq])
+        prefix_hooks = [at for at in prefix_sites if env.project.is_hooked(at)]
+        context = sh.seed
     if hp>=4:
         if chunk:
             choices = [w for w in range(2,leaves//4+1) if max(4,leaves//(4*w))==chunk]
@@ -96,6 +99,13 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
         return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:guard(t,e)))
                 for ev in ('mem_read','mem_write')]
     guards = watch(s)
+    def replay(call,*args,**kwargs):
+        nonlocal s,guards
+        for ev,bp in guards:
+            s.inspect.remove_breakpoint(ev,bp=bp)
+        s,value = call(*args,**kwargs)
+        guards = watch(s)
+        return value
     def args(actual,expected):
         for arg,v in zip(actual,expected):
             if v is not None:
@@ -132,6 +142,9 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
                     'cache tree builder restricted its inputs')
             for ev,bp in guards:
                 s.inspect.remove_breakpoint(ev,bp=bp)
+            if not shake and n==16:
+                for address in prefix_hooks:
+                    env.project.unhook(address)
             return s,backing
         if at==checkpoint:
             # Normalize only after checking the actual division and max result.
@@ -140,6 +153,10 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
         if at==seedfn:
             args(x,[pk])
             ctx = integer(s,x[8])
+            if caller is not None:
+                from sha2_tree_hash import replay_seed
+                context = replay(replay_seed,env,s,seed)
+                continue
             wrbytes(s,ctx,context)
             return_call(s)
         elif at==shim:
@@ -209,6 +226,11 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
                 args(x,[sk])
                 check_ctx(x[1])
                 agrees(s,load(s,x[2],28),addr(kp=written),'cache WOTS address')
+                if caller is not None:
+                    from cache_sha2_tree_batch import verify as build_leaf
+                    backing[written] = replay(build_leaf,env,0,zero,caller=s)
+                    written += 1
+                    continue
                 wrbytes(s,x[8],backing[written])
                 written += 1
             return_call(s)
@@ -218,6 +240,10 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
             agrees(s,load(s,x[2],28),addr(kp=written),'cache endpoint address')
             scratch = integer(s,x[3])
             agrees(s,load(s,scratch,total),0,'cache WOTS frame initialization')
+            if caller is not None:
+                from cache_sha2_endpoints import verify as endpoints
+                wots_values, = replay(endpoints,env,env.path,1,caller=s)
+                continue
             wots_values = blob('endpoints',payload)
             for i in range(0,payload,n):
                 wrbytes(s,scratch+22+i,wots_values.get_bytes(i,n))
@@ -227,6 +253,15 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
             check_ctx(x[1])
             agrees(s,load(s,x[2],28),addr(kp=written),'cache WOTS public key address')
             agrees(s,load(s,x[3],total),c.Concat(c.BVV(0,176),wots_values,c.BVV(0,(total-22-payload)*8)),'cache WOTS endpoint frame')
+            if caller is not None:
+                from cache_wots_compress import replay_digest
+                size = 22+payload
+                header = c.Concat(layer[7:0],tree,c.BVV(1,8),c.BVV(written,32),c.BVV(0,64))
+                pad = b'\x80'+bytes(total-size-3)+((128+size)*8).to_bytes(2,'big')
+                backing[written] = replay(replay_digest,env,s,c.Concat(header,wots_values,c.BVV(pad)))
+                wots_values = None
+                written += 1
+                continue
             wrbytes(s,x[0],backing[written])
             wots_values = None
             written += 1
@@ -255,10 +290,16 @@ def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
                 agrees(s,load(s,x[1],28),addr(2,h=z,idx=pos),'cache SHA-2 parent address')
                 for i in range(2):
                     agrees(s,load(s,x[2+i],n),backing[prev+2*pos+i],'cache SHA-2 child')
-                wrbytes(s,x[8],backing[cur+pos])
+                if caller is not None:
+                    from sha2_tree_hash import replay_tweak
+                    backing[cur+pos] = replay(replay_tweak,env,s,'pair')
+                else:
+                    wrbytes(s,x[8],backing[cur+pos])
                 pos += 1
                 if pos==count:
                     z,pos = z+1,0
+                if caller is not None:
+                    continue
             return_call(s)
         elif at in env.stubs:
             env.library(s,max_size=max(8192,leaves*n))

@@ -3,7 +3,7 @@ from wots_chains import (KEY,RESULT,RETURN,STACK,agrees,angr,blob,c,integer,load
                          require,return_call,unsigned,wrbytes)
 
 
-def verify(env,d,hp,*,generated=None):
+def verify(env,d,hp,*,generated=None,shake=True):
     n = env.n
     pc,end = env.fun(b'17keygen_with_cache'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa5cache')
     builders = {env.fun(b'15build_xmss_tree'+env.suffix,part)[0]:i
@@ -21,10 +21,13 @@ def verify(env,d,hp,*,generated=None):
         require(hp<4,'live keygen requires a serial tree builder')
         par,result,sk,nodes,data,digest_size,geometry = generated
         require(geometry[1:3]==(d,hp),'keygen and signer parameter sets differ')
+        regions = ((par,36),(seeds,3*n),(sk,4*n),(pk,2*n),(result,72+n),(nodes,size*n))
+        require(all(a+length<=b or b+extent<=a for j,(a,length) in enumerate(regions)
+                    for b,extent in regions[j+1:]),'generated key or cache storage overlaps')
         put(s,par+8,digest_size,8)
         for i,component in enumerate(geometry):
             put(s,par+16+4*i,component,4)
-        family = c.BVV(1,64)
+        family = c.BVV(int(shake),64)
         widths = [c.BVV(w,64) for w in (n,3*n,4*n,2*n)]
         cap = c.BVV(size,64)
     s.add_constraints(c.UGE(cap,size),c.ULE(cap,((1<<63)-1)//n))
@@ -100,7 +103,7 @@ def verify(env,d,hp,*,generated=None):
                 from cache_tree_builder import verify as build
                 for ev,bp in guards:
                     st.inspect.remove_breakpoint(ev,bp=bp)
-                st,tree = build(env,hp,True,0,env.zero,caller=st,allocation=nodes)
+                st,tree = build(env,hp,shake,0,env.zero,caller=st,allocation=nodes)
                 root = tree[-1]
                 guards = watch(st)
             else:
