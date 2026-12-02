@@ -1,0 +1,150 @@
+import Parallel.CacheAppleCompletedLayers
+
+open Aeneas Aeneas.Std Result
+namespace CacheopsRust.cache.parallelSign
+open slhdsa ParallelCached ParallelCachedRead ParallelCached.Tickets
+
+/-- The source planner supplies the same byte-valued jobs later named in
+    the physical return. Capacity includes all final failed ticket claims. -/
+def SourcePlan (jobs : TypedPlan N) (total : Nat) (value : Nat → Spec.Bytes) : Prop :=
+  BoundedQueue jobs ∧ ∃ plan : List (List Nat),
+    plan.flatten.Perm (List.range total) ∧
+      jobs.map (List.map byteEntry)=plan.map (List.map fun i => (i,value i))
+
+namespace sha2Plan
+
+theorem source_plan {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (addr : address.Adrs) (tree : U64) (leaf : U32) (leafBound : leaf.val<2^p.hp.val)
+    (hit : Option (List Spec.Bytes)) (active cap stride : Usize) (cut : U32)
+    (levels : activeLayers (paramsS (toSlhParams p)) hit=active.val)
+    (split : cut.val≤p.a.val) (strideEq : stride.val=p.a.val+1) (digits : Slice U32)
+    (count : digits.length=p.k.val)
+    (decoded : ∀ t<digits.length, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!) :
+    let base := active.val*p.hp.val
+    let value := desired (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val) (bytes seed.pk_seed.val)
+      (adrsS (toSlhAdrs addr)) tree.val leaf.val hit
+    (do let layers ← build_layers p tree leaf
+        let jobs ← build p active cap stride cut digits
+        ok (layers,jobs)) ⦃ (layers,jobs) => ∀ sorted : List (U64 × Job), sorted.Perm jobs.val →
+      traces (ticket p layers sk seed addr stride base) sorted ⦃ physical =>
+        SourcePlan physical (base+p.k.val*(1+p.a.val)) value ⦄ ⦄ := by
+  intro base value
+  have depth : active.val≤p.d.val := levels ▸ Nat.sub_le _ _
+  have bounded (i) (live : i<digits.length) : digits.val[i]!.val<2^p.a.val := by
+    rw [decoded i live];exact Spec.base2b_getElem!_lt _ _ _ _ (count ▸ live)
+  step with layer_table p pn.valid.hp_le tree leaf as ⟨layers,table⟩
+  step with sorted_ownership p pn active cap stride cut digits depth split strideEq count bounded as ⟨jobs,entries,geometry⟩
+  intro sorted perm
+  let slotList := fun row => slots base p.a.val (view row)
+  apply WP.spec_mono (traces_spec _ slotList value sorted (fun (w,job) live =>
+    ticket_writes p pn md sk seed hs addr tree leaf leafBound layers table active.val cut.val depth split hit
+      levels stride strideEq digits count decoded w job (sorted_ticket split entries perm live)))
+  intro physical packed
+  let plan := sorted.map slotList
+  have cover : plan.flatten.Perm (List.range (base+p.k.val*(1+p.a.val))) := by
+    simpa [plan,slotList,List.flatMap_def,base,Nat.add_comm 1] using geometry sorted perm
+  refine ⟨checked_queue_bound physical plan value _ packed cover ?_ ?_,plan,cover,packed⟩
+  · intro row mem
+    obtain ⟨job,_,rfl⟩ := List.mem_map.mp mem
+    dsimp only [slotList]
+    cases view job <;> simp [slots]
+  · simpa only [base,Nat.add_comm 1] using cached_slot_bound p pn active.val depth
+
+end sha2Plan
+
+namespace shakePlan
+open ShakeBatch
+variable [machine : Machine]
+set_option linter.concreteInstances false
+
+theorem source_plan {N : Usize} (simd : Bool) (enabled : 0<(widthFor simd).val)
+    (permutes : simd=true → PermutationCorrect) (p : params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (digestSize : md.length=(p.k.val*p.a.val+7)/8)
+    (sk seed : Array U8 N) (addr : address.Adrs) (tree : U64) (leaf : U32)
+    (leafBound : leaf.val<2^p.hp.val) (hit : Option (List Spec.Bytes)) (active : Usize)
+    (levels : activeLayers (Shake.params (toSlhParams p)) hit=active.val) :
+    let base := active.val*p.hp.val
+    let cut := core.cmp.impls.OrdU32.min p.a 7#u32
+    let value := desired (Shake.params (toSlhParams p)) (bytes md.val) (bytes sk.val) (bytes seed.val)
+      (adrsS (toSlhAdrs addr)) tree.val leaf.val hit
+    (do let layers ← build_layers p tree leaf
+        let (digits,_,_,_,cap) ← sha2Plan.inputs p md active
+        let jobs ← build p active cap (widthFor simd) cut
+        ok (layers,digits,jobs)) ⦃ (layers,digits,jobs) => ∀ sorted : List (U64 × Job), sorted.Perm jobs.val →
+      sha2Plan.traces (ticket simd p digits.deref base layers sk seed addr) sorted ⦃ physical =>
+        SourcePlan physical (base+p.k.val*(1+p.a.val)) value ⦄ ⦄ := by
+  intro base cut value
+  have depth : active.val≤p.d.val := levels ▸ Nat.sub_le _ _
+  have split : cut.val≤p.a.val := by simp [cut,core.cmp.impls.OrdU32.min];split <;> scalar_tac
+  step with layer_table p pn.valid.hp_le tree leaf as ⟨layers,table⟩
+  obtain ⟨⟨digits,stride,xmss,forsCount,cap⟩,ready,count,decode,_,_,_,_⟩ :=
+    spec_imp_exists (sha2Plan.inputs_spec p pn md digestSize active depth)
+  rw [ready]
+  simp only [bind_ok]
+  step with sorted_ownership p pn active cap (widthFor simd) cut depth enabled split as ⟨jobs,entries,ownership⟩
+  intro sorted perm
+  let slots := queueSlots simd base p.a.val ∘ view
+  have decoded (t) (live : t<p.k.val) :
+      digits.deref.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]! := by
+    simpa [alloc.vec.Vec.deref] using decode t (count.symm ▸ live)
+  have selectedCount : digits.deref.length=p.k.val := by simpa [alloc.vec.Vec.deref,Slice.length] using count
+  apply WP.spec_mono (sha2Plan.traces_spec _ slots value sorted (fun (w,job) live =>
+    ticket_writes simd permutes p pn md digits.deref selectedCount decoded sk seed addr tree leaf leafBound
+      layers table active cut depth split hit levels w job
+      (sorted_ticket p active (widthFor simd) cut enabled entries perm w job live)))
+  intro physical packed
+  let plan := sorted.map slots
+  have cover : plan.flatten.Perm (List.range (base+p.k.val*(1+p.a.val))) := by
+    simpa only [List.flatMap_def,plan,slots,base,Nat.add_comm 1] using ownership sorted perm simd
+  refine ⟨checked_queue_bound physical plan value _ packed cover ?_ ?_,plan,cover,packed⟩
+  · intro row mem
+    obtain ⟨⟨w,job⟩,issued,rfl⟩ := List.mem_map.mp mem
+    have validJob := sorted_ticket p active (widthFor simd) cut enabled entries perm w job issued
+    apply List.length_pos_iff.mp
+    have productSize (xs ys : List Nat) : (xs.product ys).length=xs.length*ys.length := List.length_product xs ys
+    cases job <;> cases simd <;>
+      simp_all [TicketBounds,slots,view,queueSlots,destinations]
+  · simpa only [base,Nat.add_comm 1] using cached_slot_bound p pn active.val depth
+
+end shakePlan
+namespace AppleAllocator
+open CachePoolHeap CachePoolHeap.Replay CachePoolHeap.Replay.MachineFill
+
+theorem source_return {N : Usize} {computed : Result (TypedPlan N)} (p : Spec.Params) (valid : p.Valid)
+    (message key randomness : Spec.Bytes) (hit : Option (List Spec.Bytes)) (reported : Usize)
+    (positive : 0<reported.val) :
+    let sk := Spec.block p key 0
+    let pk := Spec.block p key 2
+    let r := Spec.PRFmsg p (Spec.block p key 1) randomness message
+    let digest := Spec.Hmsg p r pk (Spec.block p key 3) message
+    let md := digest.take p.mdBytes
+    let tree := Spec.digestTree p digest
+    let leaf := Spec.digestLeaf p digest
+    let a := {{Spec.Adrs.zero with tree := tree}.setTypeAndClear Spec.FORS_TREE with keypair := leaf}
+    let root := Spec.forsPkFromSig p (Spec.forsSign p md sk pk a) md pk a
+    let count := activeLayers p hit*p.hp
+    let total := p.k*(1+p.a)
+    ∀ raw : Execution computed pool limit count total,
+      (computed ⦃ jobs => SourcePlan jobs (count+total) (desired p md sk pk a tree leaf hit) ⦄) →
+      limit=requestedWorkers reported raw.jobs.length → raw.allocations.bits=64 → 0<N.val →
+      CallerBytes p r root sk pk tree leaf hit raw.out (Spec.slhSignInternal p message key randomness) := by
+  intro sk pk r digest md tree leaf a root count total raw prepared selected apple width
+  obtain ⟨jobs,ran,bounds,plan,cover,packed⟩ := spec_imp_exists prepared
+  have same : jobs=raw.jobs := by simpa using ran.symm.trans raw.queue
+  subst jobs
+  obtain ⟨run,steps⟩ := instruction_witness raw.jobs
+  have live : 0<limit := by rw [selected]; exact Nat.lt_min.mpr ⟨positive,by omega⟩
+  have participants : ParallelKeygenHost.participants pool limit≤limit := by
+    unfold ParallelKeygenHost.participants
+    split
+    · have := Nat.min_le_left (limit-1) pool.spawned
+      omega
+    · omega
+  have fitRequest := bounded_counter raw.jobs bounds reported
+  have fits : raw.jobs.length+limit<Usize.max := by omega
+  have room := (Nat.add_le_add_left participants raw.jobs.length).trans_lt fits
+  exact returned_signature p valid message key randomness hit raw run steps room plan cover packed apple width
+
+end AppleAllocator
+end CacheopsRust.cache.parallelSign

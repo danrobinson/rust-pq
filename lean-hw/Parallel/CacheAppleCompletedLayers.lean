@@ -90,6 +90,24 @@ theorem completed_layers {computed : Result (TypedPlan N)} (p : Spec.Params) (va
   rw [← ParallelFused.hypertree p valid root sk pk tree leaf bounded]
   exact all
 
+/-- Readbacks and primitive outputs observed on the caller side of a joined execution. -/
+def CallerBytes (p : Spec.Params) (r root sk pk : Spec.Bytes) (tree leaf : Nat)
+    (hit : Option (List Spec.Bytes)) (out : PhysicalReturn N) (expected : Spec.Bytes) : Prop :=
+      ∀ (first : SignatureBuffer) (state : Nat → SignatureBuffer) (forest : List Spec.Bytes),
+      first.valid → first.header.length=0 → nativeFors out (p.k*(1+p.a))=some forest →
+      Appends first (r :: forest) (state 0) →
+      ∀ (wots : Nat → Spec.Bytes) (rows : Nat → List Spec.Bytes),
+      (∀ j<p.d, observedAuth p sk pk tree leaf (activeLayers p hit) j out (rows j)) →
+      (∀ j<p.d, wots j=layerWotsBytes p root sk pk tree leaf j) →
+      (∀ j<p.d, Appends (state j) (wots j :: rows j) (state (j+1))) →
+      let last := state p.d
+      ∀ (result : Nat) (frame : Nat → UInt8) (payload : Nat → BitVec 8),
+      WordStored frame result last.header.capacity →
+      WordStored frame (result+8) last.header.pointer →
+      WordStored frame (result+16) last.header.length →
+      (∀ i<last.header.length, payload (last.header.pointer+i)=last.memory (last.header.pointer+i)) →
+      (SignatureBuffer.mk (readHeader frame result) payload).readback=expected
+
 /-- The caller's successful return bytes for Algorithm 19, under the
     physical worker, primitive, cache and allocation preservation contracts. -/
 theorem returned_signature {N : Usize} {computed : Result (TypedPlan N)} (p : Spec.Params) (valid : p.Valid)
@@ -110,20 +128,7 @@ theorem returned_signature {N : Usize} {computed : Result (TypedPlan N)} (p : Sp
       ∀ plan : List (List Nat), plan.flatten.Perm (List.range (count+p.k*(1+p.a))) →
       raw.jobs.map (List.map byteEntry)=plan.map (List.map fun i => (i,desired p md sk pk a tree leaf hit i)) →
       raw.allocations.bits=64 → 0<N.val →
-      ∀ (first : SignatureBuffer) (state : Nat → SignatureBuffer) (forest : List Spec.Bytes),
-      first.valid → first.header.length=0 → nativeFors raw.out (p.k*(1+p.a))=some forest →
-      Appends first (r :: forest) (state 0) →
-      ∀ (wots : Nat → Spec.Bytes) (rows : Nat → List Spec.Bytes),
-      (∀ j<p.d, observedAuth p sk pk tree leaf (activeLayers p hit) j raw.out (rows j)) →
-      (∀ j<p.d, wots j=layerWotsBytes p root sk pk tree leaf j) →
-      (∀ j<p.d, Appends (state j) (wots j :: rows j) (state (j+1))) →
-      let last := state p.d
-      ∀ (result : Nat) (frame : Nat → UInt8) (payload : Nat → BitVec 8),
-      WordStored frame result last.header.capacity →
-      WordStored frame (result+8) last.header.pointer →
-      WordStored frame (result+16) last.header.length →
-      (∀ i<last.header.length, payload (last.header.pointer+i)=last.memory (last.header.pointer+i)) →
-      (SignatureBuffer.mk (readHeader frame result) payload).readback=Spec.slhSignInternal p message key randomness := by
+      CallerBytes p r root sk pk tree leaf hit raw.out (Spec.slhSignInternal p message key randomness) := by
   intro sk pk r digest md tree leaf a root count raw run steps room plan cover packed apple width
     first state forest ready empty read copied wots rows auth signed commits last result frame payload cap ptr len kept
   have shape : p.h/p.d=p.hp := by rw [valid.h_eq,Nat.mul_div_cancel_left _ (by have := valid.d_ge; omega)]

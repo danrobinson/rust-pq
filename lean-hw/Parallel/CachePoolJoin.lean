@@ -542,6 +542,11 @@ private theorem model_instruction (jobs : TypedPlan N) (h : CachePoolHeap N) (ws
       · simp [k,next,nextFrame,empty,codeFor,Bind.bind,itree_vis_bind]
         congr 1; funext x; cases x
 
+/-- Each admitted physical queue has a local interpreter witnessing its
+    individual publication and ticket-claim steps. -/
+theorem instruction_witness (jobs : TypedPlan N) : ∃ run, EachInstruction jobs run :=
+  ⟨resume jobs,fun h ws _ => model_instruction jobs h ws⟩
+
 private theorem lift_step {a b : Worker N} {h h' : CachePoolHeap N}
     (step : ParallelWorkerInterleave.Step h [a] h' [b]) (left right : List (Worker N)) :
     ParallelWorkerInterleave.Step h (left++a::right) h' (left++b::right) := by

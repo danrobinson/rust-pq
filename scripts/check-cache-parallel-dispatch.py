@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheAppleCompletedLayers", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -517,6 +517,10 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCellInit", [
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleSourcePlan", [
+        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return",
+            "CachePoolHeap.Replay.instruction_witness")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCompletedLayers", [
         f"{module}.AppleAllocator.{name}" for name in ("completed_layers", "returned_signature")
