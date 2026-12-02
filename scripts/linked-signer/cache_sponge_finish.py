@@ -1,6 +1,18 @@
 """Replay SHAKE padding, the permutation call and extraction in the public caller's frame."""
 from wots_batch import READBUF
 from wots_chains import agrees,angr,blob,c,integer,load,require,return_call,unsigned
+from driver import retire_frame
+
+
+def return_permutation(st,sponge):
+    # cache_single.decode checks the 96-byte save area, 656-byte local
+    # allocation and the array mapper's nested 16-byte save area.
+    top = integer(st,st.regs.sp)
+    bottom = top-96-656-16
+    require(bottom>=0 and top%16==0 and (sponge+200<=bottom or top<=sponge),
+            'single permutation stack overlaps its lanes or is invalid')
+    retire_frame(st,bottom,top)
+    return_call(st)
 
 
 def finish(env,t,sponge,dst,result,cursor,*,permutation=None):
@@ -67,7 +79,7 @@ def finish(env,t,sponge,dst,result,cursor,*,permutation=None):
                 output = permutation
             t.memory.store(sponge,output,endness='Iend_BE',inspect=False)
             permuted = True
-            return_call(t)
+            return_permutation(t,sponge)
         elif t.addr==resume:
             require(permuted and len(copied)==n,'incomplete native public SHAKE squeeze')
             for ev,bp in guards:

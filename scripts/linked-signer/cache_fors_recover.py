@@ -1,7 +1,7 @@
 """Replay cached SHAKE FORS recovery against eight FIPS lane messages per permutation."""
 from driver import load_blocks,store_blocks
 from cache_sponge_contract import certified_single
-from cache_sponge_finish import finish as finish_sponge
+from cache_sponge_finish import finish as finish_sponge,return_permutation
 from wots_chains import (SEED, ADDRESS, KEY, STACK, RESULT, RETURN, agrees, b32, blob, c,
                          integer, load, matrix, padded, put, require, return_call, wrbytes, angr)
 
@@ -54,7 +54,7 @@ def absorb_field(env,s,entry,sponge,src,data,lanes,position):
             agrees(s,load_blocks(s,sponge,200),before,'FORS absorb permutation preimage')
             store_blocks(s,sponge,after)
             transition = None
-            return_call(s)
+            return_permutation(s,sponge)
         else:
             require(start<=s.addr<end,'unexpected native FORS absorb callee')
             nx = env.project.factory.successors(s)
