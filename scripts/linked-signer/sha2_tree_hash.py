@@ -4,6 +4,8 @@
 # ///
 """Compare linked SHA-2 seed setup, short tweakable hashes and two-child hashes to SHA rounds."""
 
+from contextlib import contextmanager
+
 import argparse
 import hashlib
 import struct
@@ -50,6 +52,77 @@ def seed_record(n, seed, h256, h512):
         if n == 32
         else c.Concat(sha512_words, sha256_words, seed)
     )
+
+
+def hash_suffix(circuit,initial,msg,n):
+    width = circuit.bits*2
+    msglen = msg.size() // 8
+    padlen = (width - (msglen + 1 + width // 8) % width) % width
+    pieces = [msg, c.BVV(0x80, 8)]
+    if padlen:
+        pieces.append(zeros(padlen))
+    pieces.append(c.BVV(8 * (width + msglen), width))
+    padded = c.Concat(*pieces)
+    new = initial
+    for off in range(0,padded.size()//8,width):
+        new = circuit.block(new,padded.get_bytes(off,width))
+    return c.Concat(*new).get_bytes(0,n)
+
+
+@contextmanager
+def round_hooks(env,pc,words,circuits):
+    sites = range(pc,pc+4*len(words),4)
+    require(not any(env.project.is_hooked(at) for at in sites),'unexpected hook in SHA tree hash')
+    try:
+        for circuit in circuits:
+            circuit.hooks(env.project,env.path,pc,words)
+        yield
+    finally:
+        for at in sites:
+            if env.project.is_hooked(at):
+                env.project.unhook(at)
+
+
+def replay_seed(env,state,seed):
+    n = env.n
+    pc,words = env.image.function(b'4hash8seed_ctx'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')
+    require(state.addr==pc,'wrong SHA-2 seed initialization entry')
+    key = integer(state,state.regs.x0)
+    equal(state,load(state,key,n),seed,'signer PK.seed at seed initialization')
+    sha256,sha512 = Compression(16,None),Compression(32,None)
+    h256 = sha256.block(sha256.initial,c.Concat(seed,zeros(64-n)))
+    h512 = sha512.block(sha512.initial,c.Concat(seed,zeros(128-n)))
+    expected = seed_record(n,seed,h256,h512)
+    with round_hooks(env,pc,words,(sha256,sha512)):
+        returned = execute(env.project,env.image,state,pc,words,n,'prefix',{},expected,key,0,0,0)
+    return returned,expected
+
+
+def replay_secret(env,state):
+    """Check the worker's native short hash and retain its ticket-dependent SHA input."""
+    n = env.n
+    pc,words = env.image.function(b'4hash11thash_short'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')
+    require(state.addr==pc,'wrong FORS short hash entry')
+    key,address,left = [integer(state,getattr(state.regs,f'x{i}')) for i in range(3)]
+    equal(state,state.regs.x3,n,'FORS short hash input length')
+    # seed_record places the SHA-256 words after the SHA-512 words and,
+    # only at width 32, the public seed. All eight words are little-endian.
+    prefix = key+64+(n if n==32 else 0)
+    initial = [load(state,prefix+4*i,4).reversed for i in range(8)]
+    native = load(state,address,28)
+    compressed = c.Concat(native.get_byte(8),native.get_bytes(0,8).reversed,native.get_byte(12),
+                          *(native.get_bytes(off,4).reversed for off in (16,20,24)))
+    msg = c.Concat(compressed,load(state,left,n))
+    sha = Compression(16,None)
+    expected = hash_suffix(sha,initial,msg,n)
+    with round_hooks(env,pc,words,(sha,)):
+        hooks = {at:'copy' for at,symbol in env.stubs.items() if symbol=='memcpy'}
+        execute(env.project,env.image,state,pc,words,n,'short',hooks,expected,key,address,left,0)
+    def specialize(subst):
+        words = [c.simplify(c.replace_dict(word,subst)) for word in initial]
+        transcript = c.simplify(c.replace_dict(msg,subst))
+        return hash_suffix(sha,words,transcript,n)
+    return specialize
 
 
 def verify(path, image, n, operation):
@@ -131,21 +204,16 @@ def verify(path, image, n, operation):
                 wrbytes(state, LEFT + 64 * i + 22, val)
             msg = c.Concat(compressed, *values)
         wide = operation in ("pair", "wots") and n != 16
-        width = 128 if wide else 64
-        msglen = msg.size() // 8
-        padlen = (width - (msglen + 1 + width // 8) % width) % width
-        pieces = [msg, c.BVV(0x80, 8)]
-        if padlen:
-            pieces.append(zeros(padlen))
-        pieces.append(c.BVV(8 * (width + msglen), width))
-        padded = c.Concat(*pieces)
-        circuit = sha512 if wide else sha256
-        new = h512 if wide else h256
-        for off in range(0, padded.size() // 8, width):
-            new = circuit.block(new, padded.get_bytes(off, width))
-        expected = c.Concat(*new).get_bytes(0, n)
+        expected = hash_suffix(sha512 if wide else sha256,h512 if wide else h256,msg,n)
     sha256.hooks(project, path, pc, words)
     sha512.hooks(project, path, pc, words)
+    execute(project,image,state,pc,words,n,operation,hooks,expected,KEY,ADDRESS,LEFT,RIGHT)
+    print(f"SHA2-{n * 8} {operation}: all output bytes agree with the compression circuit",flush=True)
+
+
+def execute(project,image,state,pc,words,n,operation,hooks,expected,key,address,left,right):
+    stack,resume,out = [integer(state,value) for value in (state.regs.sp,state.regs.lr,state.regs.x8)]
+    domain = tuple(state.solver.constraints)
     saved = [getattr(state.regs, f"x{i}") for i in range(18, 30)]
     simd = [getattr(state.regs, f"q{i}")[63:0] for i in range(8, 16)]
 
@@ -154,41 +222,35 @@ def verify(path, image, n, operation):
             return
         ptr = integer(st, getattr(st.inspect, f"mem_{kind}_address"))
         size = integer(st, getattr(st.inspect, f"mem_{kind}_length"))
-        ranges = [(STACK - 4096, 4096), (RESULT, expected.size() // 8)]
+        ranges = [(integer(st,st.regs.sp), stack-integer(st,st.regs.sp)), (out, expected.size() // 8)]
         if kind == "read":
-            ranges.extend(
-                [
-                    (KEY, n if operation == "prefix" else 96 + n),
-                    (ADDRESS, 28),
-                    (LEFT, 64 * chain_count if operation == "wots" else n),
-                    (RIGHT, n),
-                    image.sections[b"__const"][:2],
-                ]
-            )
+            ranges.extend([(key,n if operation=='prefix' else 96+n),image.sections[b'__const'][:2]])
+            if operation!='prefix':
+                ranges.extend([(address,28),(left,64*(2*n+3) if operation=='wots' else n)])
+            if operation=='pair':
+                ranges.append((right,n))
         require(
             any(a <= ptr and ptr + size <= a + length for a, length in ranges),
             "SHA-2 tree hash memory extent",
         )
 
-    for kind in ("read", "write"):
-        state.inspect.b(
-            f"mem_{kind}", when=angr.BP_BEFORE, action=lambda st, k=kind: access(st, k)
-        )
+    guards = [(f"mem_{kind}",state.inspect.b(f"mem_{kind}", when=angr.BP_BEFORE,
+              action=lambda st,k=kind:access(st,k))) for kind in ("read","write")]
     todo = [(state, 0)]
-    completed = 0
+    ends = []
     while todo:
         st, steps = todo.pop()
         require(steps < 12000, "SHA-2 tree hash execution bound")
         st.globals["native"] = False
-        if st.addr == RETURN:
+        if st.addr == resume:
             require(st.solver.satisfiable(), "infeasible SHA tree hash")
             equal(
                 st,
-                load(st, RESULT, expected.size() // 8),
+                load(st, out, expected.size() // 8),
                 expected,
                 "SHA tree hash result",
             )
-            equal(st, st.regs.sp, STACK, "restored SHA tree hash stack")
+            equal(st, st.regs.sp, stack, "restored SHA tree hash stack")
             for i, val in enumerate(saved, 18):
                 equal(
                     st,
@@ -203,13 +265,19 @@ def verify(path, image, n, operation):
                     val,
                     "preserved SHA tree hash vector",
                 )
-            completed += 1
+            solver = c.Solver()
+            solver.add(domain)
+            require(not solver.satisfiable(extra_constraints=[~c.And(*st.solver.constraints)]),
+                    "SHA tree hash restricted its input domain")
+            for event,bp in guards:
+                st.inspect.remove_breakpoint(event,bp=bp)
+            ends.append(st)
             continue
         if hooks.get(st.addr) == "zero":
             dst = integer(st, st.regs.x0)
             length = integer(st, st.regs.x1)
             require(
-                integer(st, st.regs.sp) <= dst <= STACK - length and 0 < length <= 4096,
+                integer(st, st.regs.sp) <= dst <= stack - length and 0 < length <= 4096,
                 "WOTS pad buffer bounds",
             )
             wrbytes(st, dst, zeros(length))
@@ -219,11 +287,11 @@ def verify(path, image, n, operation):
             continue
         if hooks.get(st.addr) == "copy":
             require(operation == "short", "unexpected SHA tree hash copy")
-            equal(st, st.regs.x1, LEFT, "short hash message pointer")
+            equal(st, st.regs.x1, left, "short hash message pointer")
             equal(st, st.regs.x2, n, "short hash message length")
             dst = integer(st, st.regs.x0)
-            require(STACK - 2048 <= dst <= STACK - n, "short hash copy bounds")
-            wrbytes(st, dst, load(st, LEFT, n))
+            require(integer(st,st.regs.sp) <= dst <= stack - n, "short hash copy bounds")
+            st.memory.store(dst,load(st,left,n),size=n,endness="Iend_BE")
             clobber_scratch(st)
             st.regs.pc = st.regs.lr
             todo.append((st, steps + 1))
@@ -239,11 +307,8 @@ def verify(path, image, n, operation):
             "unresolved SHA tree hash transfer",
         )
         todo.extend((child, steps + 1) for child in nx.flat_successors)
-    require(completed == 1, "missing SHA-2 tree hash return")
-    print(
-        f"SHA2-{n * 8} {operation}: all output bytes agree with the compression circuit",
-        flush=True,
-    )
+    require(len(ends)==1,"missing SHA-2 tree hash return")
+    return ends[0]
 
 
 if __name__ == "__main__":

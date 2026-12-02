@@ -20,13 +20,14 @@ def cell_samples(done,ticket,row_count,publications,n):
     choices = done.solver.eval_upto(ticket,row_count+1)
     require(choices and all(i<row_count for i in choices),'helper publication outside the queue')
     for i in choices:
-        for ordinal,(effects,result) in enumerate(publications):
+        for ordinal,(effects,result,derive) in enumerate(publications):
             dest,updates,returned,writes = effects
-            # Results from distinct producer invocations are independent,
-            # even when their instruction paths and lane numbers coincide.
+            # Specialize a proved hash transcript to this ticket. Opaque callees
+            # receive independent outputs even when their instruction paths coincide.
             require(result.op=='BVS','worker producer result is not an independent contract input')
-            value = blob(f'worker_ticket_{i}_output_{ordinal}',n)
-            subst = {ticket.hash():c.BVV(i,64),result.hash():value}
+            subst = {ticket.hash():c.BVV(i,64)}
+            value = derive(subst) if derive else blob(f'worker_ticket_{i}_output_{ordinal}',n)
+            subst[result.hash()] = value
             def apply(expr):
                 return c.simplify(c.replace_dict(expr,subst))
             def address(expr):

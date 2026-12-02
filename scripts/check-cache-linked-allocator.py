@@ -525,7 +525,10 @@ def batch_worker_dispatch(snapshot,width):
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
         public,public_words = image.function(b'12TopTreeCacheKj10_E4signB4_',b'5cache')
         node,node_words = image.function(b'4xmss9xmss_nodeKj10_EB4_',b'6slhdsa')
+        short,short_words = image.function(b'4hash11thash_shortKj10_EB4_',b'6slhdsa')
+        h = next(i for i,w in enumerate(short_words) if w&0xffe0fc00==0x5e004000)
         for start,body,index,original,replacement,diagnostic in (
+            (short,short_words,h,short_words[h],short_words[h]^0x1000,'SHA tree hash result'),  # SHA256H to SHA256H2.
             (node,node_words,12,0x91010063,0x91000063,'node public seed'),  # Pass the hash state as the seed.
             (pc,words,652,0x3ca86940,0x3ca86941,'wrong signature FORS digest'),  # Store Q1 instead of Q0.
             (pc,words,1024,0xf9000274,0xf900027f,'joined returned signature descriptor'),  # Store XZR, losing capacity.

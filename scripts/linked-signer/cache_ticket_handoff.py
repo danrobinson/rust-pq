@@ -7,6 +7,7 @@ from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 from cache_callback_join import check_scrub_loop,joined_return,next_instruction,retire
 from cache_joined_fors import cell_samples,publish_before_join
 from cache_sha2_node import replay as replay_node
+from sha2_tree_hash import replay_secret
 from cache_tail_live import check_backedge,trace_reads
 from cache_worker_group import PackedGroup
 from reject import branch
@@ -530,6 +531,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
     prf = env.fun(f'4hash11thash_shortKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0] if small else None
     results = [group.value(i) if group else blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
     ordinal = 0
+    secret_hash = None
     def produced():
         t.memory.store(integer(t,t.regs.x8),results[ordinal],size=env.n,endness='Iend_BE')
         return_call(t)
@@ -566,6 +568,10 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             secret_address = c.Concat(address.get_bytes(0,12),c.BVV(6,32).reversed,address.get_bytes(16,4),
                                       c.BVV(0,32),((tree<<a)+digit).reversed)
             agrees(t,load(t,t.regs.x1,28),secret_address,'selected FORS secret address')
+            if publication is not None:
+                invocation = t.copy()
+                invocation.globals['trace_tail'] = False
+                secret_hash = replay_secret(env,invocation)
             produced()
             called = True
         elif t.addr==setter:
@@ -581,7 +587,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             effects = publication.apply(env,t,cell,option,result,observed_flag)
             publication.check_effects(env,t,effects,cell,result)
             prior = t.globals.get(kind,())
-            t.globals[kind] = prior+((effects,result),)
+            t.globals[kind] = prior+((effects,result,secret_hash if small and ordinal==0 else None),)
             return_call(t)
             ordinal += 1
             if ordinal<publications:

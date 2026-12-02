@@ -1,6 +1,7 @@
 """Check native job construction and unstable sorting for every FIPS geometry and cache shape."""
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
+from sha2_tree_hash import replay_seed
 from cache_joined_fors import ForsRecovery,fors_appends
 from cache_joined_auth import auth_recovery
 from cache_joined_public import enter as enter_public
@@ -38,7 +39,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     acq = next(i for i,w in enumerate(ws) if w==0xf8bfc108)
     env.project.hook(pc+4*acq,once,length=4)
     public_seed = blob('public_seed',n)
-    seed_context = blob('seed_context',96+n) if not shake else None
+    seed_context = None
     if not shake and n==16:
         compression = SeedCompression(public_seed)
         compression.install(env.project,pc,ws[:acq])
@@ -93,6 +94,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     def operands(t,borrow):
         require(borrow(3)==sk and borrow(6 if shake else 9)==par,'worker captured different signing inputs')
         if not shake:
+            require(seed_context is not None,'signer skipped SHA-2 seed initialization')
             agrees(t,load(t,borrow(4),96+n),seed_context,'worker captured another SHA-2 seed context')
         if shake:
             require(borrow(4)==pk,'worker captured another public seed')
@@ -234,8 +236,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             return_call(s)
         elif at==seedfn:
             agrees(s,s.regs.x0,pk,'job planner seed context')
-            wrbytes(s,s.regs.x8,seed_context)
-            return_call(s)
+            s,seed_context = replay_seed(env,s,public_seed)
         elif imports.get(at) in ('_memcpy','_memmove'):
             dst,src,size = [integer(s,getattr(s.regs,f'x{j}')) for j in range(3)]
             require(size<=32*capacity,'oversized sort copy')
