@@ -520,7 +520,7 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheAppleForsOutput", [
         f"{module}.AppleAllocator.{name}" for name in ("end_pointer_step", "walkRows_complete",
-            "execution_ledger", "physical_fors_row", "captured_fors_walk", "execution_fors_rows", "execution_fors_output")
+            "execution_ledger", "physical_fors_row", "captured_fors_walk", "execution_fors_rows", "execution_fors_output", "prefix_readback", "prefix_recovery_bytes")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleSignatureBuffer", [
         f"{module}.AppleAllocator.{name}" for name in ("Spare.commit_contains", "Appends.contents",

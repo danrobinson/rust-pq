@@ -5,6 +5,7 @@ import claripy as c
 from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
+from output_randomizer import randomizer_locations
 from output_reserve import volatile_return
 
 
@@ -28,7 +29,7 @@ def check_digest_copy(s,width):
     return addresses[0]
 
 
-def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy):
+def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
     guards = sorted(pc for pc in paths if code[pc].mnemonic=='cmp'
@@ -74,6 +75,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     amount_arg,source_arg = code[copy-4],code[copy-8]
     require(amount_arg.mnemonic==source_arg.mnemonic=='mov' and source_arg.op_str.startswith('x1, ')
             and amount_arg.op_str.startswith(('x2, ','w2, ')), 'unexpected copy argument setup')
+    prefix = randomizer_locations(code,edges,predecessors,start,frame,fp_offset,
+                                  {malloc_call+4,empty.operands[-1].imm},diverging)
     result = set()
     transitions = {}
     for index,guard in enumerate([*guards,sub]):
@@ -107,6 +110,12 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                     setattr(st.regs,operand,amount)
                     st.solver.add(c.ULE(amount,(1<<63)-1))
             if index==0:
+                randomizer = c.BVS('randomizer_argument',64)
+                for location in prefix[root]:
+                    if isinstance(location,int):
+                        st.memory.store(scratch+location,randomizer,endness='Iend_LE')
+                    else:
+                        setattr(st.regs,location,randomizer)
                 length = c.BVV(0,64)
                 if root==malloc_call+4:
                     st.regs.x0 = base
@@ -179,6 +188,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                           'append committed an invalid Vec length or capacity')
                     if not bulk:
                         source_start = check_digest_copy(s,width)
+                        if index==0:
+                            prove(s,source_start==randomizer,'initial signature bytes differ from randomizer argument')
                         if index==1:
                             prove(s,c.And(source_start==row+(8 if width==24 else -width),
                                           getattr(s.regs,cursor)==row,getattr(s.regs,bound)==limit),

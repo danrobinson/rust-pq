@@ -57,7 +57,9 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
         i = code[pc]
         require(not {i.reg_name(r) for r in i.regs_access()[1]} & {'sp','fp','x29'},
                 'caller changes its frame base on a path to cleanup')
-    output,signature_header,transitions = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy)
+    diverging = {addr for name,addr in image.symbols if name.endswith(
+        (b'_4core5slice5index16slice_index_fail',b'_4core9panicking18panic_bounds_check'))}
+    output,signature_header,transitions = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy,edges,start,frame.address,diverging)
     check_fors_loop(project,code,paths,predecessors,transitions,width,fors_header)
     bulk, = [pc for pc,(_,_,reg) in transitions.items() if reg is not None]
     copy, = [pc for pc in paths if code[pc].mnemonic=='bl' and code[pc].operands[0].imm==memcpy]

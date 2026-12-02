@@ -177,4 +177,32 @@ theorem execution_fors_output {computed : Result (TypedPlan N)} (p : Spec.Params
   rw [List.flatMap_def] at flat
   exact ⟨_,path,flat,fun prior appended => flat ▸ appended.contents prior⟩
 
+/-- Read back a signature whose first append takes the borrowed randomizer
+    and whose next appends follow the checked FORS iterator. -/
+theorem prefix_readback (parts : List Spec.Bytes) (forest : parts.flatten=fors)
+    (steps : Appends first (randomizer :: parts ++ tail) last) (valid : first.valid)
+    (empty : first.header.length=0) :
+    last.readback=randomizer++fors++tail.flatten := by
+  simpa [List.flatten_append,forest,List.append_assoc] using steps.readback valid empty
+
+/-- A consumer loads the committed FORS suffix directly from the signature
+    allocation, including after a reserve moves the randomizer. -/
+theorem prefix_recovery_bytes (parts : List Spec.Bytes) (forest : parts.flatten=fors)
+    (steps : Appends first (randomizer :: parts) last) (valid : first.valid)
+    (empty : first.header.length=0) :
+    last.header.length-randomizer.length=fors.length ∧
+      ∀ (i : Nat) (hi : i<fors.length),
+        last.memory ((BitVec.ofNat 64 last.header.pointer + BitVec.ofNat 64 randomizer.length +
+          BitVec.ofNat 64 i).toNat)=fors[i] := by
+  have stored := steps.from_empty valid empty
+  simp only [List.flatten_cons,forest] at stored
+  obtain ⟨⟨_,capacity,_,inside⟩,length,data⟩ := stored
+  rw [List.length_append] at length
+  refine ⟨by omega,?_⟩
+  intro i hi
+  have found := data (randomizer.length+i) (by rw [List.length_append]; omega)
+  rw [List.getElem_append_right (by omega)] at found
+  have addr : last.header.pointer+(randomizer.length+i)<18446744073709551616 := by omega
+  simpa [←BitVec.ofNat_add,BitVec.toNat_ofNat,Nat.mod_eq_of_lt addr,Nat.add_assoc] using found
+
 end CacheopsRust.cache.parallelSign.AppleAllocator
