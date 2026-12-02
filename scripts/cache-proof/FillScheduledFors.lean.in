@@ -1,0 +1,39 @@
+/-- There is a scheduling boundary after the ticket claim and before the
+    direct FORS publication. The target and payload survive that boundary. -/
+theorem scheduled_fors_node {H : Type} @PARAMS@ (h : H) (left right : List (Program H Unit))
+    (index height : U32) (slot : Usize) (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (v : Array U8 N) (ticket : jobs.val[(next.read h).val]? = some (.ForsNode height index slot))
+    (target : fors_slots.val[slot.val]? = some cell)
+    (node : fors.fors_node sk_seed index height seed fors_adrs = ok v) :
+    Step h (left ++ program.fill_worker concurrentFillOps @ARGS@ :: right)
+      (next.write ((next.read h).wrapping_add 1#usize) h)
+      (left ++ (do
+        let r ← ParallelWorkerInterleave.set cell v
+        let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r
+          (toStr "unique FORS slot"))
+        program.fill_worker concurrentFillOps @ARGS@) :: right) := by
+  unfold program.fill_worker program.fill_worker_loop0
+  change Step _ (_ ++ runLoop _ _ :: _) _ _
+  rw [runLoop_unfold]
+  simp only [program.fill_worker_loop0.body,bind_assoc]
+  apply schedule_fetch_result
+  have lookup : (alloc.vec.Vec.deref jobs)[next.read h]? = some (.ForsNode height index slot) := by
+    rw [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val]
+    exact ticket
+  simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,node,alloc.vec.Vec.index_usize,
+    alloc.vec.Vec.getElem?_Nat_eq,target,Bind.bind,itree_ret_bind,concurrentFillOps,reassoc]
+
+theorem fors_node_two_steps {H : Type} @PARAMS@ (h : H) (left right : List (Program H Unit))
+    (index height : U32) (slot : Usize) (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (v : Array U8 N) (ticket : jobs.val[(next.read h).val]? = some (.ForsNode height index slot))
+    (target : fors_slots.val[slot.val]? = some cell)
+    (node : fors.fors_node sk_seed index height seed fors_adrs = ok v) :
+    let claimed := next.write ((next.read h).wrapping_add 1#usize) h
+    let worker := program.fill_worker concurrentFillOps @ARGS@
+    Steps h (left ++ worker :: right)
+      (match cell.read claimed with | none => cell.write v claimed | some _ => claimed)
+      (left ++ (match cell.read claimed with | none => worker | some _ => liftResult (fail .panic)) :: right) := by
+  intro claimed worker
+  have claim := scheduled_fors_node @ARGS@ h left right index height slot cell v ticket target node
+  apply Steps.follow claim.single
+  exact scheduled_set cell v _ worker claimed left right

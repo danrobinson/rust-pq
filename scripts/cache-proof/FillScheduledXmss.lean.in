@@ -1,0 +1,41 @@
+/-- There is a scheduling boundary after the ticket claim and before the
+    XMSS publication. The target and payload survive that boundary. -/
+theorem scheduled_xmss {H : Type} @PARAMS@ (h : H) (left right : List (Program H Unit))
+    (addr : address.Adrs) (leaf height hi : U32) (layer slot : Usize) (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (v : Array U8 N) (ticket : jobs.val[(next.read h).val]? = some (.Xmss layer height slot))
+    (target : xmss_slots.val[slot.val]? = some cell)
+    (row : layers.val[layer.val]? = some (addr,leaf)) (shift : leaf >>> height = ok hi)
+    (node : @XMSS@ sk_seed (hi ^^^ 1#u32) height @SEED@ addr = ok v) :
+    Step h (left ++ program.fill_worker concurrentFillOps @ARGS@ :: right)
+      (next.write ((next.read h).wrapping_add 1#usize) h)
+      (left ++ (do
+        let r ← ParallelWorkerInterleave.set cell v
+        let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r
+          (toStr "unique XMSS slot"))
+        program.fill_worker concurrentFillOps @ARGS@) :: right) := by
+  unfold program.fill_worker program.fill_worker_loop0
+  change Step _ (_ ++ runLoop _ _ :: _) _ _
+  rw [runLoop_unfold]
+  simp only [program.fill_worker_loop0.body,bind_assoc]
+  apply schedule_fetch_result
+  have lookup : (alloc.vec.Vec.deref jobs)[next.read h]? = some (.Xmss layer height slot) := by
+    rw [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val]
+    exact ticket
+  simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,node,alloc.vec.Vec.index_usize,
+    alloc.vec.Vec.getElem?_Nat_eq,row,shift,lift,target,Bind.bind,itree_ret_bind,concurrentFillOps,reassoc]
+
+theorem xmss_two_steps {H : Type} @PARAMS@ (h : H) (left right : List (Program H Unit))
+    (addr : address.Adrs) (leaf height hi : U32) (layer slot : Usize) (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (v : Array U8 N) (ticket : jobs.val[(next.read h).val]? = some (.Xmss layer height slot))
+    (target : xmss_slots.val[slot.val]? = some cell)
+    (row : layers.val[layer.val]? = some (addr,leaf)) (shift : leaf >>> height = ok hi)
+    (node : @XMSS@ sk_seed (hi ^^^ 1#u32) height @SEED@ addr = ok v) :
+    let claimed := next.write ((next.read h).wrapping_add 1#usize) h
+    let worker := program.fill_worker concurrentFillOps @ARGS@
+    Steps h (left ++ worker :: right)
+      (match cell.read claimed with | none => cell.write v claimed | some _ => claimed)
+      (left ++ (match cell.read claimed with | none => worker | some _ => liftResult (fail .panic)) :: right) := by
+  intro claimed worker
+  have claim := scheduled_xmss @ARGS@ h left right addr leaf height hi layer slot cell v ticket target row shift node
+  apply Steps.follow claim.single
+  exact scheduled_set cell v _ worker claimed left right

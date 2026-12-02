@@ -1,0 +1,22 @@
+structure FillOps (Cell : Type → Type) (Counter : Type) (M : Type → Type) where
+  fetch : Counter → Usize → core.sync.atomic.Ordering → M Usize
+  set : {T : Type} → Cell T → T → M (core.result.Result Unit T)
+  runLoop : {A B : Type} → (A → M (ControlFlow A B)) → A → M B
+
+def extractedFillOps : FillOps std.sync.once_lock.OnceLock (@COUNTER@) Result where
+  fetch := @FETCH@
+  set := std.sync.once_lock.OnceLock.set
+  runLoop := loop
+
+structure CounterRef (H : Type) where
+  read : H → Usize
+  write : Usize → H → H
+
+/-- Each claim returns the old word at its linearization point. Each
+    publication uses the same heap and the existing write-once operation. -/
+def concurrentFillOps {H : Type} : FillOps (ParallelWorkerCells.Ref H) (CounterRef H)
+    (ParallelWorkerInterleave.Program H) where
+  fetch := fun ref count _ =>
+    .vis (.atomic (fun h => ref.write ((ref.read h).wrapping_add count) h)) (fun h => .ret (ref.read h))
+  set := ParallelWorkerInterleave.set
+  runLoop := ParallelWorkerInterleave.runLoop

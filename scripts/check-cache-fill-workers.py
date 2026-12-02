@@ -79,13 +79,51 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
     arms["audit_proofs"](scratch / "WorkerSha2Writes.lean", code, names, [], facade["run"], tools["LEAN"])
 
 
+def fill_effects(funs, stem, fetch, templates):
+    """Parameterize only the shared operations and loop driver, checking the complete specialization."""
+    cell = "std.sync.once_lock.OnceLock"
+    counter_pattern = r"core\.sync\.atomic\.Atomic Std\.Usize \(core\.sync\.atomic\.private\.Align\d+\s+Std\.Usize\)"
+    counter, = set(re.findall(counter_pattern, funs))
+    code = [f"namespace {stem}.Effects", (templates / "FillEffects.lean.in").read_text()
+            .replace("@COUNTER@", counter).replace("@FETCH@", fetch)]
+    pattern = (r"^def " + re.escape(stem) + r"\.(fill_worker(?:_loop\d+)*(?:\.body)?)\n"
+               r"(.*?) :\n  Result (.*?)\n  := do\n(.*?)(?=\n/--)")
+    declarations = re.findall(pattern, funs, re.M | re.S)
+    names = [name for name, _, _, _ in declarations]
+    if "fill_worker" not in names or "fill_worker_loop0.body" not in names:
+        raise ValueError(f"missing extracted fill definitions for {stem}")
+    sibling = re.compile(re.escape(stem) + r"\.(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+                         + r")(?![\w.])")
+    for name, params, result, body in declarations:
+        signature = re.sub(counter_pattern, "Counter", params).replace(cell, "Cell")
+        body = sibling.sub(lambda match: "program." + match[1] + " ops", body)
+        body = body.replace(fetch, "ops.fetch").replace(cell + ".set", "ops.set").replace(cell, "Cell")
+        body = re.sub(r"^  loop$", "  ops.runLoop", body, flags=re.M)
+        code.append(f"def program.{name} {{Cell M : Type → Type}} {{Counter : Type}} [Monad M] [MonadLiftT Result M] "
+                    f"(ops : FillOps Cell Counter M)\n{signature} :\n  M {result}\n  := do\n{body}")
+    name, params, _, _ = next(item for item in declarations if item[0] == "fill_worker")
+    args = " ".join(re.findall(r"\(([a-z_]+) :", params))
+    code.append(f"theorem complete_extraction {params} : program.{name} extractedFillOps {args} = "
+                f"{stem}.{name} {args} := rfl")
+    runtime = re.sub(counter_pattern, "CounterRef H", params).replace(cell, "ParallelWorkerCells.Ref H")
+    proofs = (templates / "FillClaim.lean.in").read_text()
+    sha2 = stem == "cache.sha2_ops.sign_parallel"
+    xmss = (templates / "FillScheduledXmss.lean.in").read_text()
+    proofs += xmss.replace("@XMSS@", "xmss.xmss_node" if sha2 else "cache.shake_ops.xmss_node").replace(
+        "@SEED@", "seed" if sha2 else "pk_seed")
+    if sha2:
+        proofs += (templates / "FillScheduledFors.lean.in").read_text()
+    code.append(proofs.replace("@PARAMS@", runtime).replace("@ARGS@", args))
+    return [*code, f"end {stem}.Effects"]
+
+
 def check_worker_proofs(scratch):
     parser = facade["common"]
     ns = "CacheopsRust"
     funs = parser["body"](scratch / "Funs.lean", ns)
     types = (scratch / "TypesExternal_Template.lean").read_text()
     externals = (scratch / "FunsExternal_Template.lean").read_text()
-    code = ["import Aeneas", "open Aeneas Aeneas.Std Result ControlFlow Error",
+    code = ["import Parallel.WorkerInterleave", "open Aeneas Aeneas.Std Result ControlFlow Error",
             "set_option linter.unusedVariables false", "noncomputable section", types[types.index("/--"):],
             f"namespace {ns}", parser["body"](scratch / "Types.lean", ns), f"end {ns}",
             externals[externals.index("open CacheopsRust"):], f"namespace {ns}"]
@@ -112,6 +150,7 @@ def check_worker_proofs(scratch):
         if " ".join(claim_source.split()) != f"let id ← {fetch} next 1#usize core.sync.atomic.Ordering.Relaxed":
             raise ValueError(f"{family} worker no longer starts by claiming one relaxed ticket")
         templates = Path(__file__).parent / "cache-proof"
+        code.extend(fill_effects(funs, stem, fetch, templates))
         proof = (templates / "FillWorker.lean.in").read_text()
         if family == "sha2":
             proof += (templates / "FillForsNode.lean.in").read_text()
@@ -124,8 +163,11 @@ def check_worker_proofs(scratch):
 
     code.append(f"end {ns}")
     names = [f"{ns}.cache.{family}_ops.sign_parallel.{name}" for family in ("sha2", "shake")
-             for name in ("step_claim", "exhausted", "after_claim_exit", "iteration_exit", "xmss_write")]
-    names.append(f"{ns}.cache.sha2_ops.sign_parallel.fors_node_write")
+             for name in ("Effects.complete_extraction", "Effects.scheduled_claim", "Effects.scheduled_exhaustion",
+                          "Effects.scheduled_xmss", "Effects.xmss_two_steps", "step_claim", "exhausted",
+                          "after_claim_exit", "iteration_exit", "xmss_write")]
+    names.extend(f"{ns}.cache.sha2_ops.sign_parallel.{name}" for name in
+                 ("fors_node_write", "Effects.scheduled_fors_node", "Effects.fors_node_two_steps"))
     external = [fetch, "std.sync.once_lock.OnceLock.set", "fors.fors_node", "fors.fors_sk_gen", "xmss.xmss_node",
                 "cache.shake_ops.xmss_node", "cache.shake_ops.fors_node_portable", "cache.shake_ops.fors_sk_gen",
                 "cache.shake_ops.simd.available", "cache.shake_ops.simd.fors_group_level",

@@ -1,0 +1,70 @@
+open ParallelWorkerInterleave Aeneas.Data.Coinductive
+
+private theorem schedule_fetch {H : Type} (next : CounterRef H) (resume : Usize → Program H Unit) :
+    ∃ k : Usize → Program H Unit, ∀ (h : H) (left right : List (Program H Unit)),
+      Step h (left ++ (concurrentFillOps.fetch next 1#usize .Relaxed >>= resume) :: right)
+        (next.write ((next.read h).wrapping_add 1#usize) h) (left ++ k (next.read h) :: right) := by
+  refine ⟨fun id => ITree.ret id >>= resume, ?_⟩
+  intro h left right
+  simp only [concurrentFillOps, vis_bind]
+  apply Step.atomic
+
+theorem scheduled_claim {H : Type} @PARAMS@ :
+    ∃ resume : Usize → Program H Unit, ∀ (h : H) (left right : List (Program H Unit)),
+      Step h (left ++ program.fill_worker concurrentFillOps @ARGS@ :: right)
+        (next.write ((next.read h).wrapping_add 1#usize) h)
+        (left ++ resume (next.read h) :: right) := by
+  unfold program.fill_worker program.fill_worker_loop0
+  change ∃ _, ∀ _ _ _, Step _ (_ ++ runLoop _ _ :: _) _ _
+  rw [runLoop_unfold]
+  simp only [program.fill_worker_loop0.body, bind_assoc]
+  apply schedule_fetch
+
+private theorem schedule_fetch_result {H : Type} (next : CounterRef H) (resume : Usize → Program H Unit)
+    (h : H) (left right : List (Program H Unit)) {after : Program H Unit} (finished : resume (next.read h) = after) :
+    Step h (left ++ (concurrentFillOps.fetch next 1#usize .Relaxed >>= resume) :: right)
+      (next.write ((next.read h).wrapping_add 1#usize) h) (left ++ after :: right) := by
+  simp only [concurrentFillOps,vis_bind]
+  have step := Step.atomic h left right (fun h => next.write ((next.read h).wrapping_add 1#usize) h)
+    (fun h => ITree.ret (next.read h) >>= resume)
+  simpa only [Bind.bind,itree_ret_bind,finished] using step
+
+theorem scheduled_exhaustion {H : Type} @PARAMS@ (h : H) (left right : List (Program H Unit))
+    (outside : jobs.val.length ≤ (next.read h).val) :
+    Step h (left ++ program.fill_worker concurrentFillOps @ARGS@ :: right)
+      (next.write ((next.read h).wrapping_add 1#usize) h) (left ++ pure () :: right) := by
+  unfold program.fill_worker program.fill_worker_loop0
+  change Step _ (_ ++ runLoop _ _ :: _) _ _
+  rw [runLoop_unfold]
+  simp only [program.fill_worker_loop0.body,bind_assoc]
+  apply schedule_fetch_result
+  have lookup : (alloc.vec.Vec.deref jobs)[next.read h]? = none := by
+    rw [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val]
+    exact List.getElem?_eq_none outside
+  simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,Bind.bind,itree_ret_bind]
+
+private theorem reassoc {H A B C : Type} (x : Program H A) (f : A → Program H B) (g : B → Program H C) :
+    (ITree.bind x f).bind g = x.bind (fun a => (f a).bind g) := bind_assoc x f g
+
+theorem scheduled_set {H : Type} {N : Usize} (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (v : Array U8 N) (message : Str) (worker : Program H Unit) (h : H) (left right : List (Program H Unit)) :
+    Step h (left ++ (do
+        let r ← ParallelWorkerInterleave.set cell v
+        let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r message)
+        worker) :: right)
+      (match cell.read h with | none => cell.write v h | some _ => h)
+      (left ++ (match cell.read h with | none => worker | some _ => liftResult (fail .panic)) :: right) := by
+  have publish := set_step cell v (fun r => do
+    let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r
+      message)
+    worker) h left right
+  have failed (k : Unit → Program H Unit) :
+      (liftM (Result.fail .panic) >>= k) = liftResult (Result.fail .panic) := by
+    change (ITree.vis (E := effects H) (.fail .panic) PEmpty.elim >>= k) = ITree.vis (E := effects H) (.fail .panic) PEmpty.elim
+    rw [vis_bind]
+    congr 1
+    funext empty
+    cases empty
+  have returned (k : Unit → Program H Unit) : (ITree.ret () >>= k) = k () := itree_ret_bind _ _
+  cases occupied : cell.read h <;>
+    simpa [occupied,core.result.Result.expect,failed,lifted_ok,returned] using publish
