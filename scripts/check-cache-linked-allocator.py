@@ -137,6 +137,8 @@ example (s : State) (start : s.pc={drop}) :
     from fors_inputs import check_decoder
     from cache_fors_recover import verify as check_fors_root
     from cache_sha2_order import verify as check_sha2_order
+    from cache_compatible import verify as check_compatibility
+    from cache_public_entry import verify as check_public_entry
     from cache_sha2_sign_gather import verify as check_sign_gather
     from cache_sha2_weights import verify as check_sha2_weights
     from cache_wots_rounds import verify as check_wots_rounds
@@ -148,6 +150,10 @@ example (s : State) (start : s.pc={drop}) :
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     from cache_xmss_recover import verify as check_xmss
     for width in (16,24,32):
+        check_compatibility(ImageEnv(snapshot,image,width))
+        for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
+                         32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
+            check_public_entry(ImageEnv(snapshot,image,width),geometry)
         for height in ((4,8) if width==32 else (3,9)):
             check_xmss(project,image,width,height)
             check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
