@@ -1,4 +1,4 @@
-import Parallel.PoolBorrow
+import Parallel.PoolRetirementProgress
 
 /-! Safety of every finite path through the compiled pool destructor. The checker
 projects the successful low-word branch, the raw job write, the release store,
@@ -84,6 +84,18 @@ def permits (observed : Nat) : Action → Bool
   | .acquiredLow => decide (observed < 2)
   | _ => true
 
+theorem low_at_clear {graph states} (cert : check graph states = true)
+    {pc p hist dst} (path : Walk graph pc p hist) (clearEdge : (pc,.clearJob,dst) ∈ graph)
+    (branch : hist.all (permits word) = true) : word < 2 := by
+  have good := (walk_order cert (path.edge clearEdge)).1
+  have ordered := (walk_order cert path).2
+  have phase : p = .joined := by cases p <;> simp_all [next]
+  have filtered : hist.filter (· != .other) = [.acquiredLow] := by simpa [phase,events] using ordered
+  have lowEvent : Action.acquiredLow ∈ hist := (List.mem_filter.mp
+    (show Action.acquiredLow ∈ hist.filter (· != .other) by rw [filtered]; simp)).1
+  have low := List.all_eq_true.mp branch _ lowEvent
+  simpa [permits] using low
+
 /-- At the raw write, the specific load selected by the branch has seen the
 release sequence of each assigned worker. The external atomic semantics
 supply the modification order and reads-from window. -/
@@ -95,13 +107,25 @@ theorem clears_after_workers {graph states} (cert : check graph states = true)
     (upper : read.source < read.older.length + (Borrow.counterWindow n mods).length)
     (branch : hist.all (permits read.seen.count) = true)
     (w : Nat) (assigned : w < n) : Borrow.ReleaseSequence w read.seen.mods := by
-  have good := (walk_order cert (path.edge clearEdge)).1
-  have ordered := (walk_order cert path).2
-  have phase : p = .joined := by cases p <;> simp_all [next]
-  have filtered : hist.filter (· != .other) = [.acquiredLow] := by simpa [phase,events] using ordered
-  have lowEvent : Action.acquiredLow ∈ hist := (List.mem_filter.mp
-    (show Action.acquiredLow ∈ hist.filter (· != .other) by rw [filtered]; simp)).1
-  have low := List.all_eq_true.mp branch _ lowEvent
-  exact Borrow.counter_source legal read lower upper (by simpa [permits] using low) w assigned
+  exact Borrow.counter_source legal read lower upper (low_at_clear cert path clearEdge branch) w assigned
+
+open ParallelPool.Lease.Worker in
+/-- At the raw job-cell clear, the observed worker control states confirm
+retirement, including both panic-cleanup paths. Applies also on unwind. -/
+theorem clear_worker_outcomes {graph states} (cert : check graph states = true)
+    {pc p hist dst} (path : Walk graph pc p hist) (clearEdge : (pc,.clearJob,dst) ∈ graph)
+    {trace : Nat → Snapshot workers} (clock : WorkerClock workerGraph trace)
+    (checked : ParallelPool.Lease.Worker.check workerGraph workerCert = true) (writes : WritesMatch trace mods)
+    (t : Nat) (read : Borrow.ReadWindow (Borrow.counterWindow workers mods))
+    (lower : read.older.length ≤ read.source)
+    (available : read.source < read.older.length + (Borrow.counterWindow workers (trace t).modifications).length)
+    (branch : hist.all (permits read.seen.count) = true) :
+    (∀ w : Fin workers, Borrow.ReleaseSequence w.val read.seen.mods) ∧
+    ∃ cleanup : Fin workers → Option Bool,
+      (∀ w, ∃ s, ((trace t).control w).2 = .retired (cleanup w) s ∨
+        ((trace t).control w).2 = .finished (cleanup w) s) ∧
+      (∀ w, .flagPanic w.val ∈ read.seen.mods ↔ (cleanup w).isSome = true) ∧
+      (read.seen.count = 1 ↔ ∃ w, (cleanup w).isSome = true) :=
+  (clock.guard_outcomes checked writes t read lower available (low_at_clear cert path clearEdge branch)).2
 
 end ParallelPool.Guard

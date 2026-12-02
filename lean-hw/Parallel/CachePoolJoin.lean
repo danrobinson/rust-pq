@@ -1,6 +1,7 @@
 import Parallel.CacheRuntime
 import Parallel.CacheSortDriver
 import Parallel.OnceRead
+import Parallel.PoolMirClock
 import Parallel.PoolFairDispatch
 import Parallel.PoolJoinHandoff
 import Parallel.PoolRetirementProgress
@@ -643,6 +644,60 @@ theorem fair_returned (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
   obtain ⟨t,ran,_,stable⟩ := fair_callback_steps jobs (participants pool limit) owns trace starts fair
   exact ⟨t,ParallelWorkerPool.Returned.of_steps ran,stable⟩
 
+open ParallelPool.Borrow ParallelPool.Lease ParallelPool.Lease.Worker in
+/-- Partial correctness at an observed successful guard join. Callback moves
+and worker control share a clock. Even an indefinitely starved execution is
+covered if it reached this observation before starvation. -/
+theorem observed_zero_returned (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
+    (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e : Nat)
+    (claimed : pool.claimed = true) (positive : 0 < (epochs e).workers)
+    (helpers : (epochs e).workers = min (limit-1) pool.spawned) (object : Nat → Object)
+    (source : Fin (epochs e).workers → Option Write)
+    (visible : ∀ w : Fin (epochs e).workers, Visible epochs (.copyJob e w) (source w))
+    (trace : Nat → Configuration N)
+    (starts : trace 0 = (start,List.replicate ((epochs e).workers+1) (callback jobs)))
+    (moves : ∀ u, trace (u+1) = trace u ∨ Move (trace u) (trace (u+1)))
+    (worker : Nat → Snapshot (epochs e).workers) (clock : WorkerClock graph worker)
+    (checked : check graph cert = true) (writes : WritesMatch worker (epochs e).modifications)
+    (onOk : ∀ u w, SnapshotStep graph (worker u) w .ok (worker (u+1)) →
+      (trace u).2[w.val+1]? = some (pure ()))
+    (t : Nat) (callerReturned : (trace t).2[0]? = some (pure ()))
+    (available : (epochs e).counter.source < (epochs e).counter.older.length +
+      (counterWindow (epochs e).workers (worker t).modifications).length)
+    (zero : (epochs e).counter.seen.count = 0) :
+    ParallelWorkerPool.Returned pool limit (callback jobs) start (trace t).1 ∧
+      ∀ u ≥ t, trace u = trace t := by
+  obtain ⟨lower,upper⟩ := coherent_counter_bounds epochs co e
+  have helpersReturned := clock.zero_guard_returned checked writes onOk
+    (fun w u returned => (moves u).elim (fun eq => eq ▸ returned)
+      (fun step => step.return_preserved returned)) t (epochs e).counter lower available zero
+  obtain ⟨ran,count⟩ := callback_prefix jobs ((epochs e).workers+1) trace starts moves t
+  have allReturned : (trace t).2 = List.replicate ((epochs e).workers+1) (pure ()) := by
+    apply List.eq_replicate_iff.mpr
+    refine ⟨count,?_⟩
+    intro program member
+    obtain ⟨i,atIndex⟩ := List.mem_iff_getElem?.mp member
+    by_cases caller : i = 0
+    · subst i
+      exact Option.some.inj (atIndex.symm.trans (callerReturned))
+    · have bound := (List.getElem?_eq_some_iff.mp atIndex).1
+      rw [count] at bound
+      let worker : Fin (epochs e).workers := ⟨i-1,by omega⟩
+      have index : worker.val+1 = i := by change i-1+1=i; omega
+      rw [←index] at atIndex
+      exact Option.some.inj (atIndex.symm.trans (helpersReturned worker))
+  have inside := (epochs e).counter.origin lower upper
+  obtain ⟨retired,_,history,flags⟩ := zero_sample (epochs e).legal _ inside zero
+  have sample := terminal_sample (epochs e).legal _ inside (by omega)
+  have exactCounter : (epochs e).counter.seen = ⟨(epochs e).count,(epochs e).modifications⟩ := by
+    exact (show (epochs e).counter.seen = ⟨(epochs e).counter.seen.count,(epochs e).counter.seen.mods⟩ from rfl).trans
+      (by rw [sample.2.1,history])
+  refine ⟨ParallelWorkerPool.Returned.of_observed_counter epochs co e claimed positive helpers object
+    source visible (allReturned ▸ ran) retired (fun ⟨w,h⟩ => flags w h) exactCounter,?_⟩
+  apply clock_stays moves t
+  rintro ⟨_,step⟩
+  exact step.not_after_all_returns ((List.eq_replicate_iff.mp allReturned).2)
+
 open ParallelPool.Borrow ParallelPool.Lease ParallelPool.JoinWake in
 /-- A fair callback trace and its observed guard execution give a cached pool
 return for the supplied dispatch epoch and the heap of that callback trace. -/
@@ -796,6 +851,31 @@ inductive ObservedExecution (jobs : TypedPlan N) (pool : PoolOutcome) (limit : N
       (reported : ∀ t outer, guard t = .tail (.joined outer) → final = (trace t).1)
       (sameLoad : ∀ t outer, guard t = .tail (.joined outer) → (epochs e).counter = outer.read)
 
+  /-- A normal exit already observed at a finite time. Supply successful
+  callback edges and the guard's actual read on the worker clock. -/
+  | normalExit (epochs : (e : Nat) → Epoch e) (coherent : Coherent epochs) (e : Nat)
+      (claimed : pool.claimed = true) (positive : 0 < (epochs e).workers)
+      (helpers : (epochs e).workers = min (limit-1) pool.spawned) (object : Nat → Object)
+      (trace : Nat → Configuration N) (admission : Nat → Nat → ParallelPool.Publication.State)
+      (starts : trace 0 = (start,List.replicate ((epochs e).workers+1) (callback jobs)))
+      (moves : ∀ t, trace (t+1) = trace t ∨
+        AdmittedMove (fun i => i = 0 ∨ ∃ w < (epochs e).workers,
+          i = w+1 ∧ (admission w t).1 = .reading) (trace t) (trace (t+1)))
+      (log : Worker.MirLog (epochs e).workers) (path : log.Follows graph)
+      (checked : Worker.check graph cert = true) (writes : Worker.WritesMatch log.snapshot (epochs e).modifications)
+      (seen : Fin (epochs e).workers → Nat → Option Write)
+      (onCopy : ∀ u w dest, log u = some (w,.copy,dest) →
+        (admission w u).1 = .reading ∧ Visible epochs (.copyJob e w) (seen w u))
+      (onOk : ∀ u w dest, log u = some (w,.ok,dest) →
+        (trace u).2[w.val+1]? = some (pure ()))
+      (caller : Caller.MirLog) (entryPC : Nat) (callerGraph : List Caller.Edge)
+      (callerPath : ∀ u a dest, caller u = some (a,dest) → ((caller.state entryPC u).1,a,dest) ∈ callerGraph)
+      (onCall : ∀ u dest, caller u = some (.call,dest) → (trace u).2[0]? = some (pure ()))
+      (t : Nat) (normal : (caller.state entryPC t).2 = .returned) (reported : (trace t).1 = final)
+      (available : (epochs e).counter.source < (epochs e).counter.older.length +
+        (counterWindow (epochs e).workers (log.snapshot t).modifications).length)
+      (zero : (epochs e).counter.seen.count = 0)
+
 structure ReturnedPublications (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
     (final : CachePoolHeap N) where
   returned : ParallelWorkerPool.Returned pool limit (callback jobs) start final
@@ -885,6 +965,31 @@ theorem ObservedExecution.returned_with_publications (jobs : TypedPlan N) (pool 
     let admitted (u i : Nat) : Prop := i = 0 ∨ ∃ w < (epochs e).workers,
       i = w+1 ∧ (admission w u).1 = .reading
     exact ⟨⟨last ▸ result,.claimed epochs e,co,trace,t,admitted,starts,moves,last,stable⟩⟩
+  | normalExit epochs co e claimed positive helpers object trace admission starts moves
+      log path checked writes seen onCopy onOk caller entryPC callerGraph callerPath onCall t normal reported available zero =>
+    rename_i graph cert
+    have clock := log.clock path
+    have callerClock := caller.clock entryPC callerGraph callerPath onCall
+    have callbackMoves := fun u => (moves u).imp id AdmittedMove.move
+    have callerReturned := callerClock.normal_returned (fun u done => (callbackMoves u).elim
+      (fun eq => eq ▸ done) (fun step => step.return_preserved done)) t normal
+    have lower := (ParallelPool.Borrow.coherent_counter_bounds epochs co e).1
+    have wordLow : (epochs e).counter.seen.count < 2 := by omega
+    obtain ⟨_,_,cleanup,finished,_⟩ := clock.guard_outcomes checked writes t _ lower available wordLow
+    have copied (w : Fin (epochs e).workers) := clock.copied_before_retirement t w
+      ⟨cleanup w,finished w⟩
+    let source := fun w => seen w (copied w).choose
+    have visible (w : Fin (epochs e).workers) : ParallelPool.Lease.Visible epochs (.copyJob e w) (source w) := by
+      obtain ⟨dest,fromLog⟩ := log.callback_edge path checked (.inl rfl) (copied w).choose_spec.2
+      exact (onCopy _ w dest fromLog).2
+    have onSuccess u w (step : ParallelPool.Lease.Worker.SnapshotStep graph (log.snapshot u) w .ok (log.snapshot (u+1))) :
+        (trace u).2[w.val+1]? = some (pure ()) := by
+      obtain ⟨dest,fromLog⟩ := log.callback_edge path checked (.inr rfl) step
+      exact onOk u w dest fromLog
+    obtain ⟨returned,stable⟩ := observed_zero_returned jobs pool limit epochs co e claimed positive
+      helpers object source visible trace starts callbackMoves log.snapshot clock checked writes onSuccess t
+      callerReturned available zero
+    exact ⟨⟨reported ▸ returned,.claimed epochs e,co,trace,t,_,starts,moves,reported,stable⟩⟩
 
 theorem ObservedExecution.returned (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
     (final : CachePoolHeap N) (owns : (jobs.flatten.map Prod.fst).Nodup)

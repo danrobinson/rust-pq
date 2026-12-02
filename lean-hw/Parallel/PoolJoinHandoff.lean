@@ -1,3 +1,4 @@
+import Parallel.PoolRetirementProgress
 import Parallel.PoolJoinProgress
 import Parallel.PoolJoinSC
 
@@ -220,5 +221,34 @@ theorem fair_guard_completion (legal : Trace workers left count history) (positi
   intro u later
   have eq : t+(u-t)=u := by omega
   simpa only [eq,stable (u-t) (by omega)] using link (u-t)
+
+open ParallelPool.Lease.Worker in
+/-- Derive the guard's final acquire from system-wide worker progress, even
+when a worker panics. The source is constrained to writes that have occurred
+on this dispatch's clock by the time of the guard observation. -/
+theorem fair_worker_guard_completion (legal : Trace workers left word mods) (positive : 0 < workers)
+    {worker : Nat → Snapshot workers} (clock : WorkerClock graph worker)
+    (checked : check graph cert = true) (writes : WritesMatch worker mods)
+    (progress : ∀ t, 2 ≤ (worker t).word → ∃ u ≥ t, ∃ w a, a ≠ .other ∧
+      SnapshotStep graph (worker u) w a (worker (u+1)))
+    (guard : Nat → Guard workers mods) (starts : guard 0 = .start) (schedule : GuardSchedule guard)
+    (available : ∀ t read, (guard t).outerRead = some read →
+      read.source < read.older.length + (counterWindow workers (worker t).modifications).length) :
+    ∃ t outer, (∀ u ≥ t, guard u = .tail (.joined outer)) ∧
+      outer.read.seen = ⟨word,mods⟩ ∧
+      (∀ w : Fin workers, ReleaseSequence w.val outer.read.seen.mods) ∧
+      ∃ cleanup : Fin workers → Option Bool,
+        (∀ w, ∃ s, ((worker t).control w).2 = .retired (cleanup w) s ∨
+          ((worker t).control w).2 = .finished (cleanup w) s) ∧
+        (∀ w, .flagPanic w.val ∈ outer.read.seen.mods ↔ (cleanup w).isSome = true) ∧
+        (outer.read.seen.count = 1 ↔ ∃ w, (cleanup w).isSome = true) := by
+  obtain ⟨k,low⟩ := clock.eventually_low checked progress
+  obtain ⟨_,historyAt,_⟩ := (clock.history k).counter_trace checked
+  have window := counterWindow_prefix (n := workers) (clock.history_suffix writes k)
+  have retired := (terminal_sample legal _ (window.subset historyAt.sample_in_window) (low k (Nat.le_refl _))).1
+  obtain ⟨t,outer,stable,sample,joined,_⟩ := fair_guard_completion legal positive retired guard starts schedule
+  have readAt : (guard t).outerRead = some outer.read := by rw [stable t (Nat.le_refl _)]; rfl
+  exact ⟨t,outer,stable,sample,(clock.guard_outcomes checked writes t outer.read outer.lower
+    (available t _ readAt) joined).2⟩
 
 end ParallelPool.JoinWake

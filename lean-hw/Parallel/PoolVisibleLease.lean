@@ -1,4 +1,4 @@
-import Parallel.PoolLease
+import Parallel.PoolRetirementProgress
 namespace ParallelPool.Lease
 open Borrow
 
@@ -95,5 +95,26 @@ theorem dispatched_closure (epochs : (e : Nat) → Epoch e) (co : Coherent epoch
     HB epochs (.useClosure e w) (.endBorrow e) ∧ HB epochs (.useClosure e w) (.initialize (e+later+1)) := by
   rw [visible_source epochs co e w assigned source seen]
   exact ⟨exact_object _,(borrow_lifetime epochs co e w assigned).2.2,reuse epochs co e w assigned later⟩
+
+/-- Connect the unique MIR copy on the worker clock to its borrowed object
+and lifetime. A permitted non-atomic read at that event identifies the
+current installation, including when a later closure reuses its address. -/
+theorem retired_copy_object (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
+    (object : Nat → Object) (e : Nat) (w : Fin (epochs e).workers)
+    {trace : Nat → Worker.Snapshot (epochs e).workers} (clock : Worker.WorkerClock graph trace)
+    (checked : Worker.check graph cert = true) (t : Nat)
+    (done : ∃ c s, ((trace t).control w).2 = .retired c s ∨ ((trace t).control w).2 = .finished c s)
+    (seen : Nat → Option Write) (visible : ∀ u, Worker.SnapshotStep graph (trace u) w .copy (trace (u+1)) →
+      Visible epochs (.copyJob e w) (seen u)) :
+    ∃ u < t, Worker.SnapshotStep graph (trace u) w .copy (trace (u+1)) ∧
+      (∀ v, Worker.SnapshotStep graph (trace v) w .copy (trace (v+1)) → v = u) ∧
+      seen u = some (.install e) ∧ fromCell production object (seen u) = some (.called (object e)) ∧
+      HB epochs (.useClosure e w) (.endBorrow e) ∧
+      ∀ later, HB epochs (.useClosure e w) (.initialize (e+later+1)) := by
+  obtain ⟨u,before,copy,unique⟩ := clock.unique_copy checked t w done
+  have read := visible u copy
+  have called := dispatched_closure epochs co object e w w.isLt (seen u) read
+  exact ⟨u,before,copy,unique,visible_source epochs co e w w.isLt _ read,
+    (called 0).1,(called 0).2.1,fun later => (called later).2.2⟩
 
 end ParallelPool.Lease

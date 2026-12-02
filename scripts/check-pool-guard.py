@@ -240,6 +240,8 @@ theorem valid : check cfg invariant = true := by decide
 theorem order {{pc p history}} (path : Walk cfg pc p history) :
     p ≠ .bad ∧ history.filter (· != .other) = events p := walk_order valid path
 def workers := @clears_after_workers cfg invariant valid
+def workerOutcomes {{workers workerGraph workerCert mods}} :=
+  @clear_worker_outcomes workers workerGraph workerCert mods cfg invariant valid
 theorem complete {{pc p history dst}} (path : Walk cfg pc p history) (exitEdge : (pc,.finish,dst) ∈ cfg) :
     history.filter (· != .other) = [.releaseBusy,.clearJob,.acquiredLow] := exit_order valid path exitEdge
 """)
@@ -331,7 +333,8 @@ def main():
     FACADE["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolJoinHandoff",
                    "Parallel.PoolSlotRouting"], ROOT / "lean-hw")
     FACADE["audit_theorems"]("Parallel.PoolGuard", ["ParallelPool.Guard.walk_order", "ParallelPool.Guard.exit_order",
-                                                  "ParallelPool.Guard.clears_after_workers"])
+                                                  "ParallelPool.Guard.clears_after_workers",
+                                                  "ParallelPool.Guard.clear_worker_outcomes"])
     FACADE["audit_theorems"]("Parallel.PoolJoinWake", [
         "ParallelPool.JoinWake.blocking_join", "ParallelPool.JoinWake.outer_acquire_after_low",
     ])
@@ -351,6 +354,7 @@ def main():
         "ParallelPool.JoinWake.HighCheck.notifier_armed",
         "ParallelPool.JoinWake.fair_guard_tail",
         "ParallelPool.JoinWake.fair_guard_completion",
+        "ParallelPool.JoinWake.fair_worker_guard_completion",
     ])
     FACADE["audit_theorems"]("Parallel.PoolSlotRouting", ["ParallelPool.SlotRouting." + name for name in
         ("issued_prefix", "issued_identities", "callback_slot")])

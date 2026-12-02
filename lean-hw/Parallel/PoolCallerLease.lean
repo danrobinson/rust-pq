@@ -94,4 +94,39 @@ theorem unwind_order {start g states} (valid : check start g states=true) {pc p 
   rename_i invoked
   exact ⟨invoked,rfl⟩
 
+/-- A caller observation clock can pause at any MIR block. Its call edge
+is the successful return of the dispatcher's own callback. -/
+structure Clock (start : Nat) (graph : List Edge) (trace : Nat → Nat × Phase)
+    (returned : Nat → Prop) : Prop where
+  starts : trace 0 = (start,.owns)
+  steps : ∀ t, trace (t+1) = trace t ∨ ∃ a dest,
+    ((trace t).1,a,dest) ∈ graph ∧ trace (t+1) = (dest,next (trace t).2 a) ∧
+    (a = .call → returned t)
+
+/-- At normal exit the caller's callback has returned, independently of
+progress and the worker count. Unwind exits have no such requirement. -/
+theorem Clock.normal_returned (clock : Clock start graph trace returned)
+    (persists : ∀ t, returned t → returned (t+1)) (t : Nat)
+    (normal : (trace t).2 = .returned) : returned t := by
+  let passed : Phase → Prop
+    | .called | .dropped (some true) | .returned => True
+    | _ => False
+  have prior {p a} (h : passed (next p a)) : a = .call ∨ passed p := by
+    cases p <;> cases a <;> simp_all [next,passed]
+    all_goals rename_i outcome
+    all_goals cases outcome with
+      | none => simp_all
+      | some b => cases b <;> simp_all
+  suffices h : ∀ u, passed (trace u).2 → returned u by exact h t (normal ▸ trivial)
+  intro u
+  induction u with
+  | zero => simp [clock.starts,passed]
+  | succ u ih =>
+    intro done
+    apply persists
+    rcases clock.steps u with same | ⟨a,dest,_,edge,call⟩
+    · exact ih (same ▸ done)
+    · rw [edge] at done
+      exact (prior done).elim call ih
+
 end ParallelPool.Lease.Caller

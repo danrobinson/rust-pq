@@ -472,6 +472,7 @@ def audit():
         f"{module}.CachePoolHeap.returned_join", f"{module}.CacheRuntime.ofReturned",
         f"{module}.CachePoolHeap.ObservedExecution.returned", f"{module}.CacheRuntime.ofObserved",
         f"{module}.CachePoolHeap.fair_returned", f"{module}.CachePoolHeap.fair_claimed_returned",
+        f"{module}.CachePoolHeap.observed_zero_returned",
         f"{module}.CachePoolHeap.fair_observed_claimed_returned",
         f"{module}.CachePoolHeap.prefix_counter_fits"
     ])

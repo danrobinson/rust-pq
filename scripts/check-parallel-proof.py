@@ -297,7 +297,10 @@ def main():
             "ParallelPool.Publication.published",
         ],
     )
-    facade["audit_theorems"]("Parallel.PoolProgress", ["ParallelPool.Publication.fair_parked_run"])
+    facade["audit_theorems"]("Parallel.PoolProgress", [
+        "ParallelPool.Publication.fair_parked_run", "ParallelPool.Publication.reader_after_publication",
+        "ParallelPool.Publication.published_without_reader",
+    ])
     facade["audit_theorems"]("Parallel.PoolJoinWake", ["ParallelPool.JoinWake.outer_acquire_after_low"])
     facade["audit_theorems"]("Parallel.LastFinisher", ["ParallelFused.LastFinisher.visibility", "ParallelFused.LastFinisher.can_finish"])
     facade["audit_theorems"]("Parallel.SigningSlots", ["ParallelFused.Slots.constructed"])
