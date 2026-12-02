@@ -8,7 +8,7 @@ from wots_batch import READBUF
 from wots_chains import KEY,STACK,RETURN,angr,agrees,blob,c,integer,load,put,require,return_call,wrbytes
 
 
-def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_small=False,first=0):
+def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,group_small=False,first=0):
     small = geometry is not None and not shake
     family = "9shake_ops" if shake else "8sha2_ops"
     n = env.n
@@ -24,8 +24,11 @@ def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_smal
     init, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
              f'8OnceLockAhj{n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
     base = KEY+0x480000
-    closure = base
+    require(handoff.image is env.image and handoff.worker==pc and handoff.fetch==rmw[0].address,
+            'ticket replay does not match the published worker')
+    closure = handoff.closure
     captures = [base+0x1000*(j+1) for j in range(11 if shake else 10)]
+    captures[:2] = [handoff.counter,handoff.jobs]
     if shake:
         counter,jobs,layers,sk,seed,xslots,params,indices,adrs,stride,fslots = captures
     else:
@@ -63,6 +66,7 @@ def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_smal
                       c.UGE(end,cell_base))
     reserved = [(start,start+size) for start,size,_ in env.image.sections.values() if size]
     reserved += [(address,address+8) for address in publication.method_slots]
+    reserved += [(closure,closure+8*len(captures)),(handoff.counter,handoff.counter+8),(jobs,jobs+24)]
     for lo,hi in reserved:
         s.add_constraints(c.Or(c.ULE(end,lo),c.UGE(cell_base,hi)))
     if group:
@@ -273,7 +277,7 @@ def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_smal
     return template,recurrent,live,{ticket.hash():next_ticket}
 
 
-def verify(environment,publication,geometries,shake=False):
+def verify(environment,publication,handoff,geometries,shake=False):
     cases = [(True,None,True)] if shake else [(False,), (True,)]
     for a,k in geometries:
         if shake:
@@ -288,7 +292,7 @@ def verify(environment,publication,geometries,shake=False):
     live = set()
     checked = []
     def check(case):
-        entry,recurrent,reads,replace = check_arm(environment(),publication,*case)
+        entry,recurrent,reads,replace = check_arm(environment(),publication,handoff,*case)
         live.update(reads)
         check_backedge(recurrent,entry,live,set(),replace)
 

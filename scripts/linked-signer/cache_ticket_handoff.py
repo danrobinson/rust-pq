@@ -1,0 +1,178 @@
+"""Follow a warm one-helper publication from the signer's counter reset to both worker entries."""
+from dataclasses import dataclass
+
+from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+from reject import branch
+from wots_chains import KEY, STACK, agrees, angr, blob, c, integer, put, require, unsigned
+
+
+@dataclass(frozen=True)
+class TicketHandoff:
+    image: object
+    worker: int
+    fetch: int
+    closure: int
+    counter: int
+    jobs: int
+
+
+def verify(env, family, dispatch, worker, trampoline, pool):
+    image = env.image
+    start,words = image.function(family+f'16sign_from_digestKj{env.n:x}_EB6_'.encode(),b'6slhdsa')
+    call, = [start+4*i for i,w in enumerate(words) if w>>26==37 and branch(start+4*i,w)==dispatch]
+    decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
+    decoder.detail = True
+    block = list(decoder.disasm(image.read(b'__text',call-160,160),call-160))
+    arg = block[-2]
+    require(arg.mnemonic=='add' and arg.op_str.startswith('x2, sp, #'),'missing closure argument')
+    closure = STACK+arg.operands[2].imm
+    counter = closure-8
+    loop,_ = image.function(b'4pool11worker_loop',b'6slhdsa')
+    runner,_ = image.function(b'4pool14run_worker_job',b'6slhdsa')
+    def resets(ins):
+        if ins.mnemonic not in ('str','stp') or 'xzr, [sp' not in ins.op_str:
+            return False
+        return STACK+ins.operands[-1].mem.disp+(8 if ins.mnemonic=='stp' else 0)==counter
+    reset, = [ins.address for ins in block if resets(ins)]
+    load, = [ins for ins,cmp in zip(block,block[1:]) if ins.mnemonic=='ldr' and
+             ins.op_str.startswith('x8, [sp, #') and cmp.mnemonic=='cmp' and cmp.op_str=='x8, #1']
+    length_at = STACK+load.operands[1].mem.disp
+    entry = min(reset,load.address)
+    s = env.blank(entry)
+    count = unsigned(s,length_at)
+    def next_instruction(state):
+        nx = env.project.factory.successors(state,num_inst=1)
+        require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous handoff instruction')
+        return nx.flat_successors[0]
+    for at in range(entry,call+4,4):
+        require(s.addr==at,'signer bypassed counter preparation')
+        s = next_instruction(s)
+    require(s.addr==dispatch,'wrong signing dispatch')
+    agrees(s,s.regs.x2,closure,'signer closure at pool entry')
+    agrees(s,unsigned(s,closure),counter,'captured reset location')
+    agrees(s,unsigned(s,counter),0,'ticket counter at dispatch entry')
+    agrees(s,unsigned(s,closure+8)+16,length_at,'captured queue length address')
+    spawned,slot_count = blob('spawned_helpers',8),blob('pool_slots',8)
+    s.add_constraints(c.UGE(s.regs.x0,2),c.UGE(spawned,1),c.ULE(spawned,slot_count),
+                      c.Or(s.regs.x0==2,spawned==1))
+    require(s.solver.satisfiable(),'unreachable one-helper dispatch')
+    slots,arc = KEY+0x680000,KEY+0x681000
+    for addr,value,width in ((pool+128,0,8),(pool-16,0,8),(pool-8,spawned,8),(pool+16,slot_count,8),
+                             (pool+8,slots,8),(slots,arc,8),(pool+120,0,1),(arc+128,0,4)):
+        put(s,addr,value,width)
+    # The caller and helper have private stacks. After preparation only the
+    # named shared locations can receive writes on this prefix.
+    s.globals['stack_top'] = STACK
+    s.globals['in_dispatch'] = True
+    shared = {(pool+120,1),(pool+24,8),(pool+32,8),(pool+40,1),(pool+80,8),(pool+121,1),(arc+128,4)}
+    def write(st):
+        at = integer(st,st.inspect.mem_write_address)
+        size = integer(st,st.inspect.mem_write_length)
+        if st.globals['in_dispatch'] and (at,size) in shared:
+            return
+        require(integer(st,st.regs.sp)<=at and at+size<=st.globals['stack_top'],
+                'handoff wrote outside the active stack or pool record')
+    s.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
+    installed = False
+    helper = None
+    for _ in range(85):
+        at = s.addr
+        if at==worker:
+            break
+        require(dispatch<=at<dispatch+4*102,'unexpected one-helper dispatcher edge')
+        w = int.from_bytes(image.read(b'__text',at,4),'little')
+        if w==0xf8bfc108:
+            addr = integer(s,s.regs.x8)
+            require(addr in (pool+128,pool-16),'wrong Once acquire')
+            s.regs.x8 = unsigned(s,addr)
+        elif w==0x08e97d4b:
+            agrees(s,s.regs.x10,pool+120,'busy claim location')
+            agrees(s,s.regs.w9,unsigned(s,pool+120,1).zero_extend(24),'busy expected')
+            agrees(s,s.regs.w11,1,'busy desired')
+            put(s,pool+120,s.regs.w11[7:0],1)
+        elif w==0xb8eb818c:
+            agrees(s,s.regs.x12,arc+128,'published slot address')
+            agrees(s,s.regs.w11,2,'published pending state')
+            require(not installed,'duplicate pending notification')
+            installed = True
+            old = unsigned(s,arc+128,4)
+            put(s,arc+128,s.regs.w11,4)
+            s.regs.w12 = old
+            agrees(s,unsigned(s,pool+24),trampoline,'published helper target')
+            agrees(s,unsigned(s,pool+32),closure,'published helper closure')
+            agrees(s,unsigned(s,pool+80),2,'published one-helper remaining word')
+            helper = s.copy()
+            for reg in range(31):
+                setattr(helper.regs,f'x{reg}',blob(f'helper_x{reg}',8))
+            helper.regs.pc = loop
+            helper.regs.x0,helper.regs.x1 = pool,arc
+            helper.regs.sp = STACK-0x10000
+            helper.globals['stack_top'] = STACK-0x10000
+            helper.globals['in_dispatch'] = False
+        else:
+            s = next_instruction(s)
+            continue
+        s.regs.pc = at+4
+    require(installed and s.addr==worker,'caller did not enter worker after one publication')
+    def first_fetch(t):
+        t.globals['in_dispatch'] = False
+        agrees(t,t.regs.x0,closure,'worker receiver')
+        for _ in range(24):
+            w = int.from_bytes(image.read(b'__text',t.addr,4),'little')
+            if w&0xffe0fc00==0xf8200000:
+                require((w>>16)&31==8 and w&31==8,'unexpected ticket registers')
+                agrees(t,getattr(t.regs,f'x{(w>>5)&31}'),counter,'worker uses another counter')
+                agrees(t,t.regs.x8,1,'first ticket increment')
+                agrees(t,unsigned(t,counter),0,'counter changed on setup path')
+                fetch = t.addr
+                old = blob('observed_ticket',8)
+                # The Arm execution chooses the old value. Both branches must
+                # use this register and the original signer's job count.
+                t.memory.store(counter,old+t.regs.x8,endness='Iend_LE',inspect=False)
+                t.regs.x8,t.regs.pc = old,fetch+4
+                load_word = int.from_bytes(image.read(b'__text',fetch+4,4),'little')
+                require(load_word&0xfffffc1f==0xf9400809,'unexpected worker job count load')
+                agrees(t,getattr(t.regs,f'x{(load_word>>5)&31}')+16,length_at,'worker job count address')
+                t = next_instruction(t)
+                agrees(t,t.regs.x9,count,'worker job count')
+                t = next_instruction(t)
+                cond, = decoder.disasm(image.read(b'__text',fetch+12,4),fetch+12)
+                require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
+                succ = env.project.factory.successors(t,num_inst=1)
+                target = cond.operands[0].imm
+                require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==
+                        {target,fetch+16},'missing ticket branch')
+                paths = c.Or(*(c.And(*u.solver.constraints) for u in succ.flat_successors))
+                require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
+                for u in succ.flat_successors:
+                    agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
+                return fetch
+            require(worker<=t.addr<worker+96,'left worker before first fetch')
+            t = next_instruction(t)
+        raise ValueError('missing first ticket')
+    # Run the pool loop on the thread's supplied pool and Arc. This is the
+    # path whose first acquire reads the pending word from the slot exchange.
+    polled = False
+    for _ in range(48):
+        at = helper.addr
+        if at==worker:
+            break
+        if at==loop+22*4:
+            require(image.read(b'__text',at,4)==(0x99480288).to_bytes(4,'little'),'wrong helper slot acquire')
+            agrees(helper,helper.regs.x20+128,arc+128,'helper polled another slot')
+            helper.regs.w8 = unsigned(helper,arc+128,4)
+            agrees(helper,helper.regs.w8,2,'helper missed published slot')
+            helper.regs.pc = at+4
+            polled = True
+        else:
+            require(loop<=at<=loop+78*4 or runner<=at<runner+12 or at==trampoline,
+                    'unexpected helper callback path')
+            if at==runner:
+                agrees(helper,helper.regs.x0,trampoline,'helper loaded another callback')
+                agrees(helper,helper.regs.x1,closure,'helper loaded another receiver')
+            helper = next_instruction(helper)
+    require(polled,'helper reached callback without acquiring its slot')
+    require(helper.addr==worker,'helper missed signing worker')
+    fetch = first_fetch(s)
+    require(fetch==first_fetch(helper),'callback ticket sites differ')
+    return TicketHandoff(image,worker,fetch,closure,counter,length_at-16)

@@ -204,4 +204,55 @@ theorem owner_reset_rank (arm : Legal g) (m : ArmReadback.Events E) (legal : Arm
   have rank := congrArg iso (mono.apply_eq (x := e))
   simpa [iso,resetAt] using congrArg Subtype.val rank
 
+/-- Every write at the counter footprint except the two worker fetch sites
+    ends the previous ticket sequence. The stack address may be reused. -/
+def Numbering.ticketBreaks (pc : E → Option Nat) (first back : Nat) : Finset (Fin (n+1)) :=
+  Finset.univ.filter fun i => pc (ns.event g i) ≠ some first ∧ pc (ns.event g i) ≠ some back
+
+/-- Number the worker fetches immediately following a particular physical
+    reset. The full coherence order determines the extent of the interval. -/
+theorem Numbering.tickets_after_reset (legal : Legal g) (pc : E → Option Nat) (first back : Nat)
+    (reset : WritesAt g a) (value : E → BitVec width) (zero : value reset = 0)
+    (separate : pc reset ≠ some first ∧ pc reset ≠ some back)
+    (effect : ∀ w, g.footprint w = some a → (pc w = some first ∨ pc w = some back) →
+      g.lse w ∧ value w = value (g.source (g.half w)) + 1)
+    (capacity : jobs+workers < 2^width) :
+    let breaks := ns.ticketBreaks g pc first back
+    let r := ns.index.symm reset
+    ∃ e : Fin breaks.card, resetAt breaks e = r ∧
+      let w := fun i => ns.event g (layoutIndex breaks e i)
+      ∀ actor : Fin (updateCount breaks e) → Fin workers,
+        (∀ i j, actor i = actor j → g.thread (w i) = g.thread (w j)) →
+        (∀ i j, jobs ≤ (value (g.source (g.half (w i)))).toNat → actor i = actor j →
+          ¬ g.position (w i) < g.position (w j)) →
+        TicketIndices (fun i => (value (g.source (g.half (w i)))).toNat) jobs workers := by
+  classical
+  let breaks := ns.ticketBreaks g pc first back
+  let r := ns.index.symm reset
+  have actual : ns.event g r = reset.val := congrArg Subtype.val (ns.index.apply_symm_apply reset)
+  have mem : r ∈ breaks := by simpa [breaks,Numbering.ticketBreaks,actual] using separate
+  let e := (breaks.orderIsoOfFin rfl).symm ⟨r,mem⟩
+  have atReset : resetAt breaks e = r := congrArg Subtype.val ((breaks.orderIsoOfFin rfl).apply_symm_apply ⟨r,mem⟩)
+  have bound : (resetAt breaks e).val + updateCount breaks e ≤ n := by
+    have := stop_bounds breaks e
+    unfold updateCount
+    omega
+  let w := fun i => ns.event g (layoutIndex breaks e i)
+  have site (i) : pc (w i) = some first ∨ pc (w i) = some back := by
+    have non := layout_not_reset breaks e i
+    by_cases yes : pc (w i) = some first
+    · exact .inl yes
+    · exact .inr ((by simpa [breaks,Numbering.ticketBreaks,w] using non :
+          ¬ pc (w i) = some first → pc (w i) = some back) yes)
+  have address (i) : g.footprint (w i) = some a := (ns.index _).property
+  have start : value (ns.atOffset g (resetAt breaks e).val bound 0) = 0 := by
+    change value (ns.event g _) = 0
+    convert zero using 2
+    exact (congrArg (ns.event g) (show _ = r from (Fin.ext (by simp)).trans atReset)).trans actual
+  refine ⟨e,atReset,?_⟩
+  dsimp only
+  intro actor thread exhaust
+  exact ns.ticket_indices g legal _ bound value start (fun i => (effect _ (address i) (site i)).1)
+    (fun i => (effect _ (address i) (site i)).2) actor thread exhaust capacity
+
 end ParallelCached.ArmCoherence

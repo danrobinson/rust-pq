@@ -27,6 +27,10 @@ def verify(env,shake,builder=False):
     count_at = next(a for name,a in image.symbols if name==b'__MergedGlobals' and
                     any(a==addr+16 for n,addr in image.symbols if b'4pool11PARALLELISM' in n))
     pool = count_at+16
+    handoff = None
+    if not builder:
+        from cache_ticket_handoff import verify as check_ticket_handoff
+        handoff = check_ticket_handoff(env,family,pc,worker,trampoline,pool)
     closure = KEY+0x6a0000
     slot_ptrs = blob('worker_slot_array',8)
     available = c.BVS('pool_slot_count',60).zero_extend(4)
@@ -134,6 +138,7 @@ def verify(env,shake,builder=False):
     template = next(t for t in ends if t.addr==head)
     check_slot_loop(env,pc,words,head)
     check_completion(env,pc,words,template,worker,guard,pool,closure,saved)
+    return handoff
 
 
 def check_slot_loop(env,pc,words,head):

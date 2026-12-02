@@ -520,15 +520,25 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('accepted the selected FORS node as its own sibling')
+        loop,words = image.function(b'4pool11worker_loop',b'6slhdsa')
+        require(words[77]==0xa9418660,'unexpected callback descriptor load')
+        mutant = replace_word(image,loop+77*4,words[77]+0x8000)
+        try:
+            check_pool_dispatch(ImageEnv(snapshot,mutant,width),False)
+        except ValueError as exc:
+            if 'helper loaded another callback' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted a displaced callback descriptor')
     for mode in ('secret','node'):
         check_fors_producer(producer,zero,6,33,mode)
     check_compatibility(ImageEnv(snapshot,image,width))
     publication = check_publication(image,snapshot,ROOT,widths=(width,))[width]
     for shake in (False,True):
         check_job_collect(ImageEnv(snapshot,image,width),shake)
-        for builder in (False,True):
-            check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
-        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),publication,
+        handoff = check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
+        check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder=True)
+        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),publication,handoff,
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
 
 
