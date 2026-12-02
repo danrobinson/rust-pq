@@ -180,6 +180,35 @@ theorem cached_next_root (p : Spec.Params) (valid : p.Valid) (sk pk : Spec.Bytes
   rw [stride,← BitVec.add_assoc,BitVec.add_sub_cancel]
   exact read.trans root
 
+/-- The final node read by cached key generation supplies both returned key
+    buffers. A signature read back from the public signer can therefore be
+    verified with the returned public key for the original message and context. -/
+theorem generated_cache_round_trip (p : Spec.Params) (valid : p.Valid)
+    (seed prf pub : Spec.Bytes) (hs : seed.length=p.n) (hr : prf.length=p.n) (hp : pub.length=p.n)
+    (nodes : List Spec.Bytes)
+    (tree : SpecTreeOk p seed pub {Spec.Adrs.zero with layer := p.d-1} nodes)
+    (view : TreeView p.n nodes) :
+    let last := BitVec.ofNat 64 view.base + BitVec.ofNat 64 nodes.length*BitVec.ofNat 64 p.n -
+      BitVec.ofNat 64 p.n
+    let root := (List.range p.n).map fun k => view.memory ((last+BitVec.ofNat 64 k).toNat)
+    let secret := seed++prf++pub++root
+    let publicKey := pub++root
+    (secret,publicKey)=Spec.slhKeygenInternal p seed prf pub ∧
+      ∀ message context randomness signature, context.length≤255 →
+        signature=Spec.slhSignInternal p (Spec.withContext message context) secret randomness →
+        Spec.slhVerify p message signature context publicKey=true := by
+  dsimp only
+  rw [cached_next_root p valid seed pub _ nodes tree view]
+  refine ⟨rfl,?_⟩
+  intro message context randomness signature short returned
+  obtain ⟨wellFormed,publicEq⟩ := Spec.keygen_keyOk p valid seed prf pub hs hr hp
+  change Spec.slhVerify p message signature context (Spec.slhKeygenInternal p seed prf pub).2=true
+  rw [returned,publicEq]
+  unfold Spec.slhVerify
+  rw [ite_eq_right (Nat.not_lt_of_ge short)]
+  exact Spec.slh_complete_internal p valid (Spec.withContext message context)
+    (Spec.slhKeygenInternal p seed prf pub).1 randomness wellFormed
+
 /-- Comparing the advanced 40-byte record cursor with the saved end
     detects exactly the last layer, even if the one-past address wraps. -/
 theorem layer_record_step (base : BitVec 64) (count layer : Nat) (inside : layer<count)
