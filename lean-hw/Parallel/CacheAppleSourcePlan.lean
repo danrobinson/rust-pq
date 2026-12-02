@@ -1,6 +1,7 @@
 import Parallel.CacheAppleCompletedLayers
 import Parallel.CacheAppleWideWots
 import Parallel.CacheArmResetLayout
+import Parallel.CacheArmJoinedBytes
 
 open Aeneas Aeneas.Std Result
 namespace CacheopsRust.cache.parallelSign
@@ -50,6 +51,69 @@ theorem SourcePlan.packed_owner {jobs : TypedPlan N} (prepared : SourcePlan jobs
     exact List.mem_map_of_mem (f:=fun j => (j,value j)) (by simpa [targets] using owns)
   · rintro j ⟨hj,own,_⟩
     exact uniqueOwner j ⟨len ▸ hj,own⟩
+
+/-- Any byte-valued entry of a typed row agrees with the source value of its slot. -/
+theorem SourcePlan.member_value {jobs : TypedPlan N} (prepared : SourcePlan jobs total value)
+    (j : Fin jobs.length) (member : (slot,v) ∈ jobs[j.val].map byteEntry) : v = value slot := by
+  obtain ⟨_,plan,_,packed⟩ := prepared
+  have row := List.mem_map_of_mem (f:=List.map byteEntry) (List.getElem_mem j.isLt)
+  rw [packed] at row
+  obtain ⟨xs,_,eq⟩ := List.mem_map.mp row
+  rw [← eq] at member
+  obtain ⟨x,_,h⟩ := List.mem_map.mp member
+  cases h
+  rfl
+
+open ParallelCached.ArmCoherence ParallelCached.ArmReadback ParallelCached.CopyProgram in
+/-- A post-join physical byte load has the source-planned value when each
+    classified producer implements its own typed row. The modification
+    inventory can assign stores to any fetch. Packed ownership identifies
+    the fetch, and Arm readback selects its actual callback store. -/
+theorem SourcePlan.read_packed_lane {jobs : TypedPlan N} (prepared : SourcePlan jobs total value)
+    {returned : Fin count → Nat} (tickets : TicketIndices returned jobs.length workers)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*jobs.length ≤ 2^64)
+    (allocation : ∀ offset < 24*jobs.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 jobs.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin jobs.length, decode (fun b => sorted (i.val*32+8+b.val)) = jobs[i.val].map Prod.fst)
+    (stop : Fin count) (exhausted : jobs.length ≤ returned stop) (inside : slot < total)
+    (input : Fin count → Fin N.val → Spec.Byte)
+    (produced : ∀ i (hi : returned i < jobs.length), slot ∈ packedTargets returned heap base decode i →
+      (slot,List.ofFn (input i)) ∈ jobs[returned i].map byteEntry)
+    (ops : List (Transfer N.val)) (sites : List (StoreSite × Nat))
+    (accepted : accepts ops = true) (linked : armSites ops sites = true)
+    (regs : Fin count → Registers Spec.Byte) (writes : Fin count → Writes N.val Spec.Byte)
+    (executed : ∀ i, returned i < jobs.length → slot ∈ packedTargets returned heap base decode i →
+      transfers (input i) ops (regs i) = some (writes i))
+    {rc : RC11.Events E} (p : Projection rc) (guard : RC11.Guard rc.candidate participants)
+    (binding : GuardEvents p guard) {loc : RC11.Location rc.candidate} (read : RC11.Read rc.candidate loc)
+    (lane : Fin N.val) (tick : Fin count → StoreSite → Nat) (observed : E → Spec.Byte)
+    (trans : ∀ {a b c}, rc.po a b → rc.po b c → rc.po a c)
+    (stores : ∀ i, returned i < jobs.length → slot ∈ packedTargets returned heap base decode i →
+      ∀ site v, (site,v) ∈ laneStores (sites.map Prod.fst) (writes i) lane →
+        let k := tick i site+1
+        loc.modified k ∧ p.write (loc.event k) ∧ p.mem (loc.event k) ∧ p.sameLoc (loc.event k) read.event ∧
+          guard.ordered (loc.event k) read.event ∧ observed (loc.event k) = v)
+    (inventory : ∀ k, loc.modified (k+1) → ∃ i, returned i < jobs.length ∧
+      slot ∈ packedTargets returned heap base decode i ∧
+      ∃ site v, (site,v) ∈ laneStores (sites.map Prod.fst) (writes i) lane ∧ tick i site = k)
+    (readValue : ∀ w, rc.rf w read.event → observed read.event = observed w)
+    (rd : p.read read.event) (rm : p.mem read.event) :
+    ∃ i site, slot ∈ packedTargets returned heap base decode i ∧ read.source = tick i site+1 ∧
+      (value slot)[lane.val]? = some (observed read.event) := by
+  obtain ⟨i,⟨hi,target,_⟩,unique⟩ := prepared.packed_owner tickets sorted heap base fits allocation decode source stop exhausted inside
+  have correct f (valid : returned f < jobs.length) (chosen : slot ∈ packedTargets returned heap base decode f) :
+      List.ofFn (input f) = value slot := prepared.member_value ⟨_,valid⟩ (produced f valid chosen)
+  obtain ⟨site,_,stamp,byte⟩ := ArmWorkerPath.read_callback_lane p sites accepted linked lane (input i) (regs i)
+    (executed i hi target) guard binding read (tick i) observed trans (stores i hi target)
+    (fun k live => by
+      obtain ⟨f,hf,chosen,events⟩ := inventory k live
+      have entry := produced f hf chosen
+      rw [correct f hf chosen] at entry
+      have eq := unique f ⟨hf,chosen,entry⟩
+      exact eq ▸ events) rd rm
+  refine ⟨i,site,target,stamp,?_⟩
+  rw [← correct i hi target,readValue _ read.readsFrom,byte]
+  simp
 
 namespace sha2Plan
 

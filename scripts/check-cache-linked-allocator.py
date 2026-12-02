@@ -499,6 +499,17 @@ def batch_worker_dispatch(snapshot,width):
     producer = ImageEnv(snapshot,image,width)
     if width==16:
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
+        require(words[652]==0x3ca86940,'unexpected first FORS signature store')
+        mutant = replace_word(image,pc+652*4,0x3ca86941)  # STR Q1 instead of the loaded Q0
+        contract = check_publication(mutant,snapshot,ROOT,(width,))[width]
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(66,22,3,6,33),False,False,imports,
+                              publication=contract)
+        except ValueError as exc:
+            if 'wrong signature FORS digest' not in str(exc):
+                raise
+        else:
+            raise ValueError('joined signer accepted an unrelated register for the FORS output')
         limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
         index, = [j for j in range(limit) if words[j]==0x52000108]
         mutant = replace_word(image,pc+4*index,0x2a0803e8)

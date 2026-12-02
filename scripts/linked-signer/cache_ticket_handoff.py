@@ -3,10 +3,12 @@ from dataclasses import dataclass
 from functools import partial
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+from cache_callback_join import check_scrub_loop,joined_return,next_instruction,retire
+from cache_joined_fors import fors_samples
 from cache_worker_group import PackedGroup
 from reject import branch
 from wots_batch import READBUF
-from wots_chains import KEY, STACK, agrees, angr, blob, c, integer, put, require, unsigned
+from wots_chains import KEY, STACK, agrees, angr, blob, c, clobber_scratch, integer, put, require, unsigned
 
 
 @dataclass(frozen=True)
@@ -30,10 +32,9 @@ class TicketHandoff:
     row_head: int
 
 
-def next_instruction(env,state):
-    nx = env.project.factory.successors(state,num_inst=1)
-    require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous handoff instruction')
-    return nx.flat_successors[0]
+def preserved(t):
+    names = ('sp',*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))
+    return {name:getattr(t.regs,name) for name in names}
 
 
 def verify(env, family, dispatch, worker, trampoline, pool):
@@ -72,12 +73,14 @@ def verify(env, family, dispatch, worker, trampoline, pool):
     return follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows)
 
 
-def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows,sorted_rows=None,publication=None):
+def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows,sorted_rows=None,publication=None,readback=None):
     """Use the caller's live state for publication, callback entry and the first job lookup."""
     image = env.image
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
     decoder.detail = True
     frame = integer(s,s.regs.sp)
+    signer_regs = preserved(s)
+    signer_resume = integer(s,signer_regs['x30'])
     require(s.addr==dispatch,'ticket handoff started outside dispatch')
     loop,_ = image.function(b'4pool11worker_loop',b'6slhdsa')
     runner,_ = image.function(b'4pool14run_worker_job',b'6slhdsa')
@@ -112,7 +115,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             return
         require(integer(st,st.regs.sp)<=at and at+size<=st.globals['stack_top'],
                 'handoff wrote outside the active stack or pool record')
-    s.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
+    handoff_guard = s.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
     installed = False
     helper = None
     for _ in range(85):
@@ -184,17 +187,17 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         done, = [u for u in succ.flat_successors if u.addr==target]
         return valid,done
 
-    def first_fetch(t):
+    def first_fetch(t,on_return):
         t.globals['in_dispatch'] = False
         agrees(t,t.regs.x0,closure,'worker receiver')
-        saved = {name:getattr(t.regs,name) for name in
-                 ('sp',*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
+        saved = preserved(t)
         resume = integer(t,saved['x30'])
         def check_return(done):
             for _ in range(24):
                 if done.addr==resume:
                     for name,value in saved.items():
                         agrees(done,getattr(done.regs,name),value,'exhausted callback return '+name)
+                    on_return(done)
                     return
                 require(worker<=done.addr<worker_end,
                         'exhausted callback missed its owner')
@@ -280,13 +283,41 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     agrees(s,jobs.data,rows,'compacted queue base changed during dispatch')
     agrees(s,jobs.length,count,'compacted queue length changed during dispatch')
     borrows = [vector(a) for a in (layers,xmss_cells,fors_cells)]
-    fetch,head = first_fetch(s)
-    require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
+    scrub = check_scrub_loop(env)
+    releases = []
+    samples = []
+    def helper_return(done):
+        release = retire(env,done,loop,pool,arc,scrub)
+        agrees(done,release.value,0,'completed signing helper result')
+        releases.append(release)
+        if 'fors_effects' in done.globals:
+            samples.extend(fors_samples(done,done.globals['job_ticket'],len(sorted_rows),
+                                        done.globals['fors_effects'],env.n))
+    fetch,head = first_fetch(helper,helper_return)
+    require(releases and all((r.site,r.address)==(releases[0].site,releases[0].address) for r in releases),
+            'helper exits retired different pool words')
+    read_back = False
+    def caller_return(done):
+        nonlocal read_back
+        resumed = joined_return(env,done,dispatch,pool,frame,signer_resume,releases[0])
+        for name,value in signer_regs.items():
+            agrees(resumed,getattr(resumed.regs,name),value,'joined dispatch return '+name)
+        if readback and publication is not None and not read_back:
+            base,size = [integer(done,unsigned(done,fors_cells+off)) for off in (8,16)]
+            ordered = sorted(samples,key=lambda sample:sample.base)
+            require([row.base for row in ordered]==[base+j*(env.n+8) for j in range(size)],
+                    'helper ticket summaries missed or duplicated a physical FORS cell')
+            resumed.inspect.remove_breakpoint('mem_write',bp=handoff_guard)
+            clobber_scratch(resumed)
+            readback(resumed,ordered)
+            read_back = True
+    require((fetch,head)==first_fetch(s,caller_return),'callback ticket sites differ')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
 def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,worker_ops,publication,after_job):
     """Execute the actual tag load and dispatch for any in-range ticket in the sorted plan."""
     start = state.addr
+    state.globals['job_ticket'] = ticket
     addr = integer(state,base)
     agrees(state,c.ULT(ticket,len(sorted_rows)),True,'ticket outside sorted records')
     rows = {i:state.memory.load(addr+24*i,24,endness='Iend_BE',inspect=False)
@@ -479,6 +510,9 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             option = integer(t,t.regs.x1)
             effects = publication.apply(env,t,cell,option,result,3)
             publication.check_effects(env,t,effects,cell,result)
+            if not xmss:
+                prior = t.globals.get('fors_effects',())
+                t.globals['fors_effects'] = prior+((effects,result),)
             return_call(t)
             ordinal += 1
             if ordinal<publications:

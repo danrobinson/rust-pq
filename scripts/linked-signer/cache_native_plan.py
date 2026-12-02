@@ -1,6 +1,7 @@
 """Check native job construction and unstable sorting for every FIPS geometry and cache shape."""
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
+from cache_joined_fors import ForsRecovery,fors_appends
 from cache_ticket_handoff import follow_claimed
 from wots_chains import (KEY,STACK,RESULT,agrees,angr,blob,c,integer,load,put,require,
                          return_call,unsigned,wrbytes)
@@ -32,8 +33,12 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
         t.regs.x8 = once_state
     acq = next(i for i,w in enumerate(ws) if w==0xf8bfc108)
     env.project.hook(pc+4*acq,once,length=4)
+    public_seed = blob('public_seed',n)
+    seed_context = blob('seed_context',96+n) if not shake else None
     if not shake and n==16:
-        SeedCompression(blob('seed',16)).install(env.project,pc,ws[:acq])
+        compression = SeedCompression(public_seed)
+        compression.install(env.project,pc,ws[:acq])
+        seed_context = compression.seed
     seedfn = env.fun(b'4hash8seed_ctx'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')[0] if not shake and n!=16 else None
     decoder = env.fun(b'4util7base_2b',b'6slhdsa')[0]
     par,sk,pk,r,dig,top,sub,layers,indices,queue = [KEY+0xd00000+65536*j for j in range(10)]
@@ -47,11 +52,14 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     s.regs.x8 = RESULT
     put(s,STACK,sub if hit else 0,8)
     put(s,STACK+8,(2<<hp)-1 if hit else 0,8)
+    put(s,par,n,8)
+    randomizer = blob('signing_randomizer',n)
+    wrbytes(s,r,randomizer)
     for i,v in enumerate(geometry):
         put(s,par+16+4*i,v,4)
     digest = blob('public_digest',m)
     wrbytes(s,dig,digest)
-    wrbytes(s,pk,blob('public_seed',n))
+    wrbytes(s,pk,public_seed)
     if not cold:
         put(s,available+8,workers,8)
     digits = [digest[(m*8-1)-a*j:(m*8)-a*(j+1)].zero_extend(32-a) for j in range(k)]
@@ -81,6 +89,8 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             planned.append((key,3<<level,row))
     def operands(t,borrow):
         require(borrow(3)==sk and borrow(6 if shake else 9)==par,'worker captured different signing inputs')
+        if not shake:
+            agrees(t,load(t,borrow(4),96+n),seed_context,'worker captured another SHA-2 seed context')
         if shake:
             require(borrow(4)==pk,'worker captured another public seed')
             for j,digit in enumerate(digits):
@@ -101,6 +111,12 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             leaf = tree[hp-1:0].zero_extend(32-hp)
             tree = c.LShR(tree,hp)
 
+    def readback(t,samples,seed,address):
+        capacity = n*(1+k*(a+1)+d*(2*n+3+hp))
+        recovery = (env.fun(f'4simd16fors_pk_from_sigKj{n:x}_EB8_'.encode(),family) if shake else
+                    env.fun(f'4fors3arm11pk_from_sigKj{n:x}_EB6_'.encode(),b'6slhdsa'))[0]
+        args = ForsRecovery(recovery,decoder if shake else None,par,dig,md,a,tuple(digits),seed,address)
+        fors_appends(env,t,pc,len(ws),alloc,shim,queue+4*65536,capacity,r,randomizer,samples,args)
     spans = []
     def guard(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
@@ -148,7 +164,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             require(not todo,'sort omitted a scheduled job')
             rows = [load(s,queue+32*j+8,24) for j in range(len(planned))]
             check_dispatch_inputs(env,s,spans,alloc,shim,family,queue,capacity,rows,active*hp,k*(a+1),
-                                  layers,indices,shake,workers,guards,operands,publication)
+                                  layers,indices,shake,workers,guards,operands,publication,readback)
             return
         if at==alloc:
             require(stage in (0,2),'unexpected job-planner allocation')
@@ -179,7 +195,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             return_call(s)
         elif at==seedfn:
             agrees(s,s.regs.x0,pk,'job planner seed context')
-            wrbytes(s,s.regs.x8,blob('seed_context',120 if n==24 else 128))
+            wrbytes(s,s.regs.x8,seed_context)
             return_call(s)
         elif imports.get(at) in ('_memcpy','_memmove'):
             dst,src,size = [integer(s,getattr(s.regs,f'x{j}')) for j in range(3)]
@@ -198,7 +214,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     raise ValueError('native queue planning failed to finish')
 
 def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, capacity, rows,
-                          xmss_count, fors_count, layers, indices, shake, workers, guards, operands, publication):
+                          xmss_count, fors_count, layers, indices, shake, workers, guards, operands, publication, readback):
     """Continue the planner's machine state through compaction and cell allocation to dispatch."""
     n = env.n
     dispatch, = [at for name,at in env.image.symbols if b'4pool7execute' in name and
@@ -275,7 +291,10 @@ def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, 
         for j,row in enumerate(rows):
             agrees(t,load(t,dest+24*j,24),row,'signer dispatched different sorted job bytes')
         operands(t,capture)
+        seed = capture(4)
+        forest_address = load(t,capture(8 if shake else 6),28)
         for event,bp in guards:
             t.inspect.remove_breakpoint(event,bp=bp)
         follow_claimed(env,t,family,dispatch,worker,trampoline,pool,closure,capture(0),capture(1)+16,
-                       c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows,publication=publication)
+                       c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows,publication=publication,
+                       readback=lambda resumed,samples:readback(resumed,samples,seed,forest_address))
