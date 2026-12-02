@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheFillOwner"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheOwnedRuntime"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -513,6 +513,13 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillProgress", [
+        f"{module}.CachePoolHeap.Replay.OwnedMoves.{name}" for name in ("fair_callbacks", "progress_iff_return", "retire")
+    ])
+    facade["audit_theorems"]("Parallel.CacheOwnedRuntime", [
+        f"{module}.SourceFill.joined", f"{module}.SourceReadback.returned",
+        f"{module}.CacheRuntime.ofSourceFill", "CacheopsRust.Public.source_fill_signatures",
     ])
     facade["audit_theorems"]("Parallel.CacheFillFlags", [
         f"{module}.CachePoolHeap.Replay.{name}" for name in (
