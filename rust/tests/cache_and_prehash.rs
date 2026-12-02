@@ -368,6 +368,23 @@ fn cache_rejects_mismatched_key() {
     let _ = cache::sha2_128f::sign_deterministic_cached(b"oops", b"", &sk2, &cache1);
 }
 
+// A matching public half does not establish that SK.seed built the cached tree.
+#[test]
+fn cached_equivalence_requires_the_original_tree_seed() {
+    let mut sk = [0u8; 64];
+    let mut pk = [0u8; 32];
+    let cache = cache::sha2_128f::keygen_with_cache(&[1; 48], &mut sk, &mut pk);
+    sk[0] ^= 1;
+    assert!(cache.matches_key(&sk));
+
+    let cached = cache::sha2_128f::sign_deterministic_cached(b"m", b"", &sk, &cache).unwrap();
+    let fresh = slhdsa::sha2_128f::api::sign_deterministic(b"m", b"", &sk).unwrap();
+    // The final three sibling nodes belong to the top tree.
+    let auth = cached.len() - 3 * 16;
+    assert_eq!(&cached[..auth], &fresh[..auth]);
+    assert_ne!(&cached[auth..], &fresh[auth..]);
+}
+
 #[test]
 fn cache_matches_nist_acvp_vectors() {
     let files = [
