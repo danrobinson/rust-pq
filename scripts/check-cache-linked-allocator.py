@@ -115,7 +115,20 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted a shortened Keccak permutation')
+    from cache_wots_sign import verify as check_wots_driver
     for width in (16,24,32):
+        check_wots_driver(project,image,width)
+        if width==16:
+            signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')
+            first_store = signer+114*4
+            mutant = replace_word(first_store,word(image,first_store)^1)
+            try:
+                check_wots_driver(project_for(mutant),mutant,width)
+            except ValueError as exc:
+                if 'cached WOTS wrote a different chain endpoint' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted substituted WOTS endpoint')
         check_shake_pair(image,width,b'4sha36single')
     from sha2_tree_hash import verify as check_sha2_hash
     from cache_seed import inline_seed
