@@ -278,6 +278,11 @@ theorem TicketIndices.packed_row {returned : Fin count → Nat} (tickets : Ticke
   rw [addr,Nat.add_assoc,allocation _ inside]
   exact JobCollect.collect_bytes sorted 24 jobs i.val b.val used b.isLt
 
+/-- Physical destinations decoded at the packed address selected by a fetch. -/
+def packedTargets (returned : Fin count → Nat) (heap : JobCollect.Memory α) (base : BitVec 64)
+    (decode : (Fin 24 → α) → List Nat) (i : Fin count) : List Nat :=
+  decode (fun b => heap (base + BitVec.ofNat 64 (returned i)*24 + BitVec.ofNat 64 b.val).toNat)
+
 /-- If two workers select the same destination from physical queue bytes,
     they used the same fetch. The source plan may include packed jobs
     publishing several cells per row. -/
@@ -288,9 +293,9 @@ theorem TicketIndices.packed_cell_exclusive {returned : Fin count → Nat} {rows
     (decode : (Fin 24 → α) → List Nat)
     (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
     (i j : Fin count) (hi : returned i < rows.length) (hj : returned j < rows.length) :
-    let targets := fun f => decode (fun b => heap (base + BitVec.ofNat 64 (returned f)*24 + BitVec.ofNat 64 b.val).toNat)
+    let targets := packedTargets returned heap base decode
     ∀ slot ∈ targets i, slot ∈ targets j → i = j := by
-  let targets := fun f => decode (fun b => heap (base + BitVec.ofNat 64 (returned f)*24 + BitVec.ofNat 64 b.val).toNat)
+  let targets := packedTargets returned heap base decode
   have read (f : Fin count) (valid : returned f < rows.length) : rows[returned f]? = some (targets f) := by
     have within : f.val < rows.length := tickets.numbered f ▸ valid
     have bytes := funext fun b => (tickets.packed_row sorted heap base fits allocation f valid b).2
@@ -300,5 +305,61 @@ theorem TicketIndices.packed_cell_exclusive {returned : Fin count → Nat} {rows
   change ∀ slot ∈ targets i, slot ∈ targets j → i = j
   intro slot left right
   exact tickets.cell_exclusive rows unique (read i hi) (read j hj) left right
+
+/-- At the first acquire of a target flag, the only possible source in this
+    allocation lifetime is its initializer. Every worker store is assigned
+    to a decoded ticket and follows that ticket's acquire for the cell.
+    Internal same-location read/write order excludes a later local store. -/
+theorem TicketIndices.packed_flag_source {returned : Fin count → Nat} {rows : List (List Nat)}
+    (tickets : TicketIndices returned rows.length workers) (unique : rows.flatten.Nodup)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*rows.length ≤ 2^64)
+    (allocation : ∀ offset < 24*rows.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 rows.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
+    (m : ArmReadback.Events E) (load : Fin count → Nat → E) (init : Nat → E) (store : E → Nat → Prop)
+    (routed : ∀ w slot, store w slot → w = init slot ∨
+      ∃ j, returned j < rows.length ∧ slot ∈ packedTargets returned heap base decode j ∧ m.po (load j slot) w)
+    (sameThread : ∀ {r w}, m.po r w → m.thread r = m.thread w)
+    (rw : ∀ {r w}, m.rf w r → m.thread w = m.thread r → ¬ m.po r w)
+    (i : Fin count) (used : returned i < rows.length) (target : slot ∈ packedTargets returned heap base decode i)
+    (rf : m.rf w (load i slot)) (live : store w slot) : w = init slot := by
+  rcases routed w slot live with initial | ⟨j,hj,other,later⟩
+  · exact initial
+  · have same := tickets.packed_cell_exclusive unique sorted heap base fits allocation decode source i j used hj slot target other
+    subst j
+    exact False.elim (rw rf (sameThread later).symm later)
+
+/-- The read half of the subsequent fresh-cell CAS must also observe the
+    initializer. Only modifications strictly between initialization and
+    claim need classification, allowing other lifetimes at this address. -/
+theorem TicketIndices.packed_claim_source {returned : Fin count → Nat} {rows : List (List Nat)}
+    (tickets : TicketIndices returned rows.length workers) (unique : rows.flatten.Nodup)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*rows.length ≤ 2^64)
+    (allocation : ∀ offset < 24*rows.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 rows.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
+    (g : Execution E A) (legal : Legal g) (claim : Fin count → Nat → E)
+    (ns : Numbering g addr n) (init : Fin (n+1)) (cas : Fin n) (before : init < cas.succ)
+    (routed : ∀ k, init < k → k < cas.succ →
+      ∃ j, returned j < rows.length ∧ slot ∈ packedTargets returned heap base decode j ∧
+        g.thread (ns.event g k) = g.thread (claim j slot) ∧
+        g.position (claim j slot) ≤ g.position (ns.event g k))
+    (i : Fin count) (used : returned i < rows.length) (target : slot ∈ packedTargets returned heap base decode i)
+    (atClaim : ns.event g cas.succ = claim i slot) (active : ns.active g cas) :
+    g.source (g.half (claim i slot)) = ns.event g init := by
+  rw [← atClaim,ns.lse_source g legal active]
+  by_cases eq : cas.castSucc = init
+  · rw [eq]
+  have lt : init < cas.castSucc := by
+    have diff : init.val ≠ cas.val := fun h => eq (Fin.ext h.symm)
+    change init.val < cas.val+1 at before
+    change init.val < cas.val
+    omega
+  have next : cas.castSucc < cas.succ := Fin.castSucc_lt_succ
+  obtain ⟨j,hj,other,thread,pos⟩ := routed cas.castSucc lt next
+  have same := tickets.packed_cell_exclusive unique sorted heap base fits allocation decode source i j used hj slot target other
+  subst j
+  rw [← atClaim] at thread pos
+  exact False.elim (Nat.not_lt_of_ge pos (ns.local_position g legal _ _ next thread))
 
 end ParallelCached.ArmCoherence

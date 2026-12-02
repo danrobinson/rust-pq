@@ -152,6 +152,10 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             continue
         s.regs.pc = at+4
     require(installed and s.addr==worker,'caller did not enter worker after one publication')
+    if sorted_rows is not None:
+        worker_end = image.starts[image.starts.index(worker)+1]
+        body = decoder.disasm(image.read(b'__text',worker,worker_end-worker),worker)
+        first,back = [op.address for op in body if op.mnemonic=='ldadd']
     def first_fetch(t):
         t.globals['in_dispatch'] = False
         agrees(t,t.regs.x0,closure,'worker receiver')
@@ -197,7 +201,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                         require(head is not None,'worker skipped row pointer load')
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
                         if sorted_rows is not None:
-                            check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,publication)
+                            require(fetch==first,'unexpected first ticket site')
+                            check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,publication)
                         return fetch,head
                     require(worker<=site<worker+256,'left worker before reading job tag')
                     valid = next_instruction(env,valid)
@@ -241,7 +246,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
-def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,publication):
+def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,publication):
     """Execute the actual tag load and dispatch for any in-range ticket in the sorted plan."""
     start = state.addr
     addr = integer(state,base)
@@ -273,9 +278,10 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
         if t.addr in targets:
             agrees(t,tag,targets[t.addr],'worker dispatched wrong sorted job variant')
             seen.append(c.And(*t.solver.constraints))
-            if targets[t.addr]==0:
+            variant = targets[t.addr]
+            if variant==0 or family==b'8sha2_ops':
                 t.inspect.remove_breakpoint('mem_read',bp=row_guard)
-                check_xmss_call(env,t,decoder,base+24*ticket,data,closure,family,publication)
+                check_scalar_job(env,t,decoder,base+24*ticket,data,closure,family,variant,back,publication)
         else:
             require(start<=t.addr<=other.address,'unexpected control while decoding job tag')
             if t.addr==zero.address:
@@ -288,80 +294,136 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
     require(not state.solver.satisfiable(extra_constraints=[~c.Or(*seen)]),'missing sorted ticket branch')
 
 
-def check_xmss_call(env,t,decoder,row_addr,row,closure,family,publication):
-    """Follow the selected XMSS row through its node call into the real setter arguments."""
+def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publication):
+    """Follow the selected job through its scalar producers, publications and next fetch."""
     from wots_chains import load, return_call
     def capture(i):
         return integer(t,unsigned(t,closure+8*i))
-    layers,cells = capture(2),capture(5)
-    layers_base,layer_count = [integer(t,unsigned(t,layers+off)) for off in (8,16)]
-    cell_base,cell_count = [integer(t,unsigned(t,cells+off)) for off in (8,16)]
-    sk,seed = capture(3),capture(4)
-    layer = row.get_bytes(8,8).reversed
+    counter = capture(0)
+    xmss = variant==0
+    small = variant==2
+    kind = 'XMSS' if xmss else 'FORS'
     slot = row.get_bytes(16,8).reversed
     height = row.get_bytes(4,4).reversed
-    agrees(t,c.ULT(layer,layer_count),True,'selected XMSS layer out of bounds')
-    agrees(t,c.ULT(slot,cell_count),True,'selected XMSS destination out of bounds')
-    layer_rows = {i:load(t,layers_base+40*i,40) for i in range(layer_count)}
-    layer_row = c.ite_dict(layer,layer_rows,layer_rows[0])
+    cells = capture(5 if xmss else 7)
+    cell_base,cell_count = [integer(t,unsigned(t,cells+off)) for off in (8,16)]
+    sk,seed = capture(3),capture(4)
+    records = [(row_addr,row)]
+    if xmss:
+        layers = capture(2)
+        layers_base,layer_count = [integer(t,unsigned(t,layers+off)) for off in (8,16)]
+        layer = row.get_bytes(8,8).reversed
+        agrees(t,c.ULT(layer,layer_count),True,'selected XMSS layer out of bounds')
+        layer_rows = {i:load(t,layers_base+40*i,40) for i in range(layer_count)}
+        layer_row = c.ite_dict(layer,layer_rows,layer_rows[0])
+        records.append((layers_base+40*layer,layer_row))
+        address = layer_row.get_bytes(0,32)
+        index = c.LShR(layer_row.get_bytes(32,4).reversed,height)^1
+    else:
+        address = load(t,capture(6),32)
+        index = row.get_bytes(8,4).reversed
+    publications = 1
+    if small:
+        a = integer(t,unsigned(t,capture(9)+28,4))
+        tree = row.get_bytes(4,4).reversed
+        digit = row.get_bytes(8,4).reversed
+        cutoff = min(a,8)
+        agrees(t,row.get_bytes(12,4).reversed,cutoff,'wrong small FORS cutoff')
+        slot = tree.zero_extend(32)*(a+1)
+        publications += cutoff
+    require(publications<=cell_count,'job exceeds cell allocation')
+    agrees(t,c.ULE(slot,cell_count-publications),True,f'selected {kind} last cell out of bounds')
     cell = cell_base+slot*(env.n+8)
     flag_offset = 0 if env.n==24 else env.n
     for i in range(cell_count):
-        agrees(t,unsigned(t,cell_base+i*(env.n+8)+flag_offset),3,'XMSS cell modified before first job')
+        agrees(t,unsigned(t,cell_base+i*(env.n+8)+flag_offset),3,f'{kind} cell modified before first job')
     def indexed(st):
         address = st.inspect.mem_read_address
-        if isinstance(address,int) or not address.symbolic:
-            return
         size = integer(st,st.inspect.mem_read_length)
+        if isinstance(address,int) or not address.symbolic:
+            at = integer(st,address)
+            require(at+size<=cell_base or cell_base+cell_count*(env.n+8)<=at,
+                    'worker read a result cell outside the checked acquire')
+            return
         # A paired load can produce two accesses at one PC. Prove the
         # effective displacement of each access against the actual records.
-        for ptr,data in ((row_addr,row),(layers_base+40*layer,layer_row)):
+        for ptr,data in records:
             delta = c.simplify(address-ptr)
             off = st.solver.eval(delta)
             if off+size<=data.size()//8 and not st.solver.satisfiable(extra_constraints=[delta!=off]):
                 st.memory.store(READBUF,data.get_bytes(off,size),endness='Iend_BE',inspect=False)
                 st.inspect.mem_read_address = READBUF
                 return
-        raise ValueError('XMSS indexed load outside its selected records')
+        raise ValueError(f'{kind} indexed load outside its selected records')
     t.inspect.b('mem_read',when=angr.BP_BEFORE,action=indexed)
+    node = '4xmss9xmss_node' if xmss else '4fors9fors_node'
     producer = (env.fun(f'4simd9xmss_nodeKj{env.n:x}_EB8_'.encode(),b'5cache9shake_ops')[0]
-                if family==b'9shake_ops' else env.fun(f'4xmss9xmss_nodeKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0])
+                if family==b'9shake_ops' else env.fun(f'{node}Kj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0])
     setter, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
                f'8OnceLockAhj{env.n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
-    result = blob('selected_xmss_node_result',env.n)
+    prf = env.fun(f'4hash11thash_shortKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0] if small else None
+    results = [blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
+    ordinal = 0
+    def produced():
+        t.memory.store(integer(t,t.regs.x8),results[ordinal],size=env.n,endness='Iend_BE')
+        return_call(t)
     domain = t.copy()
     called = acquired = False
-    for _ in range(84):
+    for _ in range(84*(1+publications)):
         if t.addr==producer:
-            require(not called,'duplicate XMSS node call')
-            leaf = layer_row.get_bytes(32,4).reversed
-            for i,arg in enumerate((sk,(c.LShR(leaf,height)^1).zero_extend(32),height.zero_extend(32),seed)):
-                agrees(t,getattr(t.regs,f'x{i}'),arg,'selected XMSS node argument')
-            agrees(t,load(t,t.regs.x4,32),layer_row.get_bytes(0,32),'selected XMSS node address')
-            t.memory.store(integer(t,t.regs.x8),result,size=env.n,endness="Iend_BE")
-            return_call(t)
+            require(not called,f'duplicate {kind} node call')
+            require(ordinal<publications,'extra node after last publication')
+            if small:
+                require(ordinal>0,'missing FORS secret before siblings')
+                h = ordinal-1
+                height = c.BVV(h,32)
+                index = (tree<<(a-h))+(c.LShR(digit,h)^1)
+            for i,arg in enumerate((sk,index.zero_extend(32),height.zero_extend(32),seed)):
+                agrees(t,getattr(t.regs,f'x{i}'),arg,f'selected {kind} node argument')
+            agrees(t,load(t,t.regs.x4,32),address,f'selected {kind} node address')
+            produced()
+            called = True
+        elif t.addr==prf:
+            require(not called and ordinal==0,'unexpected FORS secret call')
+            for reg,arg in ((0,seed),(2,sk),(3,env.n)):
+                agrees(t,getattr(t.regs,f'x{reg}'),arg,'selected FORS secret argument')
+            secret_address = c.Concat(address.get_bytes(0,12),c.BVV(6,32).reversed,address.get_bytes(16,4),
+                                      c.BVV(0,32),((tree<<a)+digit).reversed)
+            agrees(t,load(t,t.regs.x1,28),secret_address,'selected FORS secret address')
+            produced()
             called = True
         elif t.addr==setter:
-            require(called and acquired,'XMSS setter before node or acquire')
-            agrees(t,t.regs.x0,cell,'selected XMSS setter destination')
-            agrees(t,unsigned(t,t.regs.x1,1),1,'selected XMSS setter Option tag')
-            agrees(t,load(t,t.regs.x1+1,env.n),result,'selected XMSS setter payload')
-            if publication is not None:
-                option = integer(t,t.regs.x1)
-                effects = publication.apply(env,t,cell,option,result,3)
-                publication.check_effects(env,t,effects,cell,result)
-            for constraint in set(t.solver.constraints)-set(domain.solver.constraints):
-                agrees(domain,constraint,True,'XMSS publication excluded a selected row')
-            return
+            require(called and acquired,f'{kind} setter before node or acquire')
+            result = results[ordinal]
+            agrees(t,t.regs.x0,cell,f'selected {kind} setter destination')
+            agrees(t,unsigned(t,t.regs.x1,1),1,f'selected {kind} setter Option tag')
+            agrees(t,load(t,t.regs.x1+1,env.n),result,f'selected {kind} setter payload')
+            if publication is None:
+                # Image mutations can be checked up to the initializer without its contract.
+                return
+            option = integer(t,t.regs.x1)
+            effects = publication.apply(env,t,cell,option,result,3)
+            publication.check_effects(env,t,effects,cell,result)
+            return_call(t)
+            ordinal += 1
+            cell = cell_base+(slot+ordinal)*(env.n+8)
+            called = acquired = False
         else:
             op, = decoder.disasm(env.image.read(b'__text',t.addr,4),t.addr)
+            if op.mnemonic=='ldadd':
+                require(t.addr==back and ordinal==publications and not called,'wrong fetch after job publications')
+                agrees(t,getattr(t.regs,op.reg_name(op.operands[2].mem.base)),counter,'recurrent ticket counter')
+                agrees(t,getattr(t.regs,op.reg_name(op.operands[0].reg)),1,'recurrent ticket increment')
+                for constraint in set(t.solver.constraints)-set(domain.solver.constraints):
+                    agrees(domain,constraint,True,f'{kind} publication excluded a selected row')
+                return
             if op.mnemonic in ('ldapr','ldapur'):
-                require(called and not acquired,'unexpected XMSS acquire')
+                require(called and not acquired,f'unexpected {kind} acquire')
                 mem = op.operands[1].mem
-                agrees(t,getattr(t.regs,op.reg_name(mem.base))+mem.disp,cell+flag_offset,'selected XMSS flag')
+                agrees(t,getattr(t.regs,op.reg_name(mem.base))+mem.disp,cell+flag_offset,f'selected {kind} flag')
                 setattr(t.regs,op.reg_name(op.operands[0].reg),3)
                 t.regs.pc = op.address+4
                 acquired = True
             else:
                 t = next_instruction(env,t)
-    raise ValueError('selected XMSS job did not reach setter')
+    raise ValueError(f'selected {kind} job did not reach next fetch')

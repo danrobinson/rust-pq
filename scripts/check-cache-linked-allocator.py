@@ -539,6 +539,15 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('worker accepted the selected leaf in place of its XMSS sibling')
+        require(words[112]==0x528000c8,'unexpected FORS secret address type instruction')
+        mutant = replace_word(image,pc+112*4,0x52800068)  # FORS_TREE in place of FORS_PRF
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,False,imports)
+        except ValueError as exc:
+            if 'selected FORS secret address' not in str(exc):
+                raise
+        else:
+            raise ValueError('worker accepted a tree address for the selected FORS secret')
         pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.
