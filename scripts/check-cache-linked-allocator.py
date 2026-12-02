@@ -231,10 +231,27 @@ example (s : State) (start : s.pc={drop}) :
     else:
         raise ValueError('accepted a builder worker that skips tickets')
     check_context_frame(env,memcpy)
-    # Drop each width's native solver allocations before starting the next.
+    # Exit between independent solver batches so native allocations are reclaimed.
+    invoke = ("import runpy,sys; from pathlib import Path; "
+              "runpy.run_path(sys.argv[1])[sys.argv[2]](Path(sys.argv[3]),*map(int,sys.argv[4:]))")
     for width in (16,24,32):
-        invoke = "import runpy,sys; from pathlib import Path; runpy.run_path(sys.argv[1])['check_width'](Path(sys.argv[2]),int(sys.argv[3]))"
-        subprocess.run([sys.executable,'-c',invoke,__file__,snapshot,str(width)],check=True)
+        batches = [('batch_shake_leaves',(active,)) for active in range(1,9)]
+        batches.extend((name,()) for name in (
+            'batch_sha2_endpoints',
+            'batch_sha2_roots',
+            'batch_sha2_compression',
+            'batch_tree_nodes',
+            'batch_worker_dispatch',
+            'batch_signer_geometry',
+            'batch_xmss_recovery',
+            'batch_fors_recovery',
+            'batch_wots_recovery',
+            'batch_mutation_cases',
+        ))
+        for name,arguments in batches:
+            print(f'Checking {name} at width {width} {arguments}',flush=True)
+            subprocess.run([sys.executable,'-c',invoke,__file__,name,snapshot,str(width),
+                            *map(str,arguments)],check=True)
     from sha2_tree_hash import verify as check_sha2_hash
     from cache_seed import inline_seed
     for n in (16,24,32):
@@ -397,17 +414,48 @@ example (s : State) (start : s.pc={drop}) :
     print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations, initializer loops and cleanups, including caller stores and signature Vec growth in six cached callers')
 
 
-def check_width(snapshot,width):
+def batch_shake_leaves(snapshot,width,active):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
-    from cache_chain_loop import verify as check_chain_loop
-    from cache_packed_hash import verify as check_packed_hash
-    from tree_hash import verify as check_shake_pair
-    from cache_xmss_recover import verify as check_xmss
-    from cache_wots_sign import verify as check_wots_driver
-    from fors_inputs import check_decoder
-    from cache_fors_recover import verify as check_fors_root
-    from cache_fors_producers import check as check_fors_producer
+    from cache_shake_leaves import verify as check_shake_leaves
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    check_shake_leaves(ImageEnv(snapshot,image,width),active,zero)
+
+
+def batch_sha2_endpoints(snapshot,width):
+    from wots_chains import ImageEnv
+    from cache_sha2_endpoints import verify as check_sha2_endpoints
+    image = Image(snapshot.read_bytes())
+    for lanes in (1,2,4):
+        check_sha2_endpoints(ImageEnv(snapshot,image,width),snapshot,lanes)
+
+
+def batch_sha2_roots(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    producer = ImageEnv(snapshot,image,width)
+    for height in range(5):
+        check_sha2_tree_batch(producer,height,zero)
+
+
+def batch_sha2_compression(snapshot,width):
+    from wots_chains import ImageEnv
+    from cache_sha2_lane_block import verify as check_sha2_lane_block
+    image = Image(snapshot.read_bytes())
+    for lanes in (2,4):
+        for off in range(0,{16:640,24:1280,32:2304}[width],64 if width==16 else 128):
+            check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
+
+
+def batch_tree_nodes(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
     from cache_sha2_node import verify as check_sha2_node
     from cache_shake_node import verify as check_shake_node
     from cache_shake_parents import verify as check_shake_parents
@@ -415,54 +463,10 @@ def check_width(snapshot,width):
     from cache_sha2_subtree import verify as check_sha2_subtree
     from cache_sha2_fors_gen import verify as check_sha2_fors_gen
     from cache_sha2_parents import verify as check_sha2_parents
-    from cache_sha2_lane_block import verify as check_sha2_lane_block
-    from cache_sha2_tree_batch import verify as check_sha2_tree_batch
-    from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
-    from cache_tree_worker import verify as check_tree_worker
-    from cache_sha2_endpoints import verify as check_sha2_endpoints
-    from cache_shake_leaves import verify as check_shake_leaves
-    from cache_precompute import verify as check_precompute
-    from cache_keygen import verify as check_keygen
-    from cache_serial_signer import verify as check_serial_signer
-    from cache_serial_xmss import verify as check_serial_xmss
-    from cache_native_plan import verify as check_native_plan
-    from cache_sha2_fors_sign import verify as check_sha2_serial_fors
-    from cache_shake_fors_sign import verify as check_shake_serial_fors
-    from cache_sha2_order import verify as check_sha2_order
-    from cache_compatible import verify as check_compatibility
-    from cache_public_digest import verify as check_public_digest
-    from cache_sha2_digest_leaves import verify as check_digest_leaves
-    from cache_job_collect import verify as check_job_collect
-    from cache_pool_dispatch import verify as check_pool_dispatch
-    from cache_publication import verify as check_publication
-    from cache_worker_ticket import verify as check_worker_tickets
-    from cache_public_entry import verify as check_public_entry
-    from cache_sha2_sign_gather import verify as check_sign_gather
-    from cache_sha2_weights import verify as check_sha2_weights
-    from cache_wots_rounds import verify as check_wots_rounds
-    from cache_sha2_xmss import verify as check_sha2_xmss
-    from cache_sha2_fors import verify as check_sha2_fors
-    from cache_fors_leaf import verify as check_fors_leaf
-    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
-    from cache_wots_recover import Recovery
     image = Image(snapshot.read_bytes())
-    project = project_for(image)
     imports = import_stubs(image,snapshot)
     zero, = [a for a,name in imports.items() if name=="_bzero"]
-    memcpy = import_address(image,snapshot,'_memcpy')
-    drop, = [a for name,a in image.symbols if name.endswith(b'___rust_dealloc')]
-    reserve, = [a for name,a in image.symbols if b'7reserve21do_reserve_and_handle' in name
-                and name.endswith(b'6slhdsa')]
     producer = ImageEnv(snapshot,image,width)
-    for active in range(1,9):
-        check_shake_leaves(ImageEnv(snapshot,image,width),active,zero)
-    for lanes in (1,2,4):
-        check_sha2_endpoints(ImageEnv(snapshot,image,width),snapshot,lanes)
-    for height in range(5):
-        check_sha2_tree_batch(producer,height,zero)
-    for lanes in (2,4):
-        for off in range(0,{16:640,24:1280,32:2304}[width],64 if width==16 else 128):
-            check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
     check_shake_pk(producer)
     for power in range(8 if width==32 else 9):
         check_shake_parents(producer,1<<power,zero)
@@ -477,6 +481,22 @@ def check_width(snapshot,width):
         check_sha2_node(producer,xmss)
     for height in range(9 if width==32 else 10):
         check_shake_node(producer,height,imports)
+
+
+def batch_worker_dispatch(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_fors_producers import check as check_fors_producer
+    from cache_native_plan import verify as check_native_plan
+    from cache_compatible import verify as check_compatibility
+    from cache_job_collect import verify as check_job_collect
+    from cache_pool_dispatch import verify as check_pool_dispatch
+    from cache_publication import verify as check_publication
+    from cache_worker_ticket import verify as check_worker_tickets
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    producer = ImageEnv(snapshot,image,width)
     if width==16:
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
         limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
@@ -510,6 +530,28 @@ def check_width(snapshot,width):
             check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
         check_worker_tickets(lambda: ImageEnv(snapshot,image,width),publication,
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
+
+
+def batch_signer_geometry(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
+    from cache_tree_worker import verify as check_tree_worker
+    from cache_precompute import verify as check_precompute
+    from cache_keygen import verify as check_keygen
+    from cache_serial_signer import verify as check_serial_signer
+    from cache_native_plan import verify as check_native_plan
+    from cache_public_digest import verify as check_public_digest
+    from cache_sha2_digest_leaves import verify as check_digest_leaves
+    from cache_public_entry import verify as check_public_entry
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    memcpy = import_address(image,snapshot,'_memcpy')
+    drop, = [a for name,a in image.symbols if name.endswith(b'___rust_dealloc')]
+    reserve, = [a for name,a in image.symbols if b'7reserve21do_reserve_and_handle' in name
+                and name.endswith(b'6slhdsa')]
+    producer = ImageEnv(snapshot,image,width)
     for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
                      32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
         check_public_entry(ImageEnv(snapshot,image,width),geometry)
@@ -529,11 +571,40 @@ def check_width(snapshot,width):
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
+
+
+def batch_xmss_recovery(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_xmss_recover import verify as check_xmss
+    from cache_serial_xmss import verify as check_serial_xmss
+    from cache_sha2_xmss import verify as check_sha2_xmss
+    image = Image(snapshot.read_bytes())
+    project = project_for(image)
+    imports = import_stubs(image,snapshot)
+    producer = ImageEnv(snapshot,image,width)
     for height in ((4,8) if width==32 else (3,9)):
         for shake in (False,True):
             check_serial_xmss(producer,height,shake)
         check_xmss(project,image,width,height)
         check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
+
+
+def batch_fors_recovery(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from fors_inputs import check_decoder
+    from cache_fors_recover import verify as check_fors_root
+    from cache_fors_producers import check as check_fors_producer
+    from cache_sha2_fors_sign import verify as check_sha2_serial_fors
+    from cache_shake_fors_sign import verify as check_shake_serial_fors
+    from cache_sha2_fors import verify as check_sha2_fors
+    from cache_fors_leaf import verify as check_fors_leaf
+    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    producer = ImageEnv(snapshot,image,width)
     for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
         check_sha2_serial_fors(producer,height,count)
         check_shake_serial_fors(producer,height,count,zero)
@@ -548,6 +619,24 @@ def check_width(snapshot,width):
         if width==16:
             for level in range(height):
                 check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count,level)
+
+
+def batch_wots_recovery(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_chain_loop import verify as check_chain_loop
+    from cache_packed_hash import verify as check_packed_hash
+    from cache_wots_sign import verify as check_wots_driver
+    from cache_sha2_order import verify as check_sha2_order
+    from cache_sha2_sign_gather import verify as check_sign_gather
+    from cache_sha2_weights import verify as check_sha2_weights
+    from cache_wots_rounds import verify as check_wots_rounds
+    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
+    from cache_wots_recover import Recovery
+    image = Image(snapshot.read_bytes())
+    project = project_for(image)
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
     if width>16:
         for lanes in (2,4):
             check_fors_hash(ImageEnv(snapshot,image,width),snapshot,0,lanes)
@@ -565,6 +654,22 @@ def check_width(snapshot,width):
     for kind in ('header','short','pair','secrets'):
         check_packed_hash(project,image,imports,width,kind)
     check_wots_driver(project,image,width)
+
+
+def batch_mutation_cases(snapshot,width):
+    from wots_chains import ImageEnv
+    from signer_inventory import import_stubs
+    from cache_chain_loop import verify as check_chain_loop
+    from tree_hash import verify as check_shake_pair
+    from cache_xmss_recover import verify as check_xmss
+    from cache_wots_sign import verify as check_wots_driver
+    from cache_fors_recover import verify as check_fors_root
+    from cache_sha2_sign_gather import verify as check_sign_gather
+    from cache_sha2_xmss import verify as check_sha2_xmss
+    from cache_wots_recover import Recovery
+    image = Image(snapshot.read_bytes())
+    imports = import_stubs(image,snapshot)
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
     if width==16:
         sign_pc,sign_words = image.function(b'15wots_sign_fusedKj10_EB6_',b'8arm_wide')
         tag, = [i for i,w in enumerate(sign_words) if w==0x4f0024a3]

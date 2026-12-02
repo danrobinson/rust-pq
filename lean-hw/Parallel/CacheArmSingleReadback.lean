@@ -17,12 +17,16 @@ private abbrev publicationStore {E : Type} {model : RC11.Events E} (p : Projecti
     MachineFill.Execution. The same events model supplies all store, load
     and counter observations. The resulting record retains the given
     reads-from choices, returned values, and allocation addresses. -/
-theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
+noncomputable def Execution.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors : Nat}
     {jobs : TypedPlan N} {admitted : Nat → Nat → Prop} {trace : Nat → State N} {initialBytes : Nat → Option U8}
     {log : Nat → Issued N}
-    (issued : Issued.Classified log jobs out xmss fors trace admitted) (geometry : ArrayGeometry xmss fors out)
+    (issued : Issued.Classified log jobs out xmss fors trace admitted) (allocations : CapturedReservations xmss fors out)
     (records : (k : Nat) → Worker.DispatchRecord k) (j : Nat) (co : Coherent (fun k => (records k).epoch))
     (guard : ReturnLog records j (fun t => (trace t).frames) .returned)
+    {computed : Result (TypedPlan N)} (queue : computed = .ok jobs) {limit : Nat}
+    (acquired : out.pool.claimed = true) (helpers : (records j).workers = min (limit-1) out.pool.spawned)
+    (object : Nat → Object) (cell : CellLog (fun k => (records k).epoch))
+    (starts : trace 0 = initial 2)
     {E A : Type} (g : ArmCoherence.Execution E A) (obs : SampleTrace out xmss fors (records j).time g)
     (facts : Issued.CellEvents obs.samples issued initialBytes) (p : Projection obs.model) {a : A} {n count : Nat}
     (ns : Numbering g a n) (s : EpochSlices n count) {e : Fin count}
@@ -55,14 +59,24 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
     (loadByte : ∀ i (hi : i < xmss+fors), ∀ k, let r := (obs.byte ⟨i,hi⟩ k)
       p.read r ∧ p.mem r ∧ ∀ t, (obs.location (out.payloadByte xmss i k.val)).modified t →
         p.sameLoc ((obs.location (out.payloadByte xmss i k.val)).event t) r)
-    :
-    ∃ mem : MemoryReadback jobs out xmss fors (.claimed (fun k => (records k).epoch) j) co (fun t => ((trace t).view jobs).erase) admitted (records j).time initialBytes (Issued.image log out xmss issued.code),
-      mem.toPhysicalReads.toReadSamples = obs.samples := by
-  obtain ⟨epoch,binding,before,after⟩ :=
+    : Execution computed out.pool limit xmss fors := by
+  have workers : (records j).workers = 1 := size.trans one
+  let dispatch := PostJoin.Dispatch.claimed (fun k => (records k).epoch) j
+  refine { jobs := jobs, queue := queue, out := out, samePool := rfl, allocations := allocations,
+           dispatch := dispatch, coherent := co, trace := trace, admitted := admitted,
+           image := Issued.image log out xmss issued.code, program := issued.program,
+           starts := ?_, last := (records j).time, initialBytes := initialBytes,
+           exit := .claimed records j acquired (by omega) helpers object cell guard, memory := ?_ }
+  · change trace 0 = initial ((records j).workers+1)
+    simpa [workers] using starts
+  let geometry := allocations.geometry
+  have joinedMemory :=
     joined.epoch_memory g ns s p value c legal normal aligned one (fun k => (records k).epoch) j co size ((records j).success guard.exit guard.notUnwinding).zero active effect (fun i => ⟨readHalf i,rfl⟩) pairs dec acq
+  let epoch := joinedMemory.choose
+  obtain ⟨binding,before,after⟩ := joinedMemory.choose_spec
   let visibility := Visibility.arm p binding
-  refine ⟨{ toPhysicalReads := obs.samples.physical issued.program geometry (facts.captured geometry).sampleValues, epoch := epoch, visibility := visibility,
-            flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }, rfl⟩
+  refine { toPhysicalReads := obs.samples.physical issued.program geometry (facts.captured geometry).sampleValues, epoch := epoch, visibility := visibility,
+            flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }
   · intro i hi
     exact (after _ _).mpr ⟨flags i hi,obs.poTrans guardReturn (flags i hi)⟩
   · intro i hi k
