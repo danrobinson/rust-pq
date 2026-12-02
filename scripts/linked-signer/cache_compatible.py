@@ -3,6 +3,27 @@ from wots_batch import READBUF
 from wots_chains import KEY,STACK,RETURN,agrees,angr,blob,c,integer,put,require,wrbytes
 
 
+def replay_matching(env,st,entry,end):
+    """Run a successful native check for every value admitted by the caller."""
+    require(st.addr==entry,'wrong cache compatibility entry')
+    stack,resume = integer(st,st.regs.sp),integer(st,st.regs.lr)
+    initial = tuple(st.solver.constraints)
+    for _ in range(90):
+        if st.addr==resume:
+            agrees(st,st.regs.sp,stack,'compatibility return SP')
+            domain = c.Solver()
+            domain.add(initial)
+            require(domain.satisfiable() and not domain.satisfiable(extra_constraints=[~c.And(*st.solver.constraints)]),
+                    'cache compatibility excluded a valid generated or matching key')
+            st.solver.reload_solver(list(initial))
+            return st
+        require(entry<=st.addr<end,'compatible key or cache rejected')
+        successors = env.project.factory.successors(st)
+        require(len(successors.flat_successors)==1 and not successors.unconstrained_successors,'ambiguous compatibility')
+        st = successors.flat_successors[0]
+    raise ValueError('cache compatibility failed to return')
+
+
 def verify(env):
     n = env.n
     pc,end = env.fun(f'12TopTreeCacheKj{n:x}_E17assert_compatibleB4_'.encode(),b'5cache')

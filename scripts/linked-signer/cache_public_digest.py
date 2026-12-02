@@ -264,6 +264,9 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
     require(not full.satisfiable(extra_constraints=[~c.Or(*(c.And(*st.solver.constraints) for st in ends))]),
             'restricted cached digest inputs')
     if len(ends)==1:
+        # The preceding coverage proof shows this sole continuation accepts
+        # every original input, including every deferred cryptographic value.
+        ends[0].solver.reload_solver(list(init))
         return ends[0]
     merged,_,_ = ends[0].merge(*ends[1:])
     return merged
