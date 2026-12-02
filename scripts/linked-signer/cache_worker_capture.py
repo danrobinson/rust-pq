@@ -59,6 +59,22 @@ def verify(project,code,edges,preds,start,frame,fp,diverging,names,rec,seed_orig
     require(jobload.op_str.startswith('x8, [sp, #') and workers.mnemonic=='ldr' and
             workers.op_str.startswith('x9, [sp, #'),'unexpected worker limit sources')
     jobs = jobload.operands[1].mem.disp-16
+    high = next(p for p in sorted(code) if code[p].mnemonic=='umulh')
+    weighted = code[high-(20 if rec.shake else 24)].operands[-1].mem.disp-(0 if rec.shake else 8)
+    require(jobs==weighted+24,'closure does not borrow the converted job vector')
+    commit = next(p for p in range(high,entry,4) if code[p].mnemonic=='str' and
+                  code[p].op_str==f'x8, [sp, #{jobs+16:#x}]')
+    live = track_word(code,edges,preds,commit+4,jobs,fp,{call},diverging,24)
+    require(jobs in live[call],'converted job descriptor overwritten before dispatch')
+    pending,seen = [start],{commit}
+    while pending:
+        at = pending.pop()
+        if at in seen:
+            continue
+        require(at!=call,'worker launch bypasses conversion of weighted jobs')
+        seen.add(at)
+        if code[at].mnemonic!='bl' or code[at].operands[0].imm not in diverging:
+            pending.extend(edges[at])
     count,available = blob('mapped_queue_length',8),blob('available_threads',8)
     put(s,sp+jobs+16,count,8)
     put(s,sp+workers.operands[1].mem.disp,available,8)

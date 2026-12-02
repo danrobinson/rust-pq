@@ -28,6 +28,13 @@ from cell_allocator import bounds_at_calls, check_call, project_for
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
+    subprocess.run(['lake','build','Parallel.CacheJobCollect'],cwd=ROOT/'lean-hw',check=True)
+    audit = subprocess.run(['lake','env','lean','--stdin'],cwd=ROOT/'lean-hw',text=True,check=True,
+                           input='import Parallel.CacheJobCollect\n#print axioms ParallelCached.JobCollect.packedCapacity\n'
+                                 '#print axioms ParallelCached.JobCollect.packedLength\n',stdout=subprocess.PIPE).stdout
+    for name in ('packedCapacity','packedLength'):
+        axioms, = re.findall(r"'ParallelCached.JobCollect\."+name+r"' depends on axioms: \[([^\]]*)\]",audit)
+        require(set(axioms.split(', '))<={'propext','Quot.sound','Classical.choice'},'unexpected queue axiom')
     from cache_worker_retirement import verify as check_retirement
     check_retirement(image,snapshot,ROOT)
     from cache_pool_guard import verify as check_guard
@@ -156,6 +163,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_context_frame import verify as check_context_frame
     from cache_public_digest import verify as check_public_digest
     from cache_sha2_digest_leaves import verify as check_digest_leaves
+    from cache_job_collect import verify as check_job_collect
     from cache_pool_dispatch import verify as check_pool_dispatch
     from cache_worker_ticket import verify as check_worker_tickets
     from cache_public_entry import verify as check_public_entry
@@ -175,6 +183,7 @@ example (s : State) (start : s.pc={drop}) :
     for width in (16,24,32):
         check_compatibility(ImageEnv(snapshot,image,width))
         for shake in (False,True):
+            check_job_collect(ImageEnv(snapshot,image,width),shake)
             check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
             check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
                                  {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)

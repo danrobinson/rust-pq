@@ -97,6 +97,20 @@ theorem allocation_and_len (job count cap : Nat) (positive : 0 < job) (fits : co
   have lower := (Nat.le_div_iff_mul_le positive).mpr enough
   exact ⟨Nat.mul_le_mul_right _ lower, Nat.div_mul_le_self .., Nat.mul_div_cancel _ positive⟩
 
+/-- Unsigned multiply-high followed by the linked four-bit shift. -/
+theorem packedCapacity (cap : Nat) (bound : cap*32 < 2^63) :
+    ((cap*32*12297829382473034411)/2^64)/16 = cap*32/24 := by
+  omega
+/-- The linked cursor subtraction, shift and multiply recover the ticket count. -/
+theorem packedLength (n : Nat) (bound : n*24 < 2^63) :
+    ((n*24/8)*12297829382473034411) % 2^64 = n := by
+  have stride : n * 24 / 8 = 3*n := by omega
+  rw [stride]
+  have ident : (3*n)*12297829382473034411=n+2^64*(2*n) := by omega
+  rw [ident, Nat.add_mul_mod_self_left]
+  apply Nat.mod_eq_of_lt
+  omega
+
 /-- A scalar or unrolled `OnceLock::new` store stays inside its own row and
 before every later row, provided the compiler's group fits in the slot array. -/
 theorem publication_group_ranges (count start lanes stride offset width : Nat)
