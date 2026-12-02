@@ -1886,6 +1886,8 @@ def main():
                     raise ValueError('rebuilt cached signer changed the selected digest or Once symbols')
                 native_signer = fresh_path.with_suffix('.o')
             objdump = sysroot / 'lib/rustlib' / host / 'bin/llvm-objdump'
+            if target == 'aarch64-apple-darwin':
+                PUBLICATION_AARCH64['check_pool_readback'](objdump, native_signer, path)
             PUBLICATION_INITIALIZER['check'](objdump,objdump.with_name('llvm-readobj'),target,native_signer,
                                               initializers,native_callers, geometry=geometry,
                                               digest_binding=(digest_binding['digests'], digest_binding['sponge'],

@@ -515,9 +515,21 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
     ])
+    facade["audit_theorems"]("Parallel.CacheRC11", [
+        f"ParallelCached.RC11.{name}" for name in ("Retirement.to_final", "Guard.order_of_return",
+            "Guard.race_free", "Publication.happens_before", "Read.after_publication")
+    ])
+    facade["audit_theorems"]("Parallel.CacheRC11Model", [
+        f"ParallelCached.RC11.Events.{name}" for name in ("sw_of_sequence", "hb_of_fragment", "fragment_coherent")
+    ])
+    facade["audit_theorems"]("Parallel.CacheEpochMemory", [f"{module}.EpochMemory.guard"])
+    facade["audit_theorems"]("Parallel.CacheFlagReadback", [
+        f"{module}.{name}" for name in ("ArrayGeometry.flagAddress_injective", "AcquireFlags.sample", "AcquireFlags.reads_release", "AcquireFlags.writer")
+    ])
     facade["audit_theorems"]("Parallel.CacheCopyBytes", [
         f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in (
-            "ByteClock.machine", "ByteClock.agrees", "ByteClock.after_join", "ByteClock.visible", "OperandTick.project", "ProgramClock.bytes",
+            "ByteClock.machine", "ByteClock.agrees", "ByteClock.after_join", "ByteClock.visible", "ByteClock.byte_persists", "PayloadReads.joined_byte",
+            "MemoryReadback.flags", "MemoryReadback.payload", "OperandTick.project", "ProgramClock.bytes",
             "Exit.count", "Exit.retired", "Exit.source_return", "Recorded.returned",
         )
     ])

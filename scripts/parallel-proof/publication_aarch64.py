@@ -24,6 +24,30 @@ def decode(objdump, obj, symbol):
     return code, relocations
 
 
+def check_pool_readback(objdump, obj, path):
+    functions = re.findall(r'(?m)^define [^\n@]*@([\w.]+)\([^\n]*\{\n([\s\S]*?)^}', path.read_text())
+    worker, = [name for name, body in functions if '4pool14ensure_workers' in name
+               and re.search(r'atomicrmw sub ptr [^\n]*i64 2 seq_cst', body)]
+    guard, = [name for name, body in functions if '9PoolGuard' in name and '4Drop4drop' in name
+              and 'load atomic i64' in body]
+    worker_code, _ = decode(objdump, obj, '_' + worker)
+    guard_code, _ = decode(objdump, obj, '_' + guard)
+    retire, = [pc for pc, (op, _) in worker_code.items() if op == 'ldaddal']
+    writes = [(pc, op, args) for pc, (op, args) in worker_code.items()
+              if args and args[0] in ('x26', 'w26') and op not in ('stp', 'ldaddal', 'ldp')]
+    if (len(writes) != 1 or writes[0][0] >= retire or writes[0][1:] != ('mov', ['x26', '#-0x2'])
+            or worker_code[retire-4] != ('add', ['x8', 'x20', '#0x50'])
+            or worker_code[retire] != ('ldaddal', ['x26', 'x8', '[x8]'])):
+        raise ValueError('Apple Arm pool retirement operand or counter address changed')
+    loads = [pc for pc, (_, args) in guard_code.items() if '[x20, #0x50]' in args]
+    locked, = [pc for pc, insn in guard_code.items() if insn == ('ldar', ['x8', '[x8]'])]
+    if (not loads or guard_code[min(loads)-4] != ('ldr', ['x20', '[x0]'])
+            or any(guard_code[pc] != ('ldapur', ['x8', '[x20, #0x50]']) for pc in loads)
+            or guard_code[locked-4] != ('add', ['x8', 'x20', '#0x50'])
+            or guard_code[locked+4] != ('cmp', ['x8', '#0x1'])):
+        raise ValueError('Apple Arm pool guard acquire instruction or counter address changed')
+
+
 def linux_helpers(sysroot, host, folder, symbols=(CAS, SWAP)):
     rustlib = sysroot / 'lib/rustlib'
     binaries = rustlib / host / 'bin'

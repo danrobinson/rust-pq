@@ -1,6 +1,9 @@
 import Parallel.CacheMachineFill
 import Parallel.CacheCopyRegisters
 import Parallel.CacheLiveArrays
+import Parallel.CacheFlagReadback
+import Parallel.CacheEpochMemory
+import Parallel.CacheRC11Model
 
 open Aeneas Aeneas.Std ParallelOnceRead
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
@@ -101,6 +104,39 @@ theorem ByteClock.agrees (clock : ByteClock jobs out xmss fors trace image admit
     · rwa [same,bytes]
     · exact tick.agrees g ih
 
+/-- Once a payload byte has been written, later stores to the same physical
+    address can only repeat its value, including during the copy itself. -/
+private theorem stores_persist {out : PhysicalReturn N} {s : State N}
+    (g : ArrayGeometry xmss fors out) (prior : Agrees out xmss fors s mem)
+    (inside : slot<xmss+fors) (owner : s.cells slot = .running actor v)
+    (lanes : List (Fin N.val)) (seen : mem address=some b) :
+    lanes.foldl (laneStore out xmss slot v) mem address=some b := by
+  induction lanes generalizing mem with
+  | nil => exact seen
+  | cons k rest ih =>
+    apply ih (store_agrees g prior inside owner k)
+    by_cases same : address=out.payloadByte xmss slot k.val
+    · subst address
+      have agrees := prior slot inside k
+      have value : b=v.val[k.val]? := by simpa [owner,seen] using agrees
+      simp [laneStore,value]
+    · simpa [laneStore,Function.update,same] using seen
+
+theorem ByteClock.byte_persists {trace : Nat → State N} {out : PhysicalReturn N}
+    (clock : ByteClock jobs out xmss fors trace image admitted) (starts : trace 0=initial workers)
+    (g : ArrayGeometry xmss fors out) (before : t≤u) (seen : image t address=some b) :
+    image u address=some b := by
+  induction before with
+  | refl => exact seen
+  | step before ih =>
+    rcases clock.moves _ with ⟨_,mem⟩ | ⟨a,_,tick⟩
+    · rwa [mem]
+    · generalize state : trace (_+1)=post at tick
+      generalize eq : image (_+1)=after at tick ⊢
+      cases tick with
+      | store _ _ lanes _ inside owner => exact stores_persist g (clock.agrees starts g _) inside owner lanes ih
+      | machine => exact ih
+
 private theorem ByteTick.joined {s post : State N} (tick : ByteTick jobs out xmss fors a s mem post afterMem)
     (done : s.frames = List.replicate workers .returned) :
     post.frames = s.frames ∧ post.counter = s.counter ∧ afterMem = mem := by
@@ -139,12 +175,13 @@ def ObservedBytes {N : Usize} (out : PhysicalReturn N) (xmss fors : Nat)
     let addr := out.payloadByte xmss i k.val
     (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? = (image addr).getD (initialBytes addr)
 
-theorem ByteClock.visible {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
+theorem ByteClock.visible_at {initialBytes : Nat → Option U8} {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
     {trace : Nat → State N} {image : Nat → Copies} {ordered : ByteStore N → Prop} {actor : Nat} {v : Array U8 N}
     (clock : ByteClock jobs out xmss fors trace image admitted)
     (g : ArrayGeometry xmss fors out) (starts : trace 0 = initial workers)
-    (obs : ObservedBytes out xmss fors initialBytes (image last))
-    (actual : (trace last).cells i = .complete actor v) (inside : i<xmss+fors) (k : Fin N.val) :
+    (actual : (trace last).cells i = .complete actor v) (inside : i<xmss+fors) (k : Fin N.val)
+    (read : (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? =
+      (image last (out.payloadByte xmss i k.val)).getD (initialBytes (out.payloadByte xmss i k.val))) :
     HeapByte out xmss fors
       (fun s => s.OccurredOn jobs (fun t => (trace t).view jobs) admitted (xmss+fors) last)
       ordered (out.payloadByte xmss i k.val) ((out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]?) := by
@@ -156,7 +193,18 @@ theorem ByteClock.visible {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn
   have completed : (projected last).cells i = .complete actor v := actual
   obtain ⟨_,u,t,_,before,early,_,copy,_⟩ := history.publication completed
   exact .data (.copied ⟨u,actor,i,k,v⟩ ⟨Nat.lt_trans before early,inside,copy⟩ rfl
-    (by simpa [stored] using obs i inside k))
+    (by simpa [stored] using read))
+
+theorem ByteClock.visible {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
+    {trace : Nat → State N} {image : Nat → Copies} {ordered : ByteStore N → Prop} {actor : Nat} {v : Array U8 N}
+    (clock : ByteClock jobs out xmss fors trace image admitted)
+    (g : ArrayGeometry xmss fors out) (starts : trace 0 = initial workers)
+    (obs : ObservedBytes out xmss fors initialBytes (image last))
+    (actual : (trace last).cells i = .complete actor v) (inside : i<xmss+fors) (k : Fin N.val) :
+    HeapByte out xmss fors
+      (fun s => s.OccurredOn jobs (fun t => (trace t).view jobs) admitted (xmss+fors) last)
+      ordered (out.payloadByte xmss i k.val) ((out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]?) := by
+  exact clock.visible_at (initialBytes:=initialBytes) g starts actual inside k (obs i inside k)
 
 open ParallelCached.CopyProgram
 
@@ -308,6 +356,19 @@ structure FlagReads (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : N
       FillStep jobs actor (.cell i .release) (trace t) (trace (t+1)) →
       flagIndex ((trace (t+1)).1.cells i) ≤ flagIndex ((trace (load i hi).sourceTime).1.cells i)
 
+private def acquireReadback {out : PhysicalReturn N} {trace : Nat → FillState N}
+    (flags : AcquireFlags jobs out xmss fors dispatch trace admitted last)
+    (geometry : ArrayGeometry xmss fors out) (moves : FillMoves jobs trace admitted)
+    (starts : trace 0=FillState.initial workers) (stable : ∀ t≥last, trace t=trace last) :
+    FlagReads jobs out xmss fors dispatch trace admitted last where
+  load i hi := ⟨min ((flags.source i).map Nat.succ |>.getD 0) last, Nat.min_le_right _ _,
+    out.flag (out.flagAddress xmss i),flags.sample geometry starts stable hi⟩
+  loaded _ _ := rfl
+  coherence := by
+    intro i hi hb t early actor _ released
+    have src := flags.reads_release moves geometry hi hb early released
+    simp [src,Nat.min_eq_left (Nat.succ_le_of_lt early)]
+
 private def FlagReads.observation {trace : Nat → FillState N}
     (flags : FlagReads jobs out xmss fors dispatch trace admitted last)
     (moves : FillMoves jobs trace admitted) (starts : trace 0=FillState.initial (dispatch.workers+1))
@@ -431,6 +492,133 @@ theorem Exit.source_return {trace : Nat → State N} (exit : Exit pool limit tra
       guard.path guard.labels (fun u dest took => atIndex u _ (guard.onCall u dest took)) guard.normal rfl
       guard.exit guard.notUnwinding
 
+/-- Each ordinary byte read selects a source snapshot at its address.
+    Write-read coherence excludes a snapshot before a happens-before
+    store that first initializes that byte. -/
+structure PayloadReads (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
+    (dispatch : PostJoin.Dispatch) (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
+    (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies) where
+  time : Nat → Fin N.val → Nat
+  source : Nat → Fin N.val → Nat
+  afterJoin : ∀ i<xmss+fors, ∀ k, last≤time i k
+  beforeRead : ∀ i<xmss+fors, ∀ k, source i k≤time i k
+  observed : ∀ i<xmss+fors, ∀ k : Fin N.val, let addr := out.payloadByte xmss i k.val
+    (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? = (image (source i k) addr).getD (initialBytes addr)
+  coherence : ∀ i<xmss+fors, ∀ k, ∀ t<last, let addr := out.payloadByte xmss i k.val
+    image t addr=none → image (t+1) addr≠none →
+    FillOrder jobs dispatch trace admitted last (.writePayload i) (.readPayload i) → t<source i k
+
+private theorem first_store {image : Nat → Copies} (empty : image 0 addr=none)
+    (present : image last addr≠none) :
+    ∃ t<last, image t addr=none ∧ image (t+1) addr≠none := by
+  induction last with
+  | zero => contradiction
+  | succ n ih =>
+    by_cases old : image n addr=none
+    · exact ⟨n,Nat.lt_succ_self _,old,present⟩
+    · obtain ⟨t,early,first,wrote⟩ := ih old
+      exact ⟨t,by omega,first,wrote⟩
+
+theorem PayloadReads.joined_byte {out : PhysicalReturn N} {trace : Nat → State N}
+    (reads : PayloadReads jobs out xmss fors dispatch projected admitted last initialBytes image)
+    (clock : ByteClock jobs out xmss fors trace image admitted) (starts : trace 0=initial workers)
+    (g : ArrayGeometry xmss fors out) (inside : i<xmss+fors) (k : Fin N.val)
+    (actual : (trace last).cells i = .complete actor v)
+    (hb : FillOrder jobs dispatch projected admitted last (.writePayload i) (.readPayload i)) :
+    let addr := out.payloadByte xmss i k.val
+    (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? = (image last addr).getD (initialBytes addr) := by
+  let addr := out.payloadByte xmss i k.val
+  have final := clock.agrees starts g last i inside k
+  simp [actual] at final
+  have existsByte : image last addr≠none := by simp [addr,final]
+  obtain ⟨t,before,fresh,changed⟩ := first_store (by simp [clock.fresh]) existsByte
+  have lower := reads.coherence i inside k t before fresh changed hb
+  obtain ⟨b,stored⟩ := Option.ne_none_iff_exists'.mp changed
+  have atRead := clock.byte_persists starts g (Nat.succ_le_of_lt lower) stored
+  have atLast := clock.byte_persists starts g (Nat.succ_le_of_lt before) stored
+  dsimp only [addr] at atRead atLast
+  simpa only [atRead,atLast] using reads.observed i inside k
+
+open ParallelCached.RC11
+
+/-- Decode the modification stamp selected by a physical read. -/
+def sourceTick : Nat → Option Nat
+  | 0 => none
+  | t+1 => some t
+
+/-- A single candidate execution for the acquire flags and ordinary payload
+    bytes. Both use the same reads-from and happens-before relations. The
+    observed issue times, address bindings and pool retirement edges remain
+    inputs from the platform. -/
+structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
+    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence) (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
+    (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies) where
+  events : Type
+  model : Events events
+  coherent : model.coherence1
+  epoch : EpochMemory model.candidate dispatch
+  callerReturn : events
+  programOrder : ∀ {a b c}, model.po a b → model.po b c → model.po a c
+  location : Nat → Location model.candidate
+  flag : ∀ i, Read model.candidate (location (out.flagAddress xmss i))
+  byte : ∀ i (k : Fin N.val), Read model.candidate (location (out.payloadByte xmss i k.val))
+  flagTime : Nat → Nat
+  byteTime : Nat → Fin N.val → Nat
+  flagIssued : ∀ i<xmss+fors, last≤flagTime i ∧ (flag i).source≤flagTime i
+  byteIssued : ∀ i<xmss+fors, ∀ k, last≤byteTime i k ∧ (byte i k).source≤byteTime i k
+  flagValue : ∀ i<xmss+fors, let addr := out.flagAddress xmss i
+    match sourceTick (flag i).source with
+    | none => out.flag addr=3
+    | some t => FlagStore out xmss fors trace t addr (out.flag addr)
+  byteValue : ∀ i<xmss+fors, ∀ k, let addr := out.payloadByte xmss i k.val
+    (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? =
+      (image (byte i k).source addr).getD (initialBytes addr)
+  flagOrder : ∀ i<xmss+fors, (epoch.guard co).afterReturn callerReturn (flag i).event
+  byteOrder : ∀ i<xmss+fors, ∀ k, (epoch.guard co).afterReturn callerReturn (byte i k).event
+  flagEvents : ∀ i<xmss+fors, ∀ t<last, let loc := location (out.flagAddress xmss i)
+    FlagStore out xmss fors trace t (out.flagAddress xmss i) 0 →
+    loc.modified (t+1) ∧ (epoch.guard co).beforeReturn callerReturn (loc.event (t+1))
+  byteEvents : ∀ i<xmss+fors, ∀ k : Fin N.val, ∀ t<last, let addr := out.payloadByte xmss i k.val
+    image t addr=none → image (t+1) addr≠none →
+    (location addr).modified (t+1) ∧ (epoch.guard co).beforeReturn callerReturn ((location addr).event (t+1))
+
+def MemoryReadback.flags (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image) :
+    AcquireFlags jobs out xmss fors dispatch trace admitted last where
+  time := m.flagTime
+  afterJoin i h := (m.flagIssued i h).1
+  source i := sourceTick (m.flag i).source
+  read := by
+    intro i hi
+    have val := m.flagValue i hi
+    have time := (m.flagIssued i hi).2
+    cases stamp : (m.flag i).source with
+    | zero => simpa [stamp,sourceTick] using val
+    | succ t =>
+      rw [stamp] at time
+      exact ⟨time,by simpa [stamp,sourceTick] using val⟩
+  coherence := by
+    intro i hi t early word store before zero
+    subst word
+    obtain ⟨write,storeOrder⟩ := m.flagEvents i hi t early store
+    have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.flagOrder i hi)
+    have bound := (m.flag i).after_publication m.model.candidate (m.model.fragment_coherent m.coherent) write ((m.epoch.guard co).publication path)
+    cases stamp : (m.flag i).source with
+    | zero => omega
+    | succ u => exact ⟨u,rfl,by omega⟩
+
+def MemoryReadback.payload (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image) :
+    PayloadReads jobs out xmss fors dispatch trace admitted last initialBytes image where
+  time := m.byteTime
+  source i k := (m.byte i k).source
+  afterJoin i h k := (m.byteIssued i h k).1
+  beforeRead i h k := (m.byteIssued i h k).2
+  observed := m.byteValue
+  coherence := by
+    intro i hi k t early addr empty wrote before
+    obtain ⟨write,storeOrder⟩ := m.byteEvents i hi k t early empty wrote
+    have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.byteOrder i hi k)
+    exact (m.byte i k).after_publication m.model.candidate (m.model.fragment_coherent m.coherent) write ((m.epoch.guard co).publication path)
+
 /-- Machine observations for the queue actually prepared by the signer.
     The worker semantics, queue capacity and coverage are supplied by the
     extracted signer proof when the observations are consumed. -/
@@ -450,11 +638,8 @@ structure Execution (computed : Result (TypedPlan N))
   starts : trace 0 = initial (dispatch.workers+1)
   last : Nat
   exit : Exit out.pool limit trace dispatch last
-  flags : FlagReads jobs out xmss fors dispatch (fun t => ((trace t).view jobs).erase) admitted last
   initialBytes : Nat → Option U8
-  observed : ∀ i<xmss+fors, ∀ k : Fin N.val, ∃ u ≥ last,
-    let addr := out.payloadByte xmss i k.val
-    (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? = (image u addr).getD (initialBytes addr)
+  memory : MemoryReadback jobs out xmss fors dispatch coherent (fun t => ((trace t).view jobs).erase) admitted last initialBytes image
 
 /-- The Rust caller reads only the cell arrays. The proof retains the ticket
     counter from the worker machine as logical state at the observed exit. -/
@@ -478,10 +663,6 @@ theorem Recorded.returned {jobs : TypedPlan N} {run : Writes N → Worker N} (ra
   rw [count] at capacity
   let clock := raw.program.bytes
   have done := raw.exit.retired clock.machine raw.starts raw.coherent
-  have observed : ObservedBytes raw.out xmss fors raw.initialBytes (raw.image raw.last) := by
-    intro i hi k
-    obtain ⟨u,after,load⟩ := raw.observed i hi k
-    simpa only [(clock.after_join done after).2.2] using load
   let moves := clock.machine
   let fill := moves.sourceFill run steps raw.allocations.geometry raw.dispatch raw.coherent raw.exit.count raw.trace raw.admitted
     raw.starts raw.last done
@@ -492,7 +673,10 @@ theorem Recorded.returned {jobs : TypedPlan N} {run : Writes N → Worker N} (ra
   have initial : projected 0 = FillState.initial (raw.dispatch.workers+1) := by change (fill.trace 0).erase = _; rw [fill.starts]; rfl
   have inside (i : Nat) (v : Array U8 N) (live : (projected raw.last).1.heap.cells i=some v) :
       i<xmss+fors := (fill.terminal_slots_iff raw.last stopped capacity cover i).mp ⟨v,live⟩
-  let obs := raw.flags.observation fill.moves.erase initial inside
+  have stable (t : Nat) (after : raw.last≤t) : projected t = projected raw.last :=
+    congrArg OwnedState.erase (stable_retired fill.moves stopped t after)
+  let reads := acquireReadback raw.memory.flags raw.allocations.geometry fill.moves.erase initial stable
+  let obs := reads.observation fill.moves.erase initial inside
   let physical := {raw.out with counter := (raw.trace raw.last).counter.val}
   have geom := raw.allocations.geometry
   have geometry : ArrayGeometry xmss fors physical := ⟨geom.xmssValid,geom.forsValid,geom.arraysDisjoint⟩
@@ -500,8 +684,9 @@ theorem Recorded.returned {jobs : TypedPlan N} {run : Writes N → Worker N} (ra
     raw.dispatch raw.coherent raw.exit.count cover capacity projected raw.admitted initial raw.last stopped rfl obs (by
       intro i hi hb k hk
       obtain ⟨actor,v,complete⟩ := fill.terminal_range _ stopped capacity cover i hi
-      have read := clock.visible (ordered := fun s => FillOrder raw.jobs raw.dispatch projected raw.admitted raw.last
-        (.writePayload s.slot) (.readPayload i)) raw.allocations.geometry raw.starts observed complete hi ⟨k,hk⟩
+      have byte := raw.memory.payload.joined_byte clock raw.starts raw.allocations.geometry hi ⟨k,hk⟩ complete hb
+      have read := clock.visible_at (initialBytes:=raw.initialBytes) (ordered := fun s => FillOrder raw.jobs raw.dispatch projected raw.admitted raw.last
+        (.writePayload s.slot) (.readPayload i)) raw.allocations.geometry raw.starts complete hi ⟨k,hk⟩ byte
       exact fill.byte_sources raw.last stopped capacity cover i hi hb ⟨k,hk⟩ (read.data_at raw.allocations.geometry hi hk))
   have joined := raw.exit.source_return moves raw.starts raw.coherent run steps (cover.nodup_iff.mpr List.nodup_range) capacity
   have ret : ParallelWorkerPool.Returned raw.out.pool limit (run []) start raw.toExecution.heap := by
