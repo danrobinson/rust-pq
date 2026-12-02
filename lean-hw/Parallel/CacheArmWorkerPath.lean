@@ -46,10 +46,10 @@ theorem previous (run : Follows edges pc first last) (inside : first ≤ t) (end
 /-- The read that permitted entry into the callback. Hot polls return two,
     a failed CAS observes two, or the parked acquire returns non-parked. -/
 inductive Observation (pc : Nat → Nat) (read decision : Nat) : Prop where
-  | first : pc read = 22 → pc decision = 24 → pc (decision+1) = 74 → Observation pc read decision
-  | spin : pc read = 29 → pc decision = 31 → pc (decision+1) = 74 → Observation pc read decision
-  | cas : pc read = 36 → pc decision = 40 → pc (decision+1) = 41 → Observation pc read decision
-  | parked : pc read = 50 → pc decision = 52 → pc (decision+1) = 68 → Observation pc read decision
+  | first : pc read = 22 → pc decision = 24 → pc (decision+1) = 74 → read+2 = decision → Observation pc read decision
+  | spin : pc read = 29 → pc decision = 31 → pc (decision+1) = 74 → read+2 = decision → Observation pc read decision
+  | cas : pc read = 36 → pc decision = 40 → pc (decision+1) = 41 → read+4 = decision → Observation pc read decision
+  | parked : pc read = 50 → pc decision = 52 → pc (decision+1) = 68 → read+2 = decision → Observation pc read decision
 
 def grants : List Edge := [(24,74),(31,74),(40,41),(52,68)]
 
@@ -71,19 +71,19 @@ theorem observation (ok : predCheck edges = true) (run : Follows edges pc first 
   simp only [grants,List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at hit
   rcases hit with hot|spin|cas|park
   · obtain ⟨before,ht,p⟩ := back inside le_rfl hot.1 (by decide)
-    obtain ⟨lower,_,q⟩ := back before (by omega) p (by decide)
-    exact ⟨_,lower,by omega,.first q hot.1 hot.2⟩
+    obtain ⟨lower,positive,q⟩ := back before (by omega) p (by decide)
+    exact ⟨_,lower,by omega,.first q hot.1 hot.2 (by omega)⟩
   · obtain ⟨before,ht,p⟩ := back inside le_rfl spin.1 (by decide)
-    obtain ⟨lower,_,q⟩ := back before (by omega) p (by decide)
-    exact ⟨_,lower,by omega,.spin q spin.1 spin.2⟩
+    obtain ⟨lower,positive,q⟩ := back before (by omega) p (by decide)
+    exact ⟨_,lower,by omega,.spin q spin.1 spin.2 (by omega)⟩
   · obtain ⟨b0,ht,p0⟩ := back inside le_rfl cas.1 (by decide)
-    obtain ⟨b1,_,p1⟩ := back b0 (by omega) p0 (by decide)
-    obtain ⟨b2,_,p2⟩ := back b1 (by omega) p1 (by decide)
-    obtain ⟨lower,_,q⟩ := back b2 (by omega) p2 (by decide)
-    exact ⟨_,lower,by omega,.cas q cas.1 cas.2⟩
+    obtain ⟨b1,h1,p1⟩ := back b0 (by omega) p0 (by decide)
+    obtain ⟨b2,h2,p2⟩ := back b1 (by omega) p1 (by decide)
+    obtain ⟨lower,positive,q⟩ := back b2 (by omega) p2 (by decide)
+    exact ⟨_,lower,by omega,.cas q cas.1 cas.2 (by omega)⟩
   · obtain ⟨before,ht,p⟩ := back inside le_rfl park.1 (by decide)
-    obtain ⟨lower,_,q⟩ := back before (by omega) p (by decide)
-    exact ⟨_,lower,by omega,.parked q park.1 park.2⟩
+    obtain ⟨lower,positive,q⟩ := back before (by omega) p (by decide)
+    exact ⟨_,lower,by omega,.parked q park.1 park.2 (by omega)⟩
 
 /-- Every decrement and panic mark has a preceding slot observation and job
     copy, including in a segment starting immediately after a decrement. -/
@@ -147,6 +147,102 @@ theorem update_assignment {last : Nat} (run : Follows edges pc 0 last) (root : p
   intro t ht retire
   have early : t < a := lt_of_not_ge (fun h => free t h ht retire)
   omega
+
+/-- A job assignment is identified by its slot read, grant decision and
+    descriptor copy. It stays current until the worker retires it. -/
+structure Assignment (pc : Nat → Nat) (atTime r d c : Nat) : Prop where
+  decided : r < d
+  copied : d < c
+  used : c < atTime
+  seen : Observation pc r d
+  copy : pc c = 77
+  call : pc (c+1) = 78
+  fresh : ∀ t < atTime, pc t = 83 → t < r
+
+def decisions : List Nat := [24,31,40,52]
+def destinations : List Nat := [74,41,68]
+
+private theorem Observation.sites (h : Observation pc r d) :
+    pc d ∈ decisions ∧ pc (d+1) ∈ destinations := by
+  cases h <;> simp_all [decisions,destinations]
+
+private theorem Observation.unique_read (a : Observation pc r d) (b : Observation pc s d) :
+    r = s := by cases a <;> cases b <;> omega
+
+/-- Two visits that are separated by a retirement on every linked path
+    cannot both belong to the assignment current at the same update. -/
+private theorem unique_visit (run : Follows edges pc 0 last)
+    (cut : closed edges [(83,84)] region = true)
+    (h1 : t < last) (h2 : u < last)
+    (in1 : pc (t+1) ∈ region) (in2 : pc (u+1) ∈ region)
+    (out1 : pc t ∉ region) (out2 : pc u ∉ region)
+    (fresh1 : ∀ v < last, pc v = 83 → v < t)
+    (fresh2 : ∀ v < last, pc v = 83 → v < u) : t = u := by
+  have exclude {x y : Nat} (early : x < y) (hi : y < last)
+      (inside : pc (x+1) ∈ region) (outside : pc y ∉ region)
+      (fresh : ∀ v < last, pc v = 83 → v < x) : False := by
+    have path : Follows edges pc (x+1) y := fun v _ step => run v (by omega) (by omega)
+    obtain ⟨v,lo,up,hit⟩ := crossing cut path early inside outside
+    simp only [List.mem_singleton,Prod.mk.injEq] at hit
+    have := fresh v (by omega) hit.1
+    omega
+  rcases lt_trichotomy t u with lt|eq|gt
+  · exact False.elim (exclude lt h2 in1 out2 fresh1)
+  · exact eq
+  · exact False.elim (exclude gt h1 in2 out1 fresh2)
+
+theorem Assignment.unique (run : Follows edges pc 0 last)
+    (a : Assignment pc last r d c) (b : Assignment pc last s e k)
+    (copyCut : closed edges [(83,84)] copies = true) (copyIn : 78 ∈ copies) (copyOut : 77 ∉ copies)
+    (grantCut : closed edges [(83,84)] granted = true)
+    (grantIn : ∀ x ∈ destinations, x ∈ granted) (grantOut : ∀ x ∈ decisions, x ∉ granted) :
+    r = s ∧ d = e ∧ c = k := by
+  have dEq := unique_visit run grantCut (a.copied.trans a.used) (b.copied.trans b.used)
+    (grantIn _ a.seen.sites.2) (grantIn _ b.seen.sites.2)
+    (grantOut _ a.seen.sites.1) (grantOut _ b.seen.sites.1)
+    (fun v lt h => (a.fresh v lt h).trans a.decided) (fun v lt h => (b.fresh v lt h).trans b.decided)
+  have cEq := unique_visit run copyCut a.used b.used (a.call ▸ copyIn) (b.call ▸ copyIn)
+    (a.copy ▸ copyOut) (b.copy ▸ copyOut)
+    (fun v lt h => ((a.fresh v lt h).trans a.decided).trans a.copied)
+    (fun v lt h => ((b.fresh v lt h).trans b.decided).trans b.copied)
+  exact ⟨a.seen.unique_read (dEq ▸ b.seen),dEq,cEq⟩
+
+/-- Any panic mark and its next retirement use the same assignment.
+    This statement concerns a reached retirement and also allows a worker
+    to unwind or stop before reaching one. -/
+theorem Assignment.next_retirement (a : Assignment pc mark r d c) (later : mark < last)
+    (noRetire : ∀ t, mark ≤ t → t < last → pc t ≠ 83) : Assignment pc last r d c := by
+  refine ⟨a.decided,a.copied,a.used.trans later,a.seen,a.copy,a.call,?_⟩
+  intro t lt dec
+  by_cases before : t < mark
+  · exact a.fresh t before dec
+  · exact False.elim (noRetire t (by omega) lt dec)
+
+/-- A panic mark in this assignment requires its own callback to have
+    taken the LSDA unwind edge. A prior job's exception cannot supply it. -/
+theorem Assignment.unwound (run : Follows edges pc 0 mark) (a : Assignment pc mark r d c)
+    (panic : pc mark = 127)
+    (successors : edges.all (fun e => e.1 != 78 || e.2 == 79 || e.2 == 123) = true)
+    (cut : closed edges [(83,84)] normal = true) (entry : 79 ∈ normal) (outside : 127 ∉ normal) :
+    pc (c+2) = 123 := by
+  have used := a.used
+  have call := a.call
+  have step : c+1 < mark := by
+    by_contra h
+    have eq : c+1 = mark := by omega
+    rw [eq,panic] at call
+    contradiction
+  have edge := List.all_eq_true.mp successors _ (run (c+1) (by omega) step)
+  simp only [call, bne_self_eq_false, Bool.false_or, Bool.or_eq_true, beq_iff_eq] at edge
+  rcases edge with resumed|unwound
+  · have path : Follows edges pc (c+2) mark := fun t _ lt => run t (by omega) lt
+    obtain ⟨t,lo,hi,hit⟩ := crossing cut path (by omega) (resumed ▸ entry) (panic ▸ outside)
+    simp only [List.mem_singleton,Prod.mk.injEq] at hit
+    have := a.fresh t hi hit.1
+    have := a.copied
+    have := a.decided
+    omega
+  · exact unwound
 
 /-- A parked recheck has an actual successful park CAS in the same worker,
     with no idle store between that CAS and the recheck. -/
@@ -213,10 +309,10 @@ theorem clear_between {read copy decision : Nat} (run : Follows edges pc (copy+1
     ∃ t, copy < t ∧ t < read ∧ pc t = 81 := by
   have outside : pc read ∉ region := by
     cases seen with
-    | first h _ _ => exact h ▸ excluded.1
-    | spin h _ _ => exact h ▸ excluded.2.1
-    | cas h _ _ => exact h ▸ excluded.2.2.1
-    | parked h _ _ => exact h ▸ excluded.2.2.2
+    | first h _ _ _ => exact h ▸ excluded.1
+    | spin h _ _ _ => exact h ▸ excluded.2.1
+    | cas h _ _ _ => exact h ▸ excluded.2.2.1
+    | parked h _ _ _ => exact h ▸ excluded.2.2.2
   obtain ⟨t,lo,hi,edge⟩ := crossing cut run time (called ▸ entry) outside
   simp only [List.mem_singleton,Prod.mk.injEq] at edge
   exact ⟨t,lo,hi,edge.1⟩

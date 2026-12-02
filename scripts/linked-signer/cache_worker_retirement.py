@@ -185,6 +185,9 @@ def verify(image,path,root):
                 f'private def polls : List Nat := {region({(24,74),(31,74),(40,41),(52,68)})}',
                 f'private def parks : List Nat := {region({(38,42)},(0,82))}',
                 f'private def clears : List Nat := {region({(81,82)},(78,))}',
+                f'private def afterCopy : List Nat := {region({(83,84)},(78,))}',
+                f'private def afterGrant : List Nat := {region({(83,84)},(41,68,74))}',
+                f'private def normal : List Nat := {region({(83,84)},(79,))}',
                 '''theorem assignment_clear {read copy decision : Nat} (run : Follows graph pc (copy+1) read) (time : copy < read)
                     (called : pc (copy+1) = 78) (seen : Observation pc read decision) :
                     ∃ t, copy < t ∧ t < read ∧ pc t = 81 :=
@@ -209,5 +212,29 @@ def verify(image,path,root):
                     update_assignment (jobs := jobs) (polls := polls) run root update
                       (by decide) (by decide) (by decide) (by decide) (by decide)
                       (by decide) (by decide) (by decide)
+                  theorem unique_assignment (run : Follows graph pc 0 last) (a : Assignment pc last r d c)
+                      (b : Assignment pc last s e k) : r = s ∧ d = e ∧ c = k := by
+                    apply a.unique run b (copies := afterCopy) (granted := afterGrant)
+                      (by decide) (by decide) (by decide) (by decide)
+                    · intro x hx
+                      simp only [destinations,List.mem_cons,List.not_mem_nil,or_false] at hx
+                      rcases hx with rfl|rfl|rfl <;> decide
+                    · intro x hx
+                      simp only [decisions,List.mem_cons,List.not_mem_nil,or_false] at hx
+                      rcases hx with rfl|rfl|rfl|rfl <;> decide
+
+                  theorem panic_retirement (run : Follows graph pc 0 last) (root : pc 0 = 0)
+                      (panic : pc mark = 127) (retire : pc last = 83) (later : mark < last)
+                      (next : ∀ t, mark ≤ t → t < last → pc t ≠ 83) :
+                      ∃ r d c, Assignment pc mark r d c ∧ Assignment pc last r d c ∧ pc (c+2) = 123 ∧
+                        ∀ s e k, Assignment pc last s e k → r = s ∧ d = e ∧ c = k := by
+                    have prefixPath : Follows graph pc 0 mark := fun t lo hi => run t lo (by omega)
+                    obtain ⟨r,d,c,hr,hd,hi,seen,copy,call,fresh⟩ := from_entry run root (.inl retire)
+                    have b : Assignment pc last r d c := ⟨hr,hd,hi,seen,copy,call,fresh⟩
+                    obtain ⟨s,e,k,hs,he,hk,seen',copy',call',fresh'⟩ := from_entry prefixPath root (.inr panic)
+                    have a : Assignment pc mark s e k := ⟨hs,he,hk,seen',copy',call',fresh'⟩
+                    obtain ⟨rfl,rfl,rfl⟩ := unique_assignment run b (a.next_retirement later next)
+                    exact ⟨_,_,_,a,b,a.unwound prefixPath panic (normal := normal)
+                      (by decide) (by decide) (by decide) (by decide),fun _ _ _ => unique_assignment run b⟩
                 end WorkerWitness'''])
     subprocess.run(['lake','env','lean','--stdin'],cwd=root/'lean-hw',input='\n'.join(src),text=True,check=True)

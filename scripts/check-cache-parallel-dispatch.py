@@ -589,7 +589,8 @@ def audit():
             "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.retirement")
     ])
     facade["audit_theorems"]("Parallel.CacheArmWorkerPath", [
-        f"ParallelCached.ArmWorkerPath.{name}" for name in ("worker_evidence", "park_source", "parked_pending", "clear_between", "assignment_order", "update_assignment")
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("worker_evidence", "park_source", "parked_pending", "clear_between", "assignment_order", "update_assignment",
+            "Assignment.unique", "Assignment.next_retirement", "Assignment.unwound")
     ])
     facade["audit_theorems"]("Parallel.CacheArmDispatchSites", [
         f"ParallelCached.ArmBusy.StackRun.{name}" for name in ("site_count", "unique_site", "publication_owner", "observed_publication")
