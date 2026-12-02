@@ -166,7 +166,7 @@ example (s : State) (start : s.pc={drop}) :
         check_sha2_order(ImageEnv(snapshot,image,width),False)
         if width==16:
             check_sha2_order(ImageEnv(snapshot,image,width),True)
-        check_sha2_weights(ImageEnv(snapshot,image,width))
+        check_sha2_weights(ImageEnv(snapshot,image,width),snapshot)
         check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,1,mixed=True)
         for rounds in range(16):
             check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,rounds)

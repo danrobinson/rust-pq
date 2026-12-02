@@ -3,7 +3,7 @@ from angr.state_plugins.sim_action_object import SimActionObject
 from wots_chains import KEY,STACK,RETURN,c,integer,load,put,wrbytes,agrees,require,blob,return_call,angr
 
 
-def verify(env):
+def verify(env,path):
     n = env.n
     count = 2*n+3
     capacity = {16:640,24:1280,32:2304}[n]
@@ -40,8 +40,8 @@ def verify(env):
             else:
                 ranges.append((buffer+22+at*n,buffer+22+(at+1)*n))
         require(any(a<=p and p+k<=b for a,b in ranges),'WOTS weight access outside current row or frame')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+    bounds = {ev:s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+              for ev in ('mem_read','mem_write')}
     def run_to(st,target):
         todo,done = [(st,0)],[]
         while todo:
@@ -89,6 +89,11 @@ def verify(env):
         agrees(s,s.memory.load(weights+4*j,4,endness='Iend_LE',inspect=False),15-w,'WOTS sort weight table')
         agrees(s,s.memory.load(buffer+22+j*n,n,endness='Iend_BE',inspect=False),
                c.If(w==15,inputs[j],original[j]),'WOTS active or completed endpoint')
+    from cache_sha2_gather import verify_batches
+    active = s.copy()
+    for ev,bp in bounds.items():
+        active.inspect.remove_breakpoint(ev,bp=bp)
+    verify_batches(env,path,active,(state,addr,sig,digits,buffer),order,regs,vec)
     # If the sort returns zero, the proven histogram contains no positive
     # weights; every endpoint has already been copied to its physical offset.
     return_call(s,0)

@@ -1,0 +1,38 @@
+"""Record incoming register and stack bytes read before definition on a WOTS tail path."""
+from wots_chains import STACK,agrees,angr,integer
+
+
+def trace_reads(s):
+    incoming = set()
+    s.globals['trace_tail'] = True
+    s.globals['defined'] = frozenset()
+    for space in ('reg','mem'):
+        for direction in ('read','write'):
+            event = space+'_'+direction
+            def trace(st,e=event,space=space,direction=direction):
+                if not st.globals['trace_tail']:
+                    return
+                pos = getattr(st.inspect,e+('_offset' if space=='reg' else '_address'))
+                if not isinstance(pos,int) and pos.symbolic:
+                    return  # Indexed external objects are checked by the batch replay.
+                at = integer(st,pos)
+                if space=='mem' and not STACK-4096<=at<STACK:
+                    return
+                size = getattr(st.inspect,e+'_length')
+                if size is None:
+                    size = getattr(st.inspect,e+'_expr').size()//8
+                keys = {(space,i) for i in range(at,at+integer(st,size))}
+                if direction=='write':
+                    st.globals['defined'] |= keys
+                else:
+                    incoming.update(keys-st.globals['defined'])
+            s.inspect.b(event,when=angr.BP_BEFORE,action=trace)
+    return incoming
+
+
+def check_backedge(st,template,live,mutable):
+    for space,at in sorted(live-mutable):
+        def byte(t):
+            obj = t.memory if space=='mem' else t.registers
+            return obj.load(at,1,inspect=False)
+        agrees(st,byte(st),byte(template),f'WOTS tail lost live {space} byte {at:#x}')
