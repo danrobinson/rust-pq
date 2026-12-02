@@ -16,6 +16,7 @@ TARGETS = (*FACADE['NATIVE_VERIFY_TARGETS'], *FACADE['PORTABLE_HOSTS'])
 TOOLCHAIN = 'nightly-2026-09-17'
 PROOF = 'Parallel.CacheSortPartition'
 SSA = r'%[\w.]+'
+SLOT_LIFETIME = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'slot_lifetime.py'))['certificate']
 CHECK_PUBLICATION = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_init.py'))['check_coverage']
 PUBLICATION_SET = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_set.py'))
 PUBLICATION_BACKEND = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_backend.py'))
@@ -369,6 +370,7 @@ def check_readback_layout(target, folder):
 
 
 def check_publication_reads(body, target, n, initialized, family):
+    accesses = {"xmss": {}, "fors": {}}
     apple = target.endswith('apple-darwin')
     align = 8 if apple else 4
     stride = n + align
@@ -1302,11 +1304,13 @@ def check_publication_reads(body, target, n, initialized, family):
                 row, = re.fullmatch(rf'getelementptr inbounds nuw i8, ptr ({SSA}), {word} {flag}', definitions[addr]).groups()
             if definitions[row].startswith('phi ptr '):
                 loop = fors_loop(row, key)
+                slot_kind = 'fors'
                 arrays['fors'] += 1
             elif (index := re.fullmatch(
                     rf'getelementptr inbounds nuw \[{stride} x i8\], ptr ({SSA}), {word} (%slot[\w.]+)',
                     definitions[row])):
                 read_base(index[1], 'xmss')
+                slot_kind = 'xmss'
                 xmss_loops.append(xmss_index(index[2], key))
                 arrays['xmss'] += 1
                 loop = None
@@ -1325,6 +1329,8 @@ def check_publication_reads(body, target, n, initialized, family):
             if len(copies) != 1 or copies[0][0] in reachable((key, yes)):
                 raise ValueError('the completed cell does not guard a copy of exactly its own payload')
             copy_block, match = copies[0]
+            accesses[slot_kind].setdefault(key, []).append(tag + " = load atomic ")
+            accesses[slot_kind].setdefault(copy_block, []).append(match[0])
             append = check_signature_append(yes, copy_block, match[1], match[0])
             if loop is not None:
                 recovery = check_fors_slice(loop, (copy_block, append))
@@ -1343,6 +1349,7 @@ def check_publication_reads(body, target, n, initialized, family):
     cursor, advance, table_count = check_layer_cursor(recovery, wots, first)
     check_layer_addresses(wots, cursor, wots_address, calls)
     check_xmss_slices(wots, result, returned, back, calls, advance, table_count, cached_auth)
+    return [SLOT_LIFETIME(blocks, kind, initialized[kind], uses) for kind, uses in accesses.items()]
 
 
 def check_partition(body, stride, bits):
@@ -1596,6 +1603,7 @@ def check(target, path, callbacks=None, initializers=None, native_callers=None, 
         PUBLICATION_SET['check_packed_nodes'](llvm, functions, target, headers)
     aliases = dict(re.findall(r'(?m)^@([\w.]+) = [^\n]*\balias [^\n]*, ptr @([\w.]+)$', llvm))
     sorts = set()
+    lifetime = ["import Parallel.CacheSlotLifetime", "open ParallelCached.SlotLifetime"]
     setters = set()
     backends = set()
     stride, bits = (24, 32) if target.startswith('i686-') else (32, 64)
@@ -1606,7 +1614,7 @@ def check(target, path, callbacks=None, initializers=None, native_callers=None, 
             caller = functions[caller_name]
             check_job_collect(caller, stride, bits)
             initialized = check_publication_stores(caller, target, int(n, 16))
-            check_publication_reads(caller, target, int(n, 16), initialized, family)
+            lifetime.extend(check_publication_reads(caller, target, int(n, 16), initialized, family))
             setter = PUBLICATION_SET['arguments'](caller_name, functions, family, n, target, native_callers)
             if setter not in setters:
                 backends.add(PUBLICATION_SET['check'](llvm, functions, setter, target, int(n, 16), callbacks, initializers))
@@ -1636,6 +1644,7 @@ def check(target, path, callbacks=None, initializers=None, native_callers=None, 
                 or f'alloca [{48*stride} x i8]' not in small):
             raise ValueError(f'{target}: small-sort threshold, four-item seed, or scratch geometry changed')
         check_merge(small, stride, bits)
+    FACADE["run"](["lake", "env", "lean", "--stdin"], LEAN, input="\n".join(lifetime), text=True)
     backend, = backends
     return backend
 
@@ -1663,8 +1672,12 @@ def main():
         targets = args.target or TARGETS
         rustc_options = ()
     check_source()
-    FACADE['run'](['lake', 'build', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
+    FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
                    'Parallel.CacheReadbackGeometry'], LEAN)
+    FACADE['audit_theorems']('Parallel.CacheSlotLifetime', [
+        'ParallelCached.SlotLifetime.' + name for name in
+        ('checked_walk', 'access_live', 'closed_suffix', 'checked_return')
+    ])
     if any(target in ('i686-unknown-linux-gnu', 'powerpc64-unknown-linux-gnu') for target in targets):
         FACADE['run'](['lake', 'build', 'Parallel.ScalarSponge', 'Cachepath.ParallelFillPlan'], LEAN)
         FACADE['audit_theorems']('Cachepath.ParallelFillPlan', [

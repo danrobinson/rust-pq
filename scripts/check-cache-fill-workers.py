@@ -184,7 +184,7 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
         "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm"))
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
-        "complete_extraction", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
+        "complete_extraction", "opaque_counter_insufficient", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
         "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns",
         "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature",
     )]
@@ -236,7 +236,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     shake_code, shake_names = shake_publications(funs, types, externals, fetch, templates, target, feature_source)
     code.extend([*shake_code, "end WorkerSource"])
     names = [f"WorkerSource.{stem}.{name}" for name in (
-        "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
+        "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.opaque_counter_insufficient", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
         "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature",
     )]
@@ -320,7 +320,8 @@ def fill_effects(funs, stem, fetch, templates):
         "@SEED@", "seed" if sha2 else "pk_seed")
     if sha2:
         proofs += (templates / "FillScheduledFors.lean.in").read_text()
-    code.append(proofs.replace("@PARAMS@", runtime).replace("@ARGS@", args))
+    code.append(proofs.replace("@PARAMS@", runtime).replace("@WITHOUT_COUNTER@", runtime.replace("(next : CounterRef H)", ""))
+                .replace("@ARGS@", args))
     return [*code, *ranges, f"end {stem}.Effects"]
 
 

@@ -43,6 +43,19 @@ theorem scheduled_exhaustion {H : Type} @PARAMS@ (h : H) (left right : List (Pro
     exact List.getElem?_eq_none outside
   simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,Bind.bind,itree_ret_bind]
 
+/-- The extracted counter interface alone does not imply that returning
+    workers drained a nonempty queue. A binding that always reports the
+    end ticket permits immediate normal exit on the unchanged heap. -/
+theorem opaque_counter_insufficient {H : Type} @WITHOUT_COUNTER@
+    (nonempty : jobs.val≠[]) (h : H) :
+    ¬(∀ next : CounterRef H,
+      Step h [program.fill_worker concurrentFillOps @ARGS@] h [pure ()] → jobs.val=[]) := by
+  intro universal
+  let next : CounterRef H := ⟨fun _ => jobs.len,fun _ old => old⟩
+  apply nonempty
+  apply universal next
+  exact scheduled_exhaustion @ARGS@ h [] [] (by simp [next])
+
 open WorkerRanges (reassoc)
 
 theorem scheduled_set {H : Type} {N : Usize} (cell : ParallelWorkerCells.Ref H (Array U8 N))
