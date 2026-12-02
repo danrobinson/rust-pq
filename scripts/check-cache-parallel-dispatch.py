@@ -517,7 +517,8 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheFillMicrosteps", [
         f"{module}.CachePoolHeap.Replay.{name}" for name in (
             "FillStep.projects", "FillMoves.project", "FillMoves.release_writer",
-            "FillMoves.copy_history", "FillMoves.payload_read", "FillMoves.read_heap",
+            "FillMoves.copy_history", "FillMoves.payload_read", "FillMoves.observation",
+            "FillMoves.absolute_payload_read", "FillMoves.physical_return", "FillMoves.read_heap",
             "FillMoves.returned", "FillMoves.joined_readback", "retry_forever",
         )
     ])

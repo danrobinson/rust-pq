@@ -103,9 +103,9 @@ def flagState {α : Type} (source : Fin 3) (value : α) : ParallelOnceRead.Uncon
 /-- A common happens-before graph for the borrowed pool and its cells. The
 callback projection supplies the writer of each destination, and the machine
 memory relation supplies the reads-from index and stable payload observation. -/
-structure Observation (dispatch : Dispatch)
+structure FlagObservation (dispatch : Dispatch)
     (cells : Nat → Option (Array U8 N)) (layout : Nat → ParallelOnceRead.Layout)
-    (flag : Nat → Nat → Nat) (memory : Nat → Nat → Array U8 N)
+    (flag : Nat → Nat → Nat)
     (wrote : Nat → Array U8 N → Setter dispatch.workers → Prop) where
   order : Event → Event → Prop
   trans : ∀ {a b c}, order a b → order b c → order a c
@@ -121,6 +121,12 @@ structure Observation (dispatch : Dispatch)
   observedFlag : ∀ i v, cells i = some v → flag i (layout i).flag = (flagState (source i) v).word
   writeRead : ∀ i v, cells i = some v → order (.complete i) (.loadFlag i) → 2 ≤ (source i).val
   loadBeforePayload : ∀ i v, cells i = some v → (source i).val = 2 → order (.loadFlag i) (.readPayload i)
+
+structure Observation (dispatch : Dispatch)
+    (cells : Nat → Option (Array U8 N)) (layout : Nat → ParallelOnceRead.Layout)
+    (flag : Nat → Nat → Nat) (memory : Nat → Nat → Array U8 N)
+    (wrote : Nat → Array U8 N → Setter dispatch.workers → Prop)
+    extends FlagObservation dispatch cells layout flag wrote where
   singlePayload : ∀ i v, cells i = some v → order (.writePayload i) (.readPayload i) →
     memory i (layout i).payload = v
 
@@ -1388,6 +1394,22 @@ theorem clock_writer (dispatch : PostJoin.Dispatch) (cb : Replay.Worker N) (trac
       obtain ⟨setter,allowed,atSetter⟩ := locate edge length
       exact ⟨setter,u,by omega,allowed,old,new,atSetter⟩
 
+theorem terminal_slots (jobs : TypedPlan N) (workers xmss fors : Nat) (live : 0<workers)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (final : CachePoolHeap N)
+    (run : Reach jobs workers (⟨jobs.length, final.counter, [], final.cells⟩ : TypedHeap N))
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step jobs (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N) next)
+    (i : Nat) : (∃ v, final.cells i = some v) ↔ i < xmss+fors := by
+  have owns := cover.nodup_iff.mpr List.nodup_range
+  have drained := (maximal_join run live owns stopped).2.2
+  rw [← List.mem_range, ← cover.mem_iff, List.mem_map, ← allWrites jobs]
+  simp only [List.mem_flatMap, List.mem_range]
+  constructor
+  · rintro ⟨v, hv⟩
+    obtain ⟨ticket, hTicket, hValue⟩ := (ParallelCached.joined drained i v).mp hv
+    exact ⟨(i,v), ⟨ticket,hTicket,hValue⟩, rfl⟩
+  · rintro ⟨⟨_,v⟩, ⟨ticket,hTicket,hValue⟩, rfl⟩
+    exact ⟨v,(ParallelCached.joined drained _ _).mpr ⟨ticket,hTicket,hValue⟩⟩
+
 /-- A physical read after a terminal schedule can use the writer of the
     observed callback transition, including when the callback was extracted. -/
 theorem terminal_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (live : 0<workers)
@@ -1402,17 +1424,7 @@ theorem terminal_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (liv
     let row := fun isFors i => if isFors then xmss+i else i
     ofPublication final.counter xmss fors (fun b i => layout (row b i))
       (fun b i => flag (row b i)) (fun b i => memory (row b i)) = final := by
-  have owns := cover.nodup_iff.mpr List.nodup_range
-  have drained := (maximal_join run live owns stopped).2.2
-  have slot (i : Nat) : (∃ v, final.cells i = some v) ↔ i < xmss+fors := by
-    rw [← List.mem_range, ← cover.mem_iff, List.mem_map, ← allWrites jobs]
-    simp only [List.mem_flatMap, List.mem_range]
-    constructor
-    · rintro ⟨v, hv⟩
-      obtain ⟨ticket, hTicket, hValue⟩ := (ParallelCached.joined drained i v).mp hv
-      exact ⟨(i,v), ⟨ticket,hTicket,hValue⟩, rfl⟩
-    · rintro ⟨⟨_,v⟩, ⟨ticket,hTicket,hValue⟩, rfl⟩
-      exact ⟨v,(ParallelCached.joined drained _ _).mpr ⟨ticket,hTicket,hValue⟩⟩
+  have slot := terminal_slots jobs workers xmss fors live cover final run stopped
   have get (i : Nat) (inside : i < xmss+fors) :
       (ParallelOnceRead.getRef (layout i) (flag i)).map (memory i) = final.cells i := by
     obtain ⟨v,hv⟩ := (slot i).mpr inside

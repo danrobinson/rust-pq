@@ -1,4 +1,4 @@
-import Parallel.CachePoolJoin
+import Parallel.CachePhysicalRuntime
 
 open Aeneas Aeneas.Std Result ParallelWorkerInterleave
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay
@@ -247,6 +247,44 @@ theorem FillMoves.payload_read {trace : Nat → FillState N} (moves : FillMoves 
   generalize eq : (trace t).1.cells i=cell at live final
   cases cell <;> simp_all [copiedPayload,Uncontended.published]
 
+/-- The generic memory premise gives the physical read a source at the
+    same cell before join. The returned bytes are determined by the fill
+    history, independently of which permissible source time it selected. -/
+def FillMoves.observation {trace : Nat → FillState N} (moves : FillMoves jobs trace admitted)
+    (last : Nat) (layout : Nat → ParallelOnceRead.Layout) (flag : Nat → Nat → Nat)
+    (memory : Nat → Nat → Array U8 N)
+    (flags : PostJoin.FlagObservation dispatch (trace last).1.heap.cells layout flag wrote)
+    (readsFrom : ∀ i, flags.order (.writePayload i) (.readPayload i) →
+      ∃ u≤last, copiedPayload ((trace u).1.cells i)=some (memory i (layout i).payload)) :
+    PostJoin.Observation dispatch (trace last).1.heap.cells layout flag memory wrote where
+  toFlagObservation := flags
+  singlePayload := by
+    intro i v live hb
+    obtain ⟨u,early,source⟩ := readsFrom i hb
+    exact moves.payload_read early live source
+
+/-- Bytes may independently read from different times and records.
+    Absolute address equality identifies the slot and byte. Monotonicity
+    then fixes the byte value for every permissible source. -/
+theorem FillMoves.absolute_payload_read {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out)
+    {trace : Nat → FillState N} (moves : FillMoves jobs trace admitted)
+    {last i v} (inside : i<xmss+fors) (live : (trace last).1.heap.cells i=some v)
+    (sources : ∀ k<N.val, ∃ u≤last, ∃ j<xmss+fors, ∃ l<N.val, ∃ copied,
+      out.payloadByte xmss i k=out.payloadByte xmss j l ∧
+      copiedPayload ((trace u).1.cells j)=some copied ∧
+      (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k]?=copied.val[l]?) :
+    out.payloadAt xmss i (out.layoutAt xmss i).payload=v := by
+  apply Aeneas.Std.Array.ext
+  apply List.ext_getElem
+  · simp
+  · intro k left right
+    have bound : k<N.val := by simpa using right
+    obtain ⟨u,early,j,hj,l,hl,copied,address,stored,observed⟩ := sources k bound
+    obtain ⟨rfl,rfl⟩ := g.payloadByte_injective inside hj bound hl address
+    obtain rfl := moves.payload_read early live stored
+    rw [List.getElem?_eq_getElem left,List.getElem?_eq_getElem right] at observed
+    exact Option.some.inj observed
+
 /-- Physical loads are synchronized with actual cell releases on this
     clock. The proof supplies each writer from the low-level fill history. -/
 theorem FillMoves.read_heap (jobs : TypedPlan N) (workers xmss fors : Nat) (positive : 0<workers)
@@ -325,6 +363,49 @@ theorem FillMoves.joined_readback (run : Writes N → Worker N) (localSteps : Ea
   have term := terminal_of_callbacks jobs _ (by omega) owns _ out ran normal
   exact ⟨result,moves.read_heap jobs _ xmss fors (by omega) cover dispatch co trace admitted starts last
     layout flag memory obs term.1 term.2⟩
+
+/-- Joined physical readback with independently sourced bytes. The
+    terminal slot range comes from the returned workers and queue coverage. -/
+theorem FillMoves.physical_return (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (out : PhysicalReturn N) (limit xmss fors : Nat) (g : ArrayGeometry xmss fors out)
+    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence)
+    (count : slhdsa.ParallelKeygenHost.participants out.pool limit=dispatch.workers+1)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors)))
+    (capacity : jobs.length+(dispatch.workers+1)<Usize.max)
+    (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
+    (starts : trace 0=FillState.initial (dispatch.workers+1))
+    (moves : FillMoves jobs trace admitted) (last : Nat)
+    (done : (trace last).2=List.replicate (dispatch.workers+1) .returned)
+    (counter : out.counter=(trace last).1.counter.val)
+    (flags : PostJoin.FlagObservation dispatch (trace last).1.heap.cells (out.layoutAt xmss)
+      (out.flagAt xmss) (releasedBy jobs dispatch trace admitted last))
+    (sources : ∀ i<xmss+fors, flags.order (.writePayload i) (.readPayload i) →
+      ∀ k<N.val, ∃ u≤last, ∃ j<xmss+fors, ∃ l<N.val, ∃ copied,
+        out.payloadByte xmss i k=out.payloadByte xmss j l ∧
+        copiedPayload ((trace u).1.cells j)=some copied ∧
+        (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k]?=copied.val[l]?) :
+    ParallelWorkerPool.Returned out.pool limit (run []) start (out.readHeap xmss fors) ∧
+      out.readHeap xmss fors=(trace last).1.heap := by
+  have owns := cover.nodup_iff.mpr List.nodup_range
+  have ret := moves.returned run localSteps out.pool limit owns (count ▸ capacity) trace admitted
+    (count ▸ starts) last (count ▸ done)
+  obtain ⟨threads,path,normal⟩ := ret.callbacks
+  rw [count] at path
+  have ran := normal_return jobs run localSteps _ owns capacity _ threads normal path
+  have term := terminal_of_callbacks jobs _ (by omega) owns _ threads ran normal
+  let obs : PostJoin.Observation dispatch (trace last).1.heap.cells (out.layoutAt xmss)
+      (out.flagAt xmss) (out.payloadAt xmss) (releasedBy jobs dispatch trace admitted last) :=
+    { toFlagObservation := flags
+      singlePayload := by
+        intro i v live before
+        have inside := (terminal_slots jobs _ xmss fors (by omega) cover _ term.1 term.2 i).mp ⟨v,live⟩
+        exact moves.absolute_payload_read g inside live (sources i inside before) }
+  have eq := moves.read_heap jobs _ xmss fors (by omega) cover dispatch co trace admitted starts last _ _ _ obs term.1 term.2
+  have physical : out.readHeap xmss fors=(trace last).1.heap := by
+    unfold PhysicalReturn.readHeap
+    rw [counter]
+    exact eq
+  exact ⟨physical ▸ ret,physical⟩
 
 /-- A single valid ticket can be claimed, followed by infinitely many
     attempts at its permitted weak compare-exchange. Scheduling the sole
