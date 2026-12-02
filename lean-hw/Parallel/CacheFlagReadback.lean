@@ -7,7 +7,7 @@ open CachePoolHeap CachePoolHeap.Replay
 def PhysicalReturn.flagAddress (out : PhysicalReturn N) (xmss i : Nat) : Nat :=
   out.cellBase xmss i + (out.layoutAt xmss i).flag
 
-private theorem flag_inside {N : Usize} {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out) (i : Nat) :
+theorem ArrayGeometry.flag_inside {N : Usize} {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out) (i : Nat) :
     out.cellBase xmss i ≤ out.flagAddress xmss i ∧
     out.flagAddress xmss i < out.cellBase xmss i + (out.arrayAt xmss i).stride := by
   have offset : (out.arrayAt xmss i).layout.flag < (out.arrayAt xmss i).stride := by
@@ -20,8 +20,8 @@ private theorem flag_inside {N : Usize} {out : PhysicalReturn N} (g : ArrayGeome
 
 theorem ArrayGeometry.flagAddress_injective {N : Usize} {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out)
     (hi : i<xmss+fors) (hj : j<xmss+fors) (same : out.flagAddress xmss i=out.flagAddress xmss j) : i=j := by
-  have a := flag_inside g i
-  have b := flag_inside g j
+  have a := g.flag_inside i
+  have b := g.flag_inside j
   rcases lt_trichotomy i j with h|h|h
   · rcases g.cells_disjoint h hj with before|before <;> omega
   · exact h

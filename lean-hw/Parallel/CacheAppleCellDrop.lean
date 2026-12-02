@@ -143,17 +143,17 @@ open Aeneas Aeneas.Std CachePoolHeap CachePoolHeap.Replay CachePoolHeap.Replay.M
 structure CleanupLoads {out : PhysicalReturn N}
     (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image)
     (physical : Nat → Nat) where
-  load : ∀ i, ParallelCached.RC11.Read m.model.candidate (m.location (out.flagAddress xmss i))
+  load : ∀ i (_ : i < xmss+fors), ParallelCached.RC11.Read m.model.candidate (m.location (out.flagAddress xmss i))
   time : Nat → Nat
-  issued : ∀ i<xmss+fors, m.flagTime i≤time i ∧ (load i).source≤time i
-  order : ∀ i<xmss+fors, m.model.po (m.flag i).event (load i).event
-  value : ∀ i<xmss+fors, let addr := out.flagAddress xmss i
-    match sourceTick (load i).source with
+  issued : ∀ i (hi : i < xmss+fors), m.flagTime i≤time i ∧ (load i hi).source≤time i
+  order : ∀ i (hi : i < xmss+fors), m.model.po (m.flag i hi).event (load i hi).event
+  value : ∀ i (hi : i < xmss+fors), let addr := out.flagAddress xmss i
+    match sourceTick (load i hi).source with
     | none => physical addr=3
     | some t => FlagStore out xmss fors trace t addr (physical addr)
-  access : ∀ i<xmss+fors, ∀ t<last, let loc := m.location (out.flagAddress xmss i)
+  access : ∀ i (hi : i < xmss+fors), ∀ t<last, let loc := m.location (out.flagAddress xmss i)
     FlagStore out xmss fors trace t (out.flagAddress xmss i) 0 →
-      m.visibility.access (loc.event (t+1)) (load i).event
+      m.visibility.access (loc.event (t+1)) (load i hi).event
 
 private theorem after_later {m : ParallelCached.RC11.Candidate E} (g : ParallelCached.RC11.Guard m n)
     (trans : ∀ {a b c}, m.sb a b → m.sb b c → m.sb a c)

@@ -92,22 +92,22 @@ structure SampleLoads {N : Usize} {out : PhysicalReturn N}
     (samples : ReadSamples out xmss fors last) (jobs : TypedPlan N) (trace : Nat → State N)
     (initialBytes : Nat → Option U8) where
   valueAt : samples.events → Option U8
-  flags : ∀ i < xmss+fors, let addr := out.flagAddress xmss i
-      match sourceTick (samples.flag i).source with
+  flags : ∀ i (hi : i < xmss+fors), let addr := out.flagAddress xmss i
+      match sourceTick (samples.flag i hi).source with
       | none => out.flag addr = 3
       | some t => FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr (out.flag addr)
-  loads : ∀ i < xmss+fors, ∀ k, let addr := out.payloadByte xmss i k.val
+  loads : ∀ i (hi : i < xmss+fors), ∀ k, let addr := out.payloadByte xmss i k.val
       (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? =
-        valueAt ((samples.location addr).event (samples.byte i k).source)
+        valueAt ((samples.location addr).event (samples.byte i hi k).source)
   initial : ∀ i < xmss+fors, ∀ k : Fin N.val, let addr := out.payloadByte xmss i k.val
-      valueAt ((samples.location addr).event 0) = initialBytes addr
+      (samples.location addr).modified 0 → valueAt ((samples.location addr).event 0) = initialBytes addr
 
 structure SampleValues {N : Usize} {out : PhysicalReturn N}
     {jobs : TypedPlan N} {trace : Nat → State N} {admitted : Nat → Nat → Prop}
     {image : Nat → Copies}
     (samples : ReadSamples out xmss fors last) (clock : ProgramClock jobs out xmss fors trace image admitted)
     (initialBytes : Nat → Option U8) extends SampleLoads samples jobs trace initialBytes where
-  source : ∀ i < xmss+fors, ∀ k t, (samples.byte i k).source = t+1 →
+  source : ∀ i (hi : i < xmss+fors), ∀ k t, (samples.byte i hi k).source = t+1 →
       let addr := out.payloadByte xmss i k.val
       ∃ slot < xmss+fors, ∃ lane actor v,
         out.payloadByte xmss slot lane.val = addr ∧ clock.StoreAt t slot lane ∧
@@ -130,8 +130,11 @@ def ReadSamples.physical {N : Usize} {out : PhysicalReturn N}
   byteValue := by
     intro i hi k addr
     rw [facts.loads i hi k]
-    cases stamp : (samples.byte i k).source with
-    | zero => simpa only [clock.fresh,Option.getD_none] using facts.initial i hi k
+    cases stamp : (samples.byte i hi k).source with
+    | zero =>
+      have valid := (samples.byte i hi k).valid
+      rw [stamp] at valid
+      simpa only [clock.fresh,Option.getD_none] using facts.initial i hi k valid
     | succ t =>
       obtain ⟨slot,live,lane,actor,v,same,atStore,cell,data⟩ := facts.source i hi k t stamp
       obtain ⟨actor',v',_,old,stored⟩ := clock.store_value geometry atStore

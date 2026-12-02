@@ -1,5 +1,5 @@
 import Parallel.CacheArmSingleHelper
-import Parallel.CacheArmIssuedClock
+import Parallel.CacheArmSampleTrace
 
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
 
@@ -21,10 +21,10 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
     {jobs : TypedPlan N} {admitted : Nat → Nat → Prop} {trace : Nat → State N} {last : Nat} {initialBytes : Nat → Option U8}
     {log : Nat → Issued N}
     (issued : Issued.Classified log jobs out xmss fors trace admitted) (geometry : ArrayGeometry xmss fors out)
-    (raw : ReadSamples out xmss fors last) (facts : Issued.CapturedValues raw issued initialBytes) (p : Projection raw.model)
-    {A : Type} (g : ArmCoherence.Execution raw.events A) {a : A} {n count : Nat}
+    {E A : Type} (g : ArmCoherence.Execution E A) (obs : SampleTrace out xmss fors last g)
+    (facts : Issued.CellEvents obs.samples issued initialBytes) (p : Projection obs.model) {a : A} {n count : Nat}
     (ns : Numbering g a n) (s : EpochSlices n count) {e : Fin count}
-    (value : raw.events → BitVec 64) (c : ClosedGuard g ns s p.toEvents value e)
+    (value : E → BitVec 64) (c : ClosedGuard g ns s p.toEvents value e)
     (joined : JoinedSlice s e c.src) (legal : ArmCoherence.Legal g) (normal : value (ns.event g c.src) = 0)
     (aligned : ∀ i, s.origin e i = e) (one : s.workers e = 1)
     (epochs : (j : Nat) → Epoch j) (j : Nat) (co : Coherent epochs)
@@ -32,40 +32,40 @@ theorem ReadSamples.singleHelper {N : Usize} {out : PhysicalReturn N} {xmss fors
     (active : ∀ i, g.lse (ns.event g (s.updateIndex e i)))
     (effect : ∀ i, let w := ns.event g (s.updateIndex e i); let old := value (g.source (g.half w))
       value w = if s.flag e i then old ||| 1 else old + -(2 : BitVec 64))
-    (rf : ∀ i, let w := ns.event g (s.updateIndex e i); raw.model.rf (g.source (g.half w)) (g.half w))
-    (pairs : ∀ i, let w := ns.event g (s.updateIndex e i); raw.model.candidate.rmw (g.half w) w)
+    (readHalf : ∀ i, obs.model.read (g.half (ns.event g (s.updateIndex e i))))
+    (pairs : ∀ i, let w := ns.event g (s.updateIndex e i); obs.model.candidate.rmw (g.half w) w)
     (dec : ∀ i, s.flag e i = false → let w := ns.event g (s.updateIndex e i)
-      p.mem w ∧ p.release w ∧ raw.model.candidate.atomicWrite w ∧ raw.model.candidate.release w ∧
+      p.mem w ∧ p.release w ∧ obs.model.candidate.atomicWrite w ∧ obs.model.candidate.release w ∧
         p.thread w ≠ p.thread c.join)
-    (acq : raw.model.candidate.acquireRead c.join)
-    (guardReturn : raw.model.po c.join raw.callerReturn)
-    (flags : ∀ i < xmss+fors, raw.model.po raw.callerReturn (raw.flag i).event)
-    (bytes : ∀ i < xmss+fors, ∀ k, raw.model.po raw.callerReturn (raw.byte i k).event)
+    (acq : obs.model.candidate.acquireRead c.join)
+    (guardReturn : obs.model.po c.join obs.callerReturn)
+    (flags : ∀ i (hi : i < xmss+fors), obs.model.po obs.callerReturn (obs.flag ⟨i,hi⟩))
+    (bytes : ∀ i (hi : i < xmss+fors), ∀ k, obs.model.po obs.callerReturn (obs.byte ⟨i,hi⟩ k))
     (flagStore : ∀ i < xmss+fors, ∀ t < last, let addr := out.flagAddress xmss i
       FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr 0 →
-        publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
+        publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
     (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < last, let addr := out.payloadByte xmss i k.val
       ∀ a site word v off len, log t = .store a i site word v →
         ParallelCached.CopyProgram.armStoreRow word site.2 = some (off,len) → off ≤ k.val → k.val < off+len →
-        publicationStore p (raw.location addr) (t+1) raw.callerReturn (ns.event g c.src))
-    (loadFlag : ∀ i < xmss+fors, let r := (raw.flag i).event
-      p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.flagAddress xmss i)).modified t →
-        p.sameLoc ((raw.location (out.flagAddress xmss i)).event t) r)
-    (loadByte : ∀ i < xmss+fors, ∀ k, let r := (raw.byte i k).event
-      p.read r ∧ p.mem r ∧ ∀ t, (raw.location (out.payloadByte xmss i k.val)).modified t →
-        p.sameLoc ((raw.location (out.payloadByte xmss i k.val)).event t) r)
+        publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
+    (loadFlag : ∀ i (hi : i < xmss+fors), let r := (obs.flag ⟨i,hi⟩)
+      p.read r ∧ p.mem r ∧ ∀ t, (obs.location (out.flagAddress xmss i)).modified t →
+        p.sameLoc ((obs.location (out.flagAddress xmss i)).event t) r)
+    (loadByte : ∀ i (hi : i < xmss+fors), ∀ k, let r := (obs.byte ⟨i,hi⟩ k)
+      p.read r ∧ p.mem r ∧ ∀ t, (obs.location (out.payloadByte xmss i k.val)).modified t →
+        p.sameLoc ((obs.location (out.payloadByte xmss i k.val)).event t) r)
     :
     ∃ mem : MemoryReadback jobs out xmss fors (.claimed epochs j) co (fun t => ((trace t).view jobs).erase) admitted last initialBytes (Issued.image log out xmss issued.code),
-      mem.toPhysicalReads.toReadSamples = raw := by
+      mem.toPhysicalReads.toReadSamples = obs.samples := by
   obtain ⟨epoch,binding,before,after⟩ :=
-    joined.epoch_memory g ns s p value c legal normal aligned one epochs j co size zero active effect rf pairs dec acq
+    joined.epoch_memory g ns s p value c legal normal aligned one epochs j co size zero active effect (fun i => ⟨readHalf i,rfl⟩) pairs dec acq
   let visibility := Visibility.arm p binding
-  refine ⟨{ toPhysicalReads := raw.physical issued.program geometry facts.sampleValues, epoch := epoch, visibility := visibility,
+  refine ⟨{ toPhysicalReads := obs.samples.physical issued.program geometry (facts.captured geometry).sampleValues, epoch := epoch, visibility := visibility,
             flagOrder := ?_, byteOrder := ?_, flagEvents := ?_, byteEvents := ?_ }, rfl⟩
   · intro i hi
-    exact (after _ _).mpr ⟨flags i hi,raw.programOrder guardReturn (flags i hi)⟩
+    exact (after _ _).mpr ⟨flags i hi,obs.poTrans guardReturn (flags i hi)⟩
   · intro i hi k
-    exact (after _ _).mpr ⟨bytes i hi k,raw.programOrder guardReturn (bytes i hi k)⟩
+    exact (after _ _).mpr ⟨bytes i hi k,obs.poTrans guardReturn (bytes i hi k)⟩
   · intro i hi t ht location store
     obtain ⟨modified,w,wm,ord⟩ := flagStore i hi t ht store
     obtain ⟨r,rm,loc⟩ := loadFlag i hi

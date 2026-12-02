@@ -145,7 +145,7 @@ structure CapturedValues {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan 
     {out : PhysicalReturn N} {trace : Nat → State N} (samples : ReadSamples out xmss fors last)
     (c : Classified log jobs out xmss fors trace admitted) (initialBytes : Nat → Option U8)
     extends SampleLoads samples jobs trace initialBytes where
-  writer : ∀ i < xmss+fors, ∀ k t, (samples.byte i k).source = t+1 →
+  writer : ∀ i (hi : i < xmss+fors), ∀ k t, (samples.byte i hi k).source = t+1 →
     let addr := out.payloadByte xmss i k.val
     ∃ a slot site word v, ∃ lane : Fin N.val, ∃ off len,
       log t = .store a slot site word v ∧ armStoreRow word site.2 = some (off,len) ∧

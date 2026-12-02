@@ -554,23 +554,23 @@ structure ReadSamples (out : PhysicalReturn N) (xmss fors last : Nat) where
   callerReturn : events
   programOrder : ∀ {a b c}, model.po a b → model.po b c → model.po a c
   location : Nat → Location model.candidate
-  flag : ∀ i, Read model.candidate (location (out.flagAddress xmss i))
-  byte : ∀ i (k : Fin N.val), Read model.candidate (location (out.payloadByte xmss i k.val))
+  flag : ∀ i (_ : i < xmss+fors), Read model.candidate (location (out.flagAddress xmss i))
+  byte : ∀ i (_ : i < xmss+fors) (k : Fin N.val), Read model.candidate (location (out.payloadByte xmss i k.val))
   flagTime : Nat → Nat
   byteTime : Nat → Fin N.val → Nat
-  flagIssued : ∀ i<xmss+fors, last≤flagTime i ∧ (flag i).source≤flagTime i
-  byteIssued : ∀ i<xmss+fors, ∀ k, last≤byteTime i k ∧ (byte i k).source≤byteTime i k
+  flagIssued : ∀ i (hi : i < xmss+fors), last≤flagTime i ∧ (flag i hi).source≤flagTime i
+  byteIssued : ∀ i (hi : i < xmss+fors), ∀ k, last≤byteTime i k ∧ (byte i hi k).source≤byteTime i k
 
 structure PhysicalReads (out : PhysicalReturn N) (xmss fors : Nat) (trace : Nat → FillState N)
     (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies)
     extends ReadSamples out xmss fors last where
-  flagValue : ∀ i<xmss+fors, let addr := out.flagAddress xmss i
-    match sourceTick (flag i).source with
+  flagValue : ∀ i (hi : i < xmss+fors), let addr := out.flagAddress xmss i
+    match sourceTick (flag i hi).source with
     | none => out.flag addr=3
     | some t => FlagStore out xmss fors trace t addr (out.flag addr)
-  byteValue : ∀ i<xmss+fors, ∀ k, let addr := out.payloadByte xmss i k.val
+  byteValue : ∀ i (hi : i < xmss+fors), ∀ k, let addr := out.payloadByte xmss i k.val
     (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? =
-      (image (byte i k).source addr).getD (initialBytes addr)
+      (image (byte i hi k).source addr).getD (initialBytes addr)
 /-- Both flags and payloads use the same physical reads and the same dispatch guard. -/
 structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
     (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence) (trace : Nat → FillState N) (admitted : Nat → Nat → Prop)
@@ -578,26 +578,27 @@ structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss for
     extends PhysicalReads out xmss fors trace last initialBytes image where
   epoch : EpochMemory model.candidate dispatch
   visibility : ParallelCached.ArmReadback.Visibility model (epoch.guard co)
-  flagOrder : ∀ i<xmss+fors, (epoch.guard co).afterReturn callerReturn (flag i).event
-  byteOrder : ∀ i<xmss+fors, ∀ k, (epoch.guard co).afterReturn callerReturn (byte i k).event
-  flagEvents : ∀ i<xmss+fors, ∀ t<last, let loc := location (out.flagAddress xmss i)
+  flagOrder : ∀ i (hi : i < xmss+fors), (epoch.guard co).afterReturn callerReturn (flag i hi).event
+  byteOrder : ∀ i (hi : i < xmss+fors), ∀ k, (epoch.guard co).afterReturn callerReturn (byte i hi k).event
+  flagEvents : ∀ i (hi : i < xmss+fors), ∀ t<last, let loc := location (out.flagAddress xmss i)
     FlagStore out xmss fors trace t (out.flagAddress xmss i) 0 →
-    loc.modified (t+1) ∧ visibility.access (loc.event (t+1)) (flag i).event ∧ (epoch.guard co).beforeReturn callerReturn (loc.event (t+1))
-  byteEvents : ∀ i<xmss+fors, ∀ k : Fin N.val, ∀ t<last, let addr := out.payloadByte xmss i k.val
+    loc.modified (t+1) ∧ visibility.access (loc.event (t+1)) (flag i hi).event ∧ (epoch.guard co).beforeReturn callerReturn (loc.event (t+1))
+  byteEvents : ∀ i (hi : i < xmss+fors), ∀ k : Fin N.val, ∀ t<last, let addr := out.payloadByte xmss i k.val
     image t addr=none → image (t+1) addr≠none →
-    (location addr).modified (t+1) ∧ visibility.access ((location addr).event (t+1)) (byte i k).event ∧
+    (location addr).modified (t+1) ∧ visibility.access ((location addr).event (t+1)) (byte i hi k).event ∧
       (epoch.guard co).beforeReturn callerReturn ((location addr).event (t+1))
 
 def MemoryReadback.flags (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image) :
     AcquireFlags jobs out xmss fors dispatch trace admitted last where
   time := m.flagTime
   afterJoin i h := (m.flagIssued i h).1
-  source i := sourceTick (m.flag i).source
+  source i := if hi : i < xmss+fors then sourceTick (m.flag i hi).source else none
   read := by
     intro i hi
+    simp only [dite_eq_left hi]
     have val := m.flagValue i hi
     have time := (m.flagIssued i hi).2
-    cases stamp : (m.flag i).source with
+    cases stamp : (m.flag i hi).source with
     | zero => simpa [stamp,sourceTick] using val
     | succ t =>
       rw [stamp] at time
@@ -605,25 +606,27 @@ def MemoryReadback.flags (m : MemoryReadback jobs out xmss fors dispatch co trac
   coherence := by
     intro i hi t early word store before zero
     subst word
+    simp only [dite_eq_left hi]
     obtain ⟨write,access,storeOrder⟩ := m.flagEvents i hi t early store
     have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.flagOrder i hi)
-    have bound := m.visibility.after_guard (m.flag i) write access m.programOrder path
-    cases stamp : (m.flag i).source with
+    have bound := m.visibility.after_guard (m.flag i hi) write access m.programOrder path
+    cases stamp : (m.flag i hi).source with
     | zero => omega
     | succ u => exact ⟨u,rfl,by omega⟩
 
 def MemoryReadback.payload (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image) :
     PayloadReads jobs out xmss fors dispatch trace admitted last initialBytes image where
   time := m.byteTime
-  source i k := (m.byte i k).source
+  source i k := if hi : i < xmss+fors then (m.byte i hi k).source else 0
   afterJoin i h k := (m.byteIssued i h k).1
-  beforeRead i h k := (m.byteIssued i h k).2
-  observed := m.byteValue
+  beforeRead i h k := by simpa [h] using (m.byteIssued i h k).2
+  observed i hi k := by simpa [hi] using m.byteValue i hi k
   coherence := by
     intro i hi k t early addr empty wrote before
     obtain ⟨write,access,storeOrder⟩ := m.byteEvents i hi k t early empty wrote
     have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.byteOrder i hi k)
-    exact m.visibility.after_guard (m.byte i k) write access m.programOrder path
+    simp only [dite_eq_left hi]
+    exact m.visibility.after_guard (m.byte i hi k) write access m.programOrder path
 
 /-- Machine observations for the queue actually prepared by the signer.
     The worker semantics, queue capacity and coverage are supplied by the
