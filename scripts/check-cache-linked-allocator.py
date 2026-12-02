@@ -166,6 +166,8 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_subtree import verify as check_sha2_subtree
     from cache_sha2_fors_gen import verify as check_sha2_fors_gen
     from cache_sha2_parents import verify as check_sha2_parents
+    from cache_sha2_lane_block import verify as check_sha2_lane_block
+    from cache_sha2_tree_batch import verify as check_sha2_tree_batch
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -190,6 +192,11 @@ example (s : State) (start : s.pc={drop}) :
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
         producer = ImageEnv(snapshot,image,width)
+        for height in range(5):
+            check_sha2_tree_batch(producer,height,zero)
+        for lanes in (2,4):
+            for off in range(0,{16:640,24:1280,32:2304}[width],64 if width==16 else 128):
+                check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
         check_shake_pk(producer)
         for power in range(8 if width==32 else 9):
             check_shake_parents(producer,1<<power,zero)
@@ -203,7 +210,7 @@ example (s : State) (start : s.pc={drop}) :
         for xmss in (False,True):
             check_sha2_node(producer,xmss)
         for height in range(9 if width==32 else 10):
-            check_shake_node(producer,height)
+            check_shake_node(producer,height,imports)
         if width==16:
             pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
             slot, = [j for j,w in enumerate(words) if w==0x6e221c00]

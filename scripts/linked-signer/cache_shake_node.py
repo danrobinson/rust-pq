@@ -1,25 +1,27 @@
 """Check the linked SHAKE XMSS node's dense tree construction at each reachable height."""
 from reject import branch
 from wots_chains import (KEY, STACK, RESULT, RETURN, agrees, angr, blob, c, integer, load,
-                         put, require, return_call, wrbytes)
+                         require, return_call, wrbytes)
 
 
-def verify(env, height):
+def verify(env, height, imports):
     n = env.n
     suffix = f'Kj{n:x}_EB8_'.encode()
     def fn(stem):
         return env.fun(b'4simd'+stem+suffix,b'5cache9shake_ops')
     begin,end = fn(b'9xmss_node')
     fill,parents,single = [fn(stem)[0] for stem in (b'16fill_xmss_leaves',b'10hash_pairs',b'18wots_pk_gen_single')]
-    def symbol(name):
-        pc, = [a for s,a in env.image.symbols if s.endswith(name)]
-        return pc
-    alloc,drop,shim = [symbol(name) for name in (b'___rust_alloc',b'___rust_dealloc',b'___rust_no_alloc_shim_is_unstable_v2')]
-    vec = None
+    allowed = [(begin,end)]
+    drop = env.fun(b'___rust_dealloc',b'___rustc')[0]
+    for stem in (b'___rust_alloc',b'___rdl_alloc',b'___rust_alloc_zeroed',b'___rdl_alloc_zeroed',
+                   b'___rust_dealloc',b'___rdl_dealloc',b'___rust_no_alloc_shim_is_unstable_v2'):
+        name, = [s for s,a in env.image.symbols if s.endswith(stem)]
+        allowed.append(env.fun(name,b''))
     if n==16:
         word = int.from_bytes(env.image.read(b'__text',begin+4*25,4),'little')
         vec = branch(begin+4*25,word)
-        require(any(pc==vec and b'14spec_from_elemAhj10_' in name for name,pc in env.image.symbols),'missing vector constructor')
+        name, = [name for name,pc in env.image.symbols if pc==vec and b'14spec_from_elemAhj10_' in name]
+        allowed.append(env.fun(name,b''))
     sk,pk,ad = [KEY+0x120000+j*65536 for j in range(3)]
     ident,secret,native = blob('subtree_root_index',4),blob('sk_seed',n),blob('tree_address',32)
     s = env.blank(begin)
@@ -49,6 +51,11 @@ def verify(env, height):
     for _ in range(3*size+300):
         pc = s.addr
         x = [getattr(s.regs,f'x{j}') for j in range(9)]
+        if pc==drop:
+            p = integer(s,x[0])
+            require(p in live,'unowned SHAKE tree vector')
+            agrees(s,x[1],live[p],'SHAKE tree free size')
+            agrees(s,x[2],1,'SHAKE tree free alignment')
         if pc==RETURN:
             require(digest is not None and level==height and not live,'incomplete SHAKE XMSS tree')
             agrees(s,load(s,RESULT,n),digest,'returned SHAKE XMSS root')
@@ -58,31 +65,20 @@ def verify(env, height):
             for j,v in enumerate(simd,8):
                 agrees(s,getattr(s.regs,f'q{j}')[63:0],v,'SHAKE XMSS preserved SIMD')
             return
-        if pc==shim:
-            return_call(s)
-        elif pc==alloc or pc==vec:
+        if imports.get(pc) in ('_malloc','_calloc'):
             count = size>>len(allocated)
             require(height>0 and count>0,'extra SHAKE tree allocation')
             p = KEY+0x300000+len(allocated)*65536
             live[p] = count*n
             allocated.append(p)
-            if pc==alloc:
-                agrees(s,x[0],count*n,'SHAKE tree allocation size')
-                agrees(s,x[1],1,'SHAKE tree allocation alignment')
-                return_call(s,p)
-            else:
-                agrees(s,x[2],count,'SHAKE tree vector length')
-                agrees(s,load(s,x[1],16),0,'SHAKE tree vector initializer')
-                desc = integer(s,x[0])
-                for off,v in ((0,count),(8,p),(16,count)):
-                    put(s,desc+off,v,8)
+            agrees(s,x[0],count*n,'SHAKE tree allocation size')
+            if imports[pc]=='_calloc':
+                agrees(s,x[1],1,'SHAKE tree calloc element size')
                 wrbytes(s,p,c.BVV(0,count*n*8))
-                return_call(s)
-        elif pc==drop:
+            return_call(s,p)
+        elif imports.get(pc)=='_free':
             p = integer(s,x[0])
             require(p in live and (p!=current or level==height),'early or invalid tree free')
-            agrees(s,x[1],live[p],'SHAKE tree free size')
-            agrees(s,x[2],1,'SHAKE tree free alignment')
             del live[p]
             return_call(s)
         elif pc==single:
@@ -116,7 +112,7 @@ def verify(env, height):
             wrbytes(s,current,digest)
             return_call(s)
         else:
-            require(begin<=pc<end,'unexpected SHAKE XMSS callee')
+            require(any(lo<=pc<hi for lo,hi in allowed),f'unexpected SHAKE XMSS callee {pc:#x}')
             nx = env.project.factory.successors(s)
             require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'input-dependent SHAKE XMSS branch')
             s = nx.flat_successors[0]
