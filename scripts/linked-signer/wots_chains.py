@@ -31,6 +31,25 @@ from driver import (
     RESULT,
 )
 import arm_vector_ir
+from angr.storage.memory_mixins import DefaultMemory
+from angr.storage.memory_mixins.paged_memory.pages.ultra_page import UltraPage
+
+
+class SignerPage(UltraPage):
+    def _ultra_changed_candidates(self,other):
+        # angr 9.2.213 can count the entire length of a cross-page symbolic
+        # object from a page-local offset. Compare every byte of this page
+        # when the two execution histories have no common page ancestor.
+        require(len(self.symbolic_bitmap)==len(other.symbolic_bitmap),'different signer page sizes')
+        return range(len(self.symbolic_bitmap))
+
+
+class SignerMemory(DefaultMemory):
+    PAGE_TYPE = SignerPage
+
+
+signer_plugins = angr.SimState._presets['default'].copy()
+signer_plugins.add_default_plugin('sym_memory',SignerMemory)
 
 SEED, ADDRESS, VALUES = KEY + 128, KEY + 256, KEY + 512
 
@@ -112,6 +131,7 @@ class ImageEnv:
     def blank(self, pc):
         s = self.project.factory.blank_state(
             addr=pc,
+            plugin_preset=signer_plugins,
             add_options={
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY,

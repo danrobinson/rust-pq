@@ -1,8 +1,8 @@
 """Verify public cached signing's SHAKE transcript and both SHA-2 message routes."""
-from wots_chains import KEY,RESULT,STACK,agrees,angr,blob,c,integer,load,put,require,return_call,wrbytes
+from wots_chains import KEY,RESULT,STACK,agrees,angr,blob,c,integer,load,put,require,return_call,unsigned,wrbytes
 
 
-def verify(env,shake,m):
+def verify(env,shake,m,*,inputs=None):
     n = env.n
     stem = b'5cache9shake_ops' if shake else b'5cache8sha2_ops'
     pc,_ = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),stem)
@@ -12,6 +12,15 @@ def verify(env,shake,m):
     r,h = blob('prf_result',n),blob('message_digest',m)
     capacity = c.BVS('digest_capacity',63).zero_extend(1)
     s = env.blank(pc)
+    if inputs is not None:
+        require(shake,'concrete transcript requires SHAKE')
+        fields = tuple(inputs)
+        require(len(fields)==6 and all(len(v)==n for v in fields[:4]) and len(fields[4])<=255,
+                'invalid concrete SHAKE transcript')
+        ctx_len,msg_len = [c.BVV(len(v),64) for v in fields[4:]]
+        for at,data in zip((prf,rnd,seed,root,ctx,msg),fields):
+            if data:
+                wrbytes(s,at,c.BVV(data))
     s.add_constraints(c.UGE(capacity,m))
     if shake:
         s.add_constraints(c.ULT(msg_len,1<<63))
@@ -20,7 +29,8 @@ def verify(env,shake,m):
     s.regs.x8 = RESULT
     put(s,params+8,m,8)
     put(s,STACK,msg_len,8)
-    replay(env,s,shake,m,framed,digest,capacity,r,h)
+    end = replay(env,s,shake,m,framed,digest,capacity,r,h)
+    return load(end,RESULT,n),load(end,digest,m)
 
 
 def replay(env,s,shake,m,framed,digest,capacity,r,h):
@@ -175,6 +185,23 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
             count = count+length.zero_extend(3)
             pos = (count%136)[7:0].zero_extend(56)
             st.globals['absorbed_bytes'] = count
+            previous_cursor = st.globals['cursor'] if chunk else c.BVV(0,64)
+            if length.concrete and length.concrete_value<136 and previous_cursor.concrete:
+                from cache_fors_recover import absorb_field
+                previous = st.globals['sponge'].get_bytes(0,200) if chunk else c.BVV(0,1600)
+                offset = previous_cursor.concrete_value
+                src = integer(st,st.regs.x1)
+                for ev,bp in st.globals['digest_guards']:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                data = load(st,src,length.concrete_value) if length.concrete_value else None
+                st,value,offset = absorb_field(env,st,env.fun(b'6Sponge6absorb',b'8shake256'),
+                                               p,src,data,previous,offset)
+                agrees(st,pos,offset,'public SHAKE prefix consumed the wrong number of bytes')
+                st.globals['sponge'],st.globals['cursor'] = value,pos
+                st.globals['digest_guards'] = guard_caller(st)
+                st.globals['calls'] = seq+(name,)
+                todo.append((st,i+1))
+                continue
             lanes = blob('absorbed_keccak_lanes',200)
             value = c.Concat(lanes,pos.reversed)
             st.globals['cursor'] = pos
@@ -193,10 +220,18 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
                 require(dst==digest,'SHAKE digest squeeze target')
             else:
                 local(st,dst,n)
-            from cache_sponge_finish import finish
+            from cache_sponge_finish import finish,padded_lanes
             for ev,bp in st.globals['digest_guards']:
                 st.inspect.remove_breakpoint(ev,bp=bp)
-            st = finish(env,st,p,dst,h if second else r,st.globals['cursor'])
+            cursor = st.globals['cursor']
+            padded = padded_lanes([unsigned(st,p+8*j) for j in range(25)],cursor)
+            permutation = env.packed_lanes.apply(c.Concat(*(word.reversed for word in padded)))
+            value = permutation.get_bytes(0,m if second else n)
+            if second:
+                h = value
+            else:
+                r = st.globals['public_randomizer'] = value
+            st = finish(env,st,p,dst,value,cursor,permutation=permutation)
             st.globals['digest_guards'] = guard_caller(st)
             st.globals['calls'] = seq+(name,)
             todo.append((st,i+1))

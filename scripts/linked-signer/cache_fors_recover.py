@@ -10,7 +10,7 @@ PARAM,DIGITS,SIG = KEY+512,KEY+1024,KEY+4096
 
 def absorb_field(env,s,entry,sponge,src,data,lanes,position):
     start,end = entry
-    length = data.size()//8
+    length = 0 if data is None else data.size()//8
     stack,resume = integer(s,s.regs.sp),integer(s,s.regs.lr)
     require(length<136 and (src+length<=sponge or sponge+208<=src),'invalid FORS absorb slice')
     used = 0

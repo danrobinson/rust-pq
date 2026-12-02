@@ -54,6 +54,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     cache_root = blob('joined_penultimate_cache_root',n)
     s,caller = enter_public(env,geometry,shake,hit,pc,par,dig,top,sub,secret_seed,public_seed,randomizer,digest,cache_root)
     randomizer = s.globals['public_randomizer']
+    digest = load(s,dig,m)
     sk,pk,r = [integer(s,getattr(s.regs,f'x{j}')) for j in (1,2,3)]
     output = integer(s,s.regs.x8)
     resume = integer(s,s.regs.lr)

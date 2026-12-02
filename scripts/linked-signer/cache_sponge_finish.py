@@ -1,6 +1,6 @@
 """Replay SHAKE padding, the permutation call and extraction in the public caller's frame."""
 from wots_batch import READBUF
-from wots_chains import agrees,angr,blob,c,integer,load,require,return_call,unsigned
+from wots_chains import agrees,angr,c,integer,load,require,return_call,unsigned
 from driver import retire_frame
 
 
@@ -15,7 +15,15 @@ def return_permutation(st,sponge):
     return_call(st)
 
 
-def finish(env,t,sponge,dst,result,cursor,*,permutation=None):
+def padded_lanes(before,cursor):
+    selected = c.LShR(cursor,3)
+    mask = c.BVV(31,64)<<((cursor&7)*8)
+    words = [c.If(selected==i,old^mask,old) if i<17 else old for i,old in enumerate(before)]
+    words[16] ^= 1<<63
+    return words
+
+
+def finish(env,t,sponge,dst,result,cursor,*,permutation):
     start,end = env.fun(b'6Sponge6finish',b'6slhdsa8shake256')
     single = env.fun(b'4sha36single',b'8shake256')[0]
     n = result.size()//8
@@ -61,23 +69,12 @@ def finish(env,t,sponge,dst,result,cursor,*,permutation=None):
         if t.addr==single:
             require(not permuted,'extra public SHAKE permutation')
             agrees(t,t.regs.x0,sponge,'public SHAKE permutation input')
-            mask = c.BVV(31,64)<<((cursor&7)*8)
-            for i,old in enumerate(before):
-                expected = c.If(selected==i,old^mask,old) if i<17 else old
-                if i==16:
-                    expected ^= 1<<63
+            for i,expected in enumerate(padded_lanes(before,cursor)):
                 raw = t.memory.load(sponge+8*i,8,endness='Iend_LE',inspect=False)
                 agrees(t,raw,expected,'public SHAKE permutation preimage')
-            # The machine permutation theorem identifies these 200 result bytes.
-            # Split off the prefix so the signer can use arbitrary digest bytes
-            # without re-expanding 24 Keccak rounds at every downstream branch.
-            if permutation is None:
-                output = c.Concat(result,blob('remaining_permutation_bytes',200-n))
-            else:
-                require(permutation.size()==1600,'incomplete final SHAKE permutation')
-                agrees(t,permutation.get_bytes(0,n),result,'incorrect final SHAKE prefix')
-                output = permutation
-            t.memory.store(sponge,output,endness='Iend_BE',inspect=False)
+            require(permutation.size()==1600,'incomplete final SHAKE permutation')
+            agrees(t,permutation.get_bytes(0,n),result,'incorrect final SHAKE prefix')
+            t.memory.store(sponge,permutation,endness='Iend_BE',inspect=False)
             permuted = True
             return_permutation(t,sponge)
         elif t.addr==resume:

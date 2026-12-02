@@ -791,13 +791,44 @@ def batch_signer_geometry(snapshot,width):
                     else:
                         check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
+        check_shake_message_vector(ImageEnv(snapshot,image,width),m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
 
 
+def concrete_keccak(env,root):
+    from cache_packed_keccak import permute_lane
+    from wots_chains import c
+    from functools import lru_cache
+    defs = env.packed_lanes.definitions
+    @lru_cache(maxsize=None)
+    def evaluate(name):
+        _,source = defs[name]
+        value = expand(source)
+        require(value.concrete,'unresolved input to concrete Keccak permutation')
+        return permute_lane(value)
+    def expand(expr):
+        return c.replace_dict(expr,{defs[v][0].hash():evaluate(v) for v in expr.variables})
+    return expand(root)
+
+
+def check_shake_message_vector(env,m):
+    from cache_public_digest import verify as check_digest
+    n = env.n
+    keys = tuple(bytes(range(offset,offset+n)) for offset in (0,32,64,96))
+    for ctx,msg in ((b'',b''),(b'context',bytes(range(127)))):
+        framed = bytes((0,len(ctx)))+ctx+msg
+        r = hashlib.shake_256(keys[0]+keys[1]+framed).digest(n)
+        h = hashlib.shake_256(r+keys[2]+keys[3]+framed).digest(m)
+        outputs = check_digest(env,True,m,inputs=(*keys,ctx,msg))
+        for expr,expected in zip(outputs,(r,h)):
+            actual = concrete_keccak(env,expr)
+            require(actual.concrete and actual.concrete_value==int.from_bytes(expected,'big'),
+                    'public SHAKE digest disagrees with hashlib')
+
+
 def check_xmss_root_vector(env):
     from cache_xmss_recover import verify as recover
-    from cache_packed_keccak import permute_lane
     from wots_chains import c
     n,hp = env.n,3
     body = env.fun(f'5cache9shake_ops16xmss_pk_from_sigKj{n:x}_EB6_'.encode(),b'6slhdsa')[0]
@@ -832,17 +863,7 @@ def check_xmss_root_vector(env):
         sibling = signature[n*(count+h):n*(count+h+1)]
         node = digest(2,0,h+1,idx>>(h+1),sibling+node if (idx>>h)&1 else node+sibling)
 
-    from functools import lru_cache
-    defs = env.packed_lanes.definitions
-    @lru_cache(maxsize=None)
-    def evaluate(name):
-        _,source = defs[name]
-        value = expand(source)
-        require(value.concrete,'unresolved input to concrete XMSS permutation')
-        return permute_lane(value)
-    def expand(expr):
-        return c.replace_dict(expr,{defs[v][0].hash():evaluate(v) for v in expr.variables})
-    actual = expand(root)
+    actual = concrete_keccak(env,root)
     require(actual.concrete and actual.concrete_value==int.from_bytes(node,'big'),
             'native XMSS recovery disagrees with hashlib')
 

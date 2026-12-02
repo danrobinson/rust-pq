@@ -53,7 +53,7 @@ class PublicCall:
                             for i in range(0,length,env.n):
                                 instantiate(actual.get_bytes(i,env.n),part.get_bytes(i,env.n),required=True)
                         else:
-                            instantiate(actual,part,required=0<position<=shake_fors_count)
+                            instantiate(actual,part,required=position<=shake_fors_count)
                     offset += length
                 require(offset==size,'incomplete public signature readback')
                 return
@@ -111,9 +111,7 @@ def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomi
     wrbytes(t,top+(nodes-1)*n,keys[3])
     wrbytes(t,sub+(nodes-1)*n,cache_root)
     md = (k*a+7)//8
-    tree = digest.get_bytes(md,(h-hp+7)//8)[h-hp-1:0].zero_extend(64-h+hp)
-    target = c.LShR(tree,(d-2)*hp)
-    for off,v in ((0,nodes),(8,sub),(16,nodes),(24,target if hit else target^1)):
+    for off,v in ((0,nodes),(8,sub),(16,nodes)):
         put(t,entries+off,v,8)
     stage = 0
     # Successful allocations are disjoint; a digest Vec may have spare capacity.
@@ -171,6 +169,15 @@ def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomi
                 t.inspect.remove_breakpoint(event,bp=bp)
             t = replay_digest(env,t,shake,m,KEY+0xbc0000,dig,cap,randomizer,digest)
             randomizer = t.globals['public_randomizer']
+            # The wrapper guard forbids reading the entry before this point.
+            # Select the hit/miss fixture using the bytes returned by pure_digest.
+            digest = load(t,dig,m)
+            if shake:
+                require(len(digest.variables)==1 and digest.variables<=env.packed_lanes.definitions.keys(),
+                        'public SHAKE digest lacks a final permutation')
+            tree = digest.get_bytes(md,(h-hp+7)//8)[h-hp-1:0].zero_extend(64-h+hp)
+            target = c.LShR(tree,(d-2)*hp)
+            put(t,entries+24,target if hit else target^1,8)
             guards = guard_wrapper(t)
             stage = 2
             domain = t.copy()
@@ -190,10 +197,22 @@ def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomi
             if pending:
                 t = pending.pop()
                 continue
-            covered = c.Or(*(c.And(*st.solver.constraints) for st in ends))
+            paths = [c.And(*st.solver.constraints) for st in ends]
+            covered = c.Or(*paths)
             require(not domain.solver.satisfiable(extra_constraints=[~covered]),'public lookup excluded a digest')
             if len(ends)>1:
-                t,_,_ = ends[0].merge(*ends[1:])
+                from angr.state_plugins.sim_action_object import SimActionObject
+                for i,guard in enumerate(paths):
+                    require(not domain.solver.satisfiable(extra_constraints=[guard,c.Or(*paths[:i])]),
+                            'overlapping public cache lookup outcomes')
+                t,_,_ = ends[0].merge(*ends[1:],merge_conditions=[[SimActionObject(g)] for g in paths])
+            # Registers and memory select their values by the actual guards.
+            # Prove both implications before restoring the original input domain.
+            original = c.And(*domain.solver.constraints)
+            merged = c.And(*t.solver.constraints)
+            require(not domain.solver.satisfiable(extra_constraints=[~merged]) and
+                    not t.solver.satisfiable(extra_constraints=[~original]),'public lookup changed its domain')
+            t.solver.reload_solver(list(domain.solver.constraints))
             return t,PublicCall(wrapper,end,stack,saved,dig,cap)
         else:
             require(wrapper<=t.addr<end,'unexpected callee before public signing')
