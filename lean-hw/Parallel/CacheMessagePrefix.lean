@@ -23,7 +23,7 @@ def MessageFields.signature (p : params.Params) (f : MessageFields N) : Spec.Byt
   let root := Spec.forsPkFromSig P fors (bytes f.md.val) pk a
   bytes f.r.val ++ fors ++ Spec.htSign P root (bytes f.sk.val) pk f.tree.val f.leaf.val
 
-private def digestFields (family : cache.HashFamily) (p : params.Params) (sk pk r : Array U8 N) (digest : Slice U8) :
+def digestFields (family : cache.HashFamily) (p : params.Params) (sk pk r : Array U8 N) (digest : Slice U8) :
     Result (MessageFields N) := do
   match family with
   | .Sha2 =>

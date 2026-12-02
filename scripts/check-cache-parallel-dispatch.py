@@ -469,8 +469,8 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin"], lean)
+    facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+                   "Parallel.CachePoolJoin", "Parallel.CacheFillMicrosteps"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -510,6 +510,16 @@ def audit():
     facade["audit_theorems"]("Parallel.PoolFiniteExit", [
         "ParallelPool.Lease.Worker.WorkerClock.finite_exit",
         "ParallelPool.Lease.Worker.DispatchRecord.success",
+    ])
+    facade["audit_theorems"]("Parallel.CacheMessageEntry", [
+        f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillMicrosteps", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "FillStep.projects", "FillMoves.project", "FillMoves.release_writer",
+            "FillMoves.copy_history", "FillMoves.payload_read", "FillMoves.read_heap",
+            "FillMoves.returned", "FillMoves.joined_readback", "retry_forever",
+        )
     ])
     facade["audit_theorems"]("Parallel.CachePoolJoin", [
         f"{module}.CachePoolHeap.returned_join", f"{module}.CacheRuntime.ofReturned",
