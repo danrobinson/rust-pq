@@ -6,6 +6,7 @@ from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
 from fors_recovery import RecoverySlice
+from xmss_output import AuthRows
 from output_randomizer import randomizer_locations
 from output_reserve import volatile_return
 
@@ -30,7 +31,7 @@ def check_digest_copy(s,width):
     return addresses[0]
 
 
-def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names):
+def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names, xmss_header):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
     guards = sorted(pc for pc in paths if code[pc].mnemonic=='cmp'
@@ -83,6 +84,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     transitions = {}
     for index,guard in enumerate([*guards,sub]):
         roots = [malloc_call+4,empty.operands[-1].imm] if index==0 else [guard-12]
+        auth = AuthRows(project,code,paths,predecessors,guard-12,xmss_header,width) if index in (4,5) else None
         bulk = index==len(guards)
         if bulk:
             roots = [sub-4]
@@ -94,6 +96,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
             cap,base,length = [c.BVS(n,64) for n in ('capacity','buffer','length')]
             st.regs.sp,st.regs.x29 = sp,sp+fp_offset
+            if auth:
+                auth.seed(st)
             if index==1:
                 recovery.seed(st)
                 cursor,bound,_ = loop_registers(code,root,width)
@@ -191,6 +195,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                           'append committed an invalid Vec length or capacity')
                     if not bulk:
                         source_start = check_digest_copy(s,width)
+                        if auth:
+                            auth.copied(s,source_start)
                         if index==0:
                             prove(s,source_start==randomizer,'initial signature bytes differ from randomizer argument')
                         if index==1:
@@ -237,6 +243,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                     pending.extend((child,depth+1) for child in out.flat_successors)
             require(len(commits)==1,'ambiguous signature length commit')
             transitions[root] = (index,commits.pop(),code[sub].op_str.split(', ')[-1] if bulk else None)
+        if auth:
+            auth.step(transitions[roots[0]][1])
         require(all(not ((set(predecessors[pc]) & paths)-visited) for pc in visited-set(roots)),
                 'unverified entry into digest append')
         expected = {(roots[0],False),(roots[0],True)}

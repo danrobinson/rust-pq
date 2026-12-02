@@ -118,7 +118,7 @@ private theorem loc_leaf (hp tree leaf j : Nat) (bound : leaf < 2^hp) :
   | zero => exact bound
   | succ j => exact Nat.mod_lt _ (Nat.two_pow_pos _)
 
-private theorem loc_auth (P : Spec.Params) (valid : P.Valid) (sk pk : Spec.Bytes)
+theorem loc_auth (P : Spec.Params) (valid : P.Valid) (sk pk : Spec.Bytes)
     (tree leaf j h : Nat) (live : h<P.hp) :
     ParallelCached.xmssValue P sk pk tree leaf (j*P.hp+h) =
       Spec.xmssNode P sk (((loc P.hp tree leaf j).2 / 2^h) ^^^ 1) h pk

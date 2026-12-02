@@ -122,7 +122,7 @@ example (s : State) (start : s.pc={drop}) :
                 installed, stores = check_init(project, image, allocation, width, cleanup[3])
                 init_stores.update(stores)
                 check_frame_writes(image,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                   project,width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3])
+                                   project,width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3],cleanups[1][3])
                 if not found and allocation==sites[0]:
                     # Move the third bulk flag store eight bytes beyond its cell flag.
                     store, = [at for at in range(allocation+4,allocation+200,4)
@@ -147,7 +147,7 @@ example (s : State) (start : s.pc={drop}) :
                         mutant = replace_word(at,replacement)
                         try:
                             check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                               project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3])
+                                               project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3],cleanups[1][3])
                         except ValueError as exc:
                             if reason not in str(exc):
                                 raise
@@ -166,6 +166,12 @@ example (s : State) (start : s.pc={drop}) :
                     advance = word(image,vector_store+12)
                     require(advance==0x910062b5,'unexpected FORS cursor advance')
                     reject_append(vector_store+12,advance+0x400,'FORS back edge lost or repeated a row')
+                    # The XMSS loop must advance the checked index along with the byte displacement.
+                    auth_indices = [p for p in range(copy,cleanup[0]-8,4) if word(image,p)==0x910006d6
+                                    and word(image,p+4)==0x910062b5 and word(image,p+8)==0xf1000673]
+                    require(len(auth_indices)==2,'unexpected XMSS index increments')
+                    auth_index = auth_indices[0]
+                    reject_append(auth_index,0x91000ad6,'XMSS back edge lost or repeated an authentication row')
                     # Replace the caller's load of Vec.length with zero before WOTS.
                     saved_len, = [p for p in range(installed,copy,4) if word(image,p)==0xf85203b5]
                     reject_append(saved_len,0xaa1f03f5,'bulk signature length')
@@ -189,7 +195,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleForsOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleXmssOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 
