@@ -148,7 +148,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.small_claim_ticket",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 

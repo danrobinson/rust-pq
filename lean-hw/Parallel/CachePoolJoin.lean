@@ -477,6 +477,145 @@ theorem prefix_counter_fits (jobs : TypedPlan N) (workers : Nat)
   obtain ⟨_,_,_,reachable⟩ := related_steps jobs workers owns (initial_related jobs workers) run
   exact (fetch_bound reachable capacity).1
 
+
+namespace Replay
+
+/-- A callback between atomic instructions. Occupied cells take the panic
+    continuation. They cannot return normally. -/
+inductive Frame (N : Usize) where
+  | running (pending : Writes N)
+  | returned
+  | panicked
+
+abbrev Worker (N : Usize) := Program (CachePoolHeap N) Unit
+
+def codeFor (run : Writes N → Worker N) : Frame N → Worker N
+  | .running ws => run ws
+  | .returned => pure ()
+  | .panicked => .vis (.fail .panic) PEmpty.elim
+
+def nextFrame (jobs : TypedPlan N) (h : CachePoolHeap N) : Writes N → Frame N
+  | [] => match jobs[h.counter]? with | some ws => .running ws | none => .returned
+  | (slot,_)::tail => if h.cells slot = none then .running tail else .panicked
+
+def nextHeap (h : CachePoolHeap N) : Writes N → CachePoolHeap N
+  | [] => {h with counter := h.counter+1}
+  | (slot,value)::_ => if h.cells slot = none then
+      {h with cells := fun i => if i=slot then some value else h.cells i} else h
+
+/-- A local obligation at a single callback and a single heap. Other
+    callbacks and entire OS schedules do not appear in the premise. -/
+def EachInstruction (jobs : TypedPlan N) (run : Writes N → Worker N) : Prop :=
+  ∀ h ws, h.counter < Usize.max →
+    ParallelWorkerInterleave.Step h [run ws] (nextHeap h ws) [codeFor run (nextFrame jobs h ws)]
+
+private theorem model_instruction (jobs : TypedPlan N) (h : CachePoolHeap N) (ws : Writes N) :
+    ParallelWorkerInterleave.Step h [resume jobs ws] (nextHeap h ws) [codeFor (resume jobs) (nextFrame jobs h ws)] := by
+  let k := fun heap => next jobs ws heap >>= fun r => match r with
+    | .cont remaining => resume jobs remaining | .done () => pure ()
+  have one := ParallelWorkerInterleave.Step.atomic h [] [] (update ws) k
+  rw [resume_step]
+  change ParallelWorkerInterleave.Step h [_] _ [_]
+  change ParallelWorkerInterleave.Step h [_] _ [_] at one
+  convert one using 2
+  · cases ws <;> rfl
+  · congr 1
+    cases ws with
+    | nil =>
+      cases got : jobs[h.counter]? <;> simp [k,next,nextFrame,got,codeFor,Bind.bind,itree_ret_bind]
+    | cons w tail =>
+      rcases w with ⟨slot,v⟩
+      by_cases empty : h.cells slot = none
+      · simp [k,next,nextFrame,empty,codeFor,Bind.bind,itree_ret_bind]
+      · simp [k,next,nextFrame,empty,codeFor,Bind.bind,itree_vis_bind]
+        congr 1; funext x; cases x
+
+private theorem lift_step {a b : Worker N} {h h' : CachePoolHeap N}
+    (step : ParallelWorkerInterleave.Step h [a] h' [b]) (left right : List (Worker N)) :
+    ParallelWorkerInterleave.Step h (left++a::right) h' (left++b::right) := by
+  obtain ⟨f,k,rfl,rfl,rfl⟩ := step.single_view
+  exact ParallelWorkerInterleave.Step.atomic h left right f k
+
+/-- Match a scheduled worker at precisely the same list index, preserving
+    every other worker and sharing the actual before and after heaps. -/
+private theorem match_step (jobs : TypedPlan N) (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (h h' : CachePoolHeap N) (frames : List (Frame N)) (out : List (Worker N)) (room : h.counter<Usize.max)
+    (step : ParallelWorkerInterleave.Step h (frames.map (codeFor run)) h' out) :
+    ∃ fs : List (Frame N), out=fs.map (codeFor run) ∧
+      ParallelWorkerInterleave.Step h (frames.map (codeFor (resume jobs))) h' (fs.map (codeFor (resume jobs))) := by
+  generalize before : frames.map (codeFor run) = threads at step
+  cases step with
+  | atomic left right f k =>
+    obtain ⟨front,rest,split,ls,rs⟩ := List.map_eq_append_iff.mp before
+    obtain ⟨frame,back,rfl,here,rs⟩ := List.map_eq_cons_iff.mp rs
+    subst frames left right
+    cases frame with
+    | returned => exact False.elim (not_vis_ret here)
+    | panicked =>
+      have impossible := (vis_inj here).1
+      cases impossible
+    | running ws =>
+      have actual : ParallelWorkerInterleave.Step h [run ws] (f h) [k h] := by
+        change run ws = _ at here
+        rw [here]
+        exact ParallelWorkerInterleave.Step.atomic h [] [] f k
+      obtain ⟨heap,thread⟩ := actual.unique_worker (localSteps h ws room)
+      refine ⟨front++nextFrame jobs h ws::back,by simp [thread],?_⟩
+      rw [heap]
+      simpa only [List.map_append,List.map_cons,codeFor] using
+        lift_step (model_instruction jobs h ws) (front.map (codeFor (resume jobs))) (back.map (codeFor (resume jobs)))
+
+/-- Every finite interleaving of a worker satisfying the local instruction
+    equations has a lockstep model execution on exactly the same heaps. The
+    planner capacity and the model prefix derive the machine-word bound. -/
+theorem finite_prefix (jobs : TypedPlan N) (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (workers : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup) (capacity : jobs.length+workers<Usize.max)
+    (h : CachePoolHeap N) (out : List (Worker N))
+    (steps : Steps start (List.replicate workers (run [])) h out) :
+    ∃ fs : List (Frame N), out=fs.map (codeFor run) ∧
+      Steps start (List.replicate workers (callback jobs)) h (fs.map (codeFor (resume jobs))) := by
+  let aligned := fun (config : Configuration N) =>
+    ∃ fs : List (Frame N), config.2=fs.map (codeFor run) ∧ Steps start (List.replicate workers (callback jobs)) config.1
+      (fs.map (codeFor (resume jobs)))
+  have initial : aligned (start,List.replicate workers (run [])) := by
+    refine ⟨List.replicate workers (.running []),by simp [codeFor],?_⟩
+    simp only [List.map_replicate,codeFor]
+    exact Relation.ReflTransGen.refl
+  have extend {a b : Configuration N} (path : Relation.ReflTransGen Move a b) (initial : aligned a) :
+      aligned b := by
+    induction path with
+    | refl => exact initial
+    | @tail x y _ step ih =>
+      obtain ⟨fs,threads,history⟩ := ih
+      have room := prefix_counter_fits jobs workers owns capacity x.1 _ history
+      obtain ⟨after,equal,moved⟩ := match_step jobs run localSteps x.1 y.1 fs y.2 room (threads ▸ step)
+      exact ⟨after,equal,Steps.follow history moved⟩
+  exact extend steps initial
+
+/-- A normal return of all source callbacks gives the modeled join the same
+    final heap and the same ordered list of returned callbacks. -/
+theorem normal_return (jobs : TypedPlan N) (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (workers : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup) (capacity : jobs.length+workers<Usize.max)
+    (h : CachePoolHeap N) (out : List (Worker N)) (normal : ∀ t∈out, t=pure ())
+    (steps : Steps start (List.replicate workers (run [])) h out) :
+    Steps start (List.replicate workers (callback jobs)) h out := by
+  obtain ⟨frames,eq,history⟩ := finite_prefix jobs run localSteps workers owns capacity h out steps
+  have room := prefix_counter_fits jobs workers owns capacity h _ history
+  have same : frames.map (codeFor (resume jobs)) = frames.map (codeFor run) := by
+    apply List.map_congr_left
+    intro frame inside
+    have returned := normal (codeFor run frame) (eq ▸ List.mem_map_of_mem inside)
+    cases frame with
+    | returned => rfl
+    | panicked => rfl
+    | running ws =>
+      obtain ⟨_,_,active,_,_⟩ := (localSteps h ws room).single_view
+      change run ws = pure () at returned
+      exact False.elim (not_vis_ret (returned.symm.trans active))
+  rwa [same,←eq] at history
+
+end Replay
+
 private theorem normal_of_stopped (jobs : TypedPlan N) (configuration : Configuration N)
     (workers : Nat) (relatedRun : related jobs workers configuration.1 configuration.2)
     (stopped : ¬∃ next, Move configuration next) :

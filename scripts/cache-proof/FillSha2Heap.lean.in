@@ -320,3 +320,99 @@ theorem small_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells
       simpa [heapCell,different] using fresh x (List.mem_cons_of_mem _ inside))
   refine ⟨first::ws,values,?_⟩
   exact (Steps.follow claim.single firstPut).trans rest
+
+/-- The slot index is absolute in the signing heap. Every pending store
+    remains an individual scheduler instruction before the next claim. -/
+def pending (worker : CachePoolHeap.Replay.Worker N) : Writes N → CachePoolHeap.Replay.Worker N
+  | [] => worker
+  | (i,v)::tail => do
+    putChecked (heapCell i) (toStr "unique FORS slot") v
+    pending worker tail
+
+abbrev ClaimMatches (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N) :=
+  ∀ h : CachePoolHeap N, h.counter < Usize.max →
+    Step h [worker] {h with counter := h.counter+1}
+      [CachePoolHeap.Replay.codeFor (pending worker) (CachePoolHeap.Replay.nextFrame jobs h [])]
+
+theorem instructions_from_claim (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N)
+    (claim : ClaimMatches jobs worker) : CachePoolHeap.Replay.EachInstruction jobs (pending worker) := by
+  intro h ws room
+  cases ws with
+  | nil => exact claim h room
+  | cons w rest =>
+    rcases w with ⟨i,v⟩
+    have set := scheduled_set (heapCell i) v (toStr "unique FORS slot") (pending worker rest) h [] []
+    cases occupied : h.cells i <;>
+      simpa [CachePoolHeap.Replay.nextHeap,CachePoolHeap.Replay.nextFrame,CachePoolHeap.Replay.codeFor,pending,
+        putChecked,heapCell,occupied,liftResult,Result.fail,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using set
+
+theorem joined_from_claim (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N)
+    (claim : ClaimMatches jobs worker) (count : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (capacity : jobs.length+count<Usize.max) (h : CachePoolHeap N) (out : List (CachePoolHeap.Replay.Worker N))
+    (normal : ∀ t∈out, t=pure ()) (ran : Steps CachePoolHeap.start (List.replicate count worker) h out) :
+    Steps CachePoolHeap.start (List.replicate count (CachePoolHeap.callback jobs)) h out := by
+  exact CachePoolHeap.Replay.normal_return jobs _ (instructions_from_claim jobs worker claim)
+    count owns capacity h out normal ran
+
+def offsetWrites (offset : Nat) (ws : Writes N) : Writes N := ws.map fun w => (offset+w.1,w.2)
+
+theorem message_irrelevant {H : Type} (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (a b : Str) (v : Array U8 N) : putChecked cell a v = putChecked cell b v := by
+  rfl
+
+theorem pending_actions (offset : Nat) (msg : Str) (ws tail : Writes N) (worker : CachePoolHeap.Replay.Worker N) :
+    (WorkerRanges.actions (heapPut offset msg) () ws >>= fun _ => pending worker tail) =
+      pending worker (offsetWrites offset ws ++ tail) := by
+  induction ws with
+  | nil => simp [WorkerRanges.actions,offsetWrites,Bind.bind,itree_ret_bind]
+  | cons w ws ih =>
+    rcases w with ⟨slot,v⟩
+    simp only [WorkerRanges.actions,offsetWrites,List.map_cons,List.cons_append,pending,bind_assoc,ih]
+    rw [heapPut,message_irrelevant _ msg (toStr "unique FORS slot")]
+
+theorem writes_from_bytes (xs ys : Writes N)
+    (same : xs.map (fun w => (w.1,bytes w.2.val)) = ys.map (fun w => (w.1,bytes w.2.val))) : xs=ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp_all
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at same
+    | cons y ys =>
+      simp only [List.map_cons,List.cons.injEq,Prod.mk.injEq] at same
+      have value := Aeneas.Std.Array.ext x.2 y.2 ((slhdsa.bytes_inj _ _).mp same.1.2)
+      rw [Prod.ext same.1.1 value,ih ys same.2]
+
+theorem small_claim_ticket (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit stop : U32) (stride : Usize) (offset : Nat)
+    (live : t.val<p.k.val) (limit : stop.val≤p.a.val) (stepSize : stride.val=p.a.val+1)
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (h : CachePoolHeap N) (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsSmall t digit stop))
+    (target : ∀ j ≤ stop.val, cells.val[t.val*(p.a.val+1)+j]? =
+      some (heapCell (offset+(t.val*(p.a.val+1)+j)))) :
+    let worker := callback jobs layers sk seed xmss a cells stride p
+    ∃ ws, sha2Plan.ticket p layers sk seed a stride offset (.ForsSmall t digit stop) = ok ws ∧
+      Step h [worker] {h with counter := h.counter+1} [pending worker ws] := by
+  intro worker
+  obtain ⟨first,ws,values,step⟩ := small_job_heap_fips jobs layers xmss cells p pn md sk seed hs a t digit stop
+    stride offset live limit stepSize selected h [] [] room job target
+  obtain ⟨typed,trace,typedValues⟩ := spec_imp_exists
+    (small_trace_fips p pn md sk seed hs a t digit stop stride live limit stepSize selected)
+  change typed.map (fun w => (w.1.val,bytes w.2.val)) = _ at typedValues
+  let raw := typed.map (fun w => (w.1.val,w.2))
+  have same : first::ws = raw := by
+    apply writes_from_bytes
+    rw [values]
+    simpa [raw,List.map_map,storeBytes,Function.comp_def,List.range'_eq_map_range,Nat.add_assoc] using typedValues.symm
+  refine ⟨offsetWrites offset (first::ws),?_,?_⟩
+  · rw [same]
+    simp [sha2Plan.ticket,trace,offsetWrites,raw,List.map_map,Function.comp_def]
+  · have tail := pending_actions offset (toStr "unique FORS small slot") ws [] worker
+    simp only [pending,List.append_nil] at tail
+    simp only [List.nil_append] at step
+    change Step _ [_] _ [(heapPut offset (toStr "unique FORS sk slot") first >>= fun _ =>
+      WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws >>= fun _ => worker)] at step
+    rw [tail] at step
+    simpa [offsetWrites,pending,heapPut,message_irrelevant _ (toStr "unique FORS sk slot") (toStr "unique FORS slot")] using step
