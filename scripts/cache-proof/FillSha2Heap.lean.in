@@ -416,3 +416,216 @@ theorem small_claim_ticket (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss ce
       WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws >>= fun _ => worker)] at step
     rw [tail] at step
     simpa [offsetWrites,pending,heapPut,message_irrelevant _ (toStr "unique FORS sk slot") (toStr "unique FORS slot")] using step
+
+def sourceJob : sha2Plan.Job → Job
+  | .Xmss l h s => .Xmss l h s
+  | .ForsNode h i s => .ForsNode h i s
+  | .ForsSmall t d c => .ForsSmall t d c
+
+theorem queue_claims (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (stride : Usize) (active cut : Nat) (digits : Slice U32)
+    (limit : cut≤p.a.val) (strideEq : stride.val=p.a.val+1) (count : digits.length=p.k.val)
+    (decoded : ∀ i<digits.length, digits.val[i]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[i]!)
+    (xt : ∀ i<active*p.hp.val, xmss.val[i]?=some (heapCell i))
+    (ft : ∀ i<p.k.val*(p.a.val+1), cells.val[i]?=some (heapCell (active*p.hp.val+i)))
+    (sorted : List (U64 × sha2Plan.Job)) (physical : TypedPlan N)
+    (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
+    (eligible : ∀ row∈sorted, sha2Plan.Eligible p.hp.val active p.a.val cut digits (sha2Plan.view row))
+    (ready : sha2Plan.traces (sha2Plan.ticket p layers sk seed a stride (active*p.hp.val)) sorted = ok physical) :
+    ClaimMatches physical (callback jobs layers sk seed xmss a cells stride p) := by
+  intro h capacity
+  let base := active*p.hp.val
+  have room : h.counter+1 < 2^System.Platform.numBits := by
+    rw [Usize.max,Usize.numBits] at capacity
+    change h.counter < 2^System.Platform.numBits-1 at capacity
+    omega
+  obtain ⟨read,claim⟩ := claim_counter h room
+  cases current : sorted[h.counter]? with
+  | none =>
+    have outside := List.getElem?_eq_none_iff.mp current
+    have len := sha2Plan.traces_length _ _ _ ready
+    have missing : physical[h.counter]?=none := List.getElem?_eq_none (len ▸ outside)
+    have step := scheduled_exhaustion counterRef jobs layers sk seed xmss a cells stride p h [] []
+      (by simpa [read,queue] using outside)
+    simpa [CachePoolHeap.Replay.nextFrame,CachePoolHeap.Replay.codeFor,missing,claim,callback] using step
+  | some row =>
+    obtain ⟨w,job⟩ := row
+    have valid := eligible _ (List.mem_of_getElem? current)
+    have actual : jobs.val[h.counter]?=some (sourceJob job) := by
+      simp [queue,List.getElem?_map,current]
+    obtain ⟨ws,atSlot,computed⟩ := sha2Plan.traces_lookup _ _ _ ready _ _ current
+    simp only [CachePoolHeap.Replay.nextFrame,atSlot,CachePoolHeap.Replay.codeFor]
+    cases job with
+    | ForsSmall t d c =>
+      obtain ⟨live,select,cutEq⟩ := valid
+      have tk : t.val<p.k.val := count ▸ live
+      obtain ⟨other,ticket,step⟩ := small_claim_ticket jobs layers xmss cells p pn md sk seed hs a t d c
+        stride base tk (cutEq ▸ limit) strideEq (select.trans (decoded _ live)) h room actual (by
+          intro j below
+          apply ft
+          calc
+            _ < (t.val+1)*(p.a.val+1) := by rw [Nat.add_mul,Nat.one_mul]; omega
+            _ ≤ _ := Nat.mul_le_mul_right _ tk)
+      rw [computed] at ticket
+      have eq : ws=other := by simpa using ticket
+      exact eq ▸ step
+    | ForsNode height index slot =>
+      obtain ⟨t,live,_,below,_,place⟩ := valid
+      have target := ft slot.val (calc
+        _ = t*(p.a.val+1)+1+height.val := place
+        _ < (t+1)*(p.a.val+1) := by rw [Nat.add_mul,Nat.one_mul]; omega
+        _ ≤ _ := Nat.mul_le_mul_right _ (count ▸ live))
+      unfold sha2Plan.ticket at computed
+      obtain ⟨v,node,rest⟩ := split_bind computed
+      have eq : [(base+slot.val,v)] = ws := by simpa using rest
+      subst ws
+      have step := scheduled_fors_node counterRef jobs layers sk seed xmss a cells stride p h [] []
+        index height slot _ v (read ▸ actual) target node
+      simpa [pending,putChecked,callback,claim,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using step
+    | Xmss layer height slot =>
+      obtain ⟨live,below,place⟩ := valid
+      have target := xt slot.val (calc
+        _ = layer.val*p.hp.val+height.val := place
+        _ < (layer.val+1)*p.hp.val := by rw [Nat.add_mul,Nat.one_mul]; omega
+        _ ≤ _ := Nat.mul_le_mul_right _ live)
+      unfold sha2Plan.ticket at computed
+      obtain ⟨⟨dest,v⟩,ticket,rest⟩ := split_bind computed
+      have eq : [(dest.val,v)] = ws := by simpa using rest
+      subst ws
+      unfold xmssTicket at ticket
+      obtain ⟨⟨addr,index⟩,get,next⟩ := split_bind ticket
+      obtain ⟨hi,shift,next⟩ := split_bind next
+      simp only [lift,bind_ok] at next
+      obtain ⟨node,ran,result⟩ := split_bind next
+      have eq : (slot,node)=(dest,v) := by simpa using result
+      cases eq
+      have row : layers.val[layer.val]? = some (addr,index) := by
+        simp [alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq] at get
+        split at get <;> simp_all
+      have step := scheduled_xmss counterRef jobs layers sk seed xmss a cells stride p h [] []
+        addr index height hi layer slot _ v (read ▸ actual) target row shift ran
+      simpa [pending,putChecked,callback,claim,Bind.bind,WorkerRanges.reassoc,itree_ret_bind,
+        core.result.Result.expect] using step
+
+theorem queue_return (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (stride : Usize) (active cut : Nat) (digits : Slice U32)
+    (split : cut≤p.a.val) (strideEq : stride.val=p.a.val+1) (count : digits.length=p.k.val)
+    (decoded : ∀ i<digits.length, digits.val[i]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[i]!)
+    (xt : ∀ i<active*p.hp.val, xmss.val[i]?=some (heapCell i))
+    (ft : ∀ i<p.k.val*(p.a.val+1), cells.val[i]?=some (heapCell (active*p.hp.val+i)))
+    (sorted : List (U64 × sha2Plan.Job)) (physical : TypedPlan N)
+    (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
+    (eligible : ∀ row∈sorted, sha2Plan.Eligible p.hp.val active p.a.val cut digits (sha2Plan.view row))
+    (ready : sha2Plan.traces (sha2Plan.ticket p layers sk seed a stride (active*p.hp.val)) sorted = ok physical)
+    (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit : Nat)
+    (positive : 0<slhdsa.ParallelKeygenHost.participants pool limit)
+    (owns : (physical.flatten.map Prod.fst).Nodup)
+    (capacity : physical.length+slhdsa.ParallelKeygenHost.participants pool limit<Usize.max)
+    (h : CachePoolHeap N) (ran : ParallelWorkerPool.Returned pool limit
+      (callback jobs layers sk seed xmss a cells stride p) CachePoolHeap.start h) :
+    let st : TypedHeap N := ⟨physical.length,h.counter,[],h.cells⟩
+    ParallelCached.Tickets.Reach physical (slhdsa.ParallelKeygenHost.participants pool limit) st ∧
+      ¬∃ next, ParallelCached.Tickets.Step physical st next := by
+  obtain ⟨threads,steps,normal⟩ := ran.callbacks
+  have claims := queue_claims jobs layers xmss cells p pn md sk seed hs a stride active cut digits
+    split strideEq count decoded xt ft sorted physical queue eligible ready
+  exact CachePoolHeap.terminal_of_callbacks physical _ positive owns h threads
+    (joined_from_claim physical _ claims _ owns capacity h threads normal steps) normal
+
+open slhdsa ParallelCached ParallelCachedRead
+
+set_option maxHeartbeats 1000000 in
+theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (digestSize : md.length=(p.k.val*p.a.val+7)/8)
+    (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (addr : CacheopsRust.address.Adrs) (tree : U64) (leaf : U32) (leafBound : leaf.val<2^p.hp.val)
+    (r : Array U8 N) (top : Nodes N) (hit : Option (Nodes N)) (active : Usize)
+    (levels : activeLayers (paramsS (toSlhParams p))
+      (hit.map fun rows => rows.val.map fun row => bytes row.val)=active.val)
+    (topOk : cachedTree (paramsS (toSlhParams p)) (bytes sk.val) (bytes seed.pk_seed.val)
+      (p.d.val-1) (ParallelSigning.loc p.hp.val tree.val leaf.val (p.d.val-1)).1 top)
+    (hitOk : ∀ t, hit=some t →
+      cachedTree (paramsS (toSlhParams p)) (bytes sk.val) (bytes seed.pk_seed.val)
+        (p.d.val-2) (ParallelSigning.loc p.hp.val tree.val leaf.val (p.d.val-2)).1 t)
+    (reported : Usize) (many : 0<reported.val) (pool : slhdsa.ParallelKeygenHost.PoolOutcome)
+    (layers : Layers) (built : build_layers p tree leaf=ok layers)
+    (digits : alloc.vec.Vec U32) (stride xmss total cap : Usize)
+    (inputs : sha2Plan.inputs p md active = ok (digits,stride,xmss,total,cap))
+    (weighted : alloc.vec.Vec (U64 × sha2Plan.Job))
+    (planned : sha2Plan.build p active cap stride (core.cmp.impls.OrdU32.min p.a 8#u32) digits.deref=ok weighted)
+    (sorted : List (U64 × sha2Plan.Job)) (perm : sorted.Perm weighted.val)
+    (jobs : alloc.vec.Vec Job) (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
+    (xs fs : HeapTable N) (xt : ∀ i<xmss.val, xs.val[i]?=some (heapCell i))
+    (ft : ∀ i<total.val, fs.val[i]?=some (heapCell (xmss.val+i)))
+    (h : CachePoolHeap N) (returned : ParallelWorkerPool.Returned pool (requestedWorkers reported sorted.length)
+      (callback jobs layers sk seed xs addr fs stride p) CachePoolHeap.start h) :
+    let P := paramsS (toSlhParams p)
+    let pk := bytes seed.pk_seed.val
+    let a := adrsS (toSlhAdrs addr)
+    let fors := Spec.forsSign P (bytes md.val) (bytes sk.val) pk a
+    let expectedRoot := Spec.forsPkFromSig P fors (bytes md.val) pk a
+    let xmssRoom : active.val*p.hp.val≤Usize.max := by
+      have bound := Nat.mul_le_mul (show active.val≤22 by
+        rw [←levels]; exact (Nat.sub_le _ _).trans pn.valid.d_le)
+        (show p.hp.val≤9 from pn.valid.hp_le)
+      have max := slhdsa.cache.endtoend.usize_max_ge
+      omega
+    (do let (sig,root) ← forestRoot (.sha2 seed) p md addr r
+          (tableView h.cells xmss.val total.val (by scalar_tac))
+        hypertree ⟨⟨layers.deref,0⟩,0#usize⟩ p sk (.sha2 seed) top hit layers
+          (tableView h.cells 0 (active.val*p.hp.val) xmssRoom) sig root)
+      ⦃ out => bytes out.val=bytes r.val ++ fors ++
+        Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ⦄ := by
+  intro P pk a fors expectedRoot room
+  have depth : active.val≤p.d.val := by rw [←levels]; exact Nat.sub_le _ _
+  have facts := sha2Plan.inputs_spec p pn md digestSize active depth
+  rw [inputs,WP.spec_ok] at facts
+  obtain ⟨count,decode,strideEq,xmssEq,totalEq,_⟩ := facts
+  let cut := core.cmp.impls.OrdU32.min p.a 8#u32
+  have split : cut.val≤p.a.val := by simp [cut,core.cmp.impls.OrdU32.min]; split <;> scalar_tac
+  have owned := sha2Plan.sorted_ownership p pn active cap stride cut digits.deref depth split strideEq
+    (by simpa using count) (by
+      intro i live
+      have bound := Spec.base2b_getElem!_lt (bytes md.val) p.a.val p.k.val i (count ▸ (show i<digits.length by simpa using live))
+      simpa [alloc.vec.Vec.deref,Slice.from_val,←decode i (by simpa using live)] using bound)
+  rw [planned,WP.spec_ok] at owned
+  have signature := sha2Plan.digest_signature p pn md digestSize sk seed hs addr tree leaf leafBound r top hit
+    active levels topOk hitOk
+  have prep : (do let ls ← build_layers p tree leaf
+                  let (ds,st,x,f,c) ← sha2Plan.inputs p md active
+                  let js ← sha2Plan.build p active c st (core.cmp.impls.OrdU32.min p.a 8#u32) ds.deref
+                  ok (ls,st,x,f,js)) = ok (layers,stride,xmss,total,weighted) := by
+    rw [built]
+    simp only [bind_ok,inputs]
+    change (sha2Plan.build p active cap stride cut digits.deref >>= fun js =>
+      ok (layers,stride,xmss,total,js)) = _
+    rw [planned]
+    simp only [bind_tc_eq,bind_ok]
+  obtain ⟨data,assembled,checked⟩ := spec_imp_exists signature
+  rw [prep] at assembled
+  have eq : (layers,stride,xmss,total,weighted)=data := by simpa using assembled
+  subst data
+  obtain ⟨physical,ready,cover,bounded,finish⟩ := spec_imp_exists (checked sorted perm)
+  let limit := requestedWorkers reported sorted.length
+  let n := slhdsa.ParallelKeygenHost.participants pool limit
+  have pos : 0<limit := Nat.lt_min.mpr ⟨many,Nat.le_max_right _ 1⟩
+  have live : 0<n := by unfold n slhdsa.ParallelKeygenHost.participants; split <;> omega
+  have fits : n≤limit := by
+    unfold n slhdsa.ParallelKeygenHost.participants
+    split
+    · have := Nat.min_le_left (limit-1) pool.spawned
+      omega
+    · omega
+  have len := sha2Plan.traces_length _ _ _ ready
+  have bound : physical.length+limit<Usize.max := by
+    simpa only [limit,←len] using bounded_counter physical bounded reported
+  obtain ⟨reach,stopped⟩ := queue_return jobs layers xs fs p pn md sk seed hs addr stride active.val cut.val
+    digits.deref split strideEq (by simpa using count) (by simpa using decode)
+    (by simpa only [xmssEq] using xt) (by simpa only [xmssEq,totalEq] using ft) sorted physical queue
+    (fun row mem => sha2Plan.sorted_ticket split owned.1 perm mem) (by simpa only [xmssEq] using ready)
+    pool limit live (cover.nodup_iff.mpr List.nodup_range) (lt_of_le_of_lt (Nat.add_le_add_left fits _) bound) h returned
+  exact @finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped

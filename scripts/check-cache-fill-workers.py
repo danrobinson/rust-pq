@@ -99,12 +99,54 @@ def shake_publications(funs, types, externals, fetch, templates):
     small = "fill_worker_loop0_loop" + ("4" if packed else "1")
     scalar = scalar.replace("@SMALL@", small).replace("@INNER@", small + "_loop0")
     code.append(scalar.replace("@LEVEL@", "fill_worker_loop0_loop" + ("1" if packed else "0")))
+    for mode in (("scalar", "packed") if packed else ("scalar",)):
+        simd = mode == "packed"
+        feature = "(permutes : slhdsa.ShakeBatch.PermutationCorrect) (enabled : kernel.available N = ok true)" if simd else (
+            "(scalar : kernel.available N = ok false)" if packed else "")
+        fields = {"MODE": mode, "CALC": "packedLevel" if simd else "scalarLevelWrites",
+                  "BOUNDS": f"(positive : 0<active.val) (width : active.val≤({packed[1]}).val)" if simd else "",
+                  "FEATURE": feature, "DISPATCH": "permutes enabled" if simd else ("scalar" if packed else ""),
+                  "WIDTHARGS": "positive width" if simd else "", "PERMUTES": "permutes" if simd else ""}
+        proof = (templates / "FillShakeLevelTicket.lean.in").read_text()
+        for key, value in fields.items():
+            proof = proof.replace("@" + key + "@", value)
+        code.append(proof)
+    small_ticket = (templates / "FillShakeSmallScalar.lean.in").read_text()
+    code.append(small_ticket.replace("@SCALAR@", "(scalar : kernel.available N = ok false)" if packed else "")
+                .replace("@FEATUREARG@", "scalar" if packed else ""))
+    if packed:
+        code.append((templates / "FillShakeSmallPacked.lean.in").read_text().replace("@WIDTH@", packed[1]))
+    queue = (templates / "FillShakeQueue.lean.in").read_text()
+    dispatch = "(mode : Bool) (decision : kernel.available N = ok mode) (permutes : mode=true → slhdsa.ShakeBatch.PermutationCorrect)"
+    queue = queue.replace("@MACHINE@", "" if packed else "[slhdsa.ShakeBatch.Machine]")
+    queue = queue.replace("@MODE@", "mode" if packed else "false").replace("@DISPATCH@", dispatch if packed else "")
+    for kind, field in (("level", "height"), ("small", "stop")):
+        def claim(mode):
+            bounds = "pos (by exact within) " if mode == "packed" else ""
+            choice = "(permutes rfl) decision" if mode == "packed" else ("decision" if packed else "")
+            return (f"obtain ⟨other,ticket,step⟩ := {mode}_{kind}_ticket p pn sk seed a md digits count decode "
+                    f"first lanes {bounds}size {field} below {choice} stride strideEq cells xmss base target h jobs layers room actual"
+                    "\n        have eq : other=ws := by\n          simp only [shakePlan.ticket,ite_true,ite_false,Bool.false_eq_true] at computed\n          rw [show _ = ok other from ticket] at computed\n          simpa using computed"
+                    "\n        exact eq ▸ step")
+        proof = ("cases mode with\n      | false =>\n        " + claim("scalar") +
+                 "\n      | true =>\n        " + claim("packed")) if packed else claim("scalar").replace("\n        ", "\n      ")
+        queue = queue.replace("@" + kind.upper() + "@", proof)
+    code.append(queue)
+    signature = (templates / "FillShakeSignature.lean.in").read_text()
+    fields = {"MACHINE": "" if packed else "[slhdsa.ShakeBatch.Machine]", "MODE": "mode" if packed else "false",
+              "DISPATCH": dispatch if packed else "", "DISPATCHARGS": "mode decision permutes" if packed else "",
+              "WIDTHPOS": f"cases mode with | false => exact (by decide : 0<1) | true => exact (by decide : 0<({packed[1]}).val)" if packed else "exact (by decide : 0<1)",
+              "PERMPROOF": "permutes" if packed else "(by simp)"}
+    for key, value in fields.items():
+        signature = signature.replace("@" + key + "@", value)
+    code.append(signature)
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
         "complete_extraction", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
-        "scalar_small_lane_fips", "scalar_small_claim_fips",
+        "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns", "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature",
     )]
     if packed:
+        names.extend(f"WorkerSource.{stem}.Effects.{name}" for name in ("packed_level_ticket", "packed_small_ticket"))
         names.extend(f"WorkerSource.{stem}.Effects.{kind}_fips" for kind in
                      ("level_column", "secret_column", "small_auth_column", "packed_level_claim", "packed_small_claim"))
     return code, names
@@ -148,7 +190,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.small_claim_ticket",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 

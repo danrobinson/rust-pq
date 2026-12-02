@@ -270,3 +270,63 @@ theorem xmss_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (sk seed : A
   have steps := xmss_two_steps heapCounter jobs layers sk seed xmss a cells stride p digits h left right
     addr index height hi layer slot _ v (read ▸ job) target row shift ran
   exact ⟨v,value,by simpa [threads,heapCounter,claim,heapCell,empty] using steps⟩
+
+open WorkerSource.cache.sha2_ops.sign_parallel.Effects (pending pending_actions offsetWrites message_irrelevant)
+
+theorem pending_trees (offset : Nat) (trees : List (TreeWrites N)) (tail : Writes N)
+    (worker : CachePoolHeap.Replay.Worker N) :
+    (WorkerRanges.actions (putTree offset) () trees >>= fun _ => pending worker tail) =
+      pending worker (offsetWrites offset (trees.flatMap fun w => w.1::w.2) ++ tail) := by
+  induction trees with
+  | nil => simp [WorkerRanges.actions,offsetWrites,Bind.bind,itree_ret_bind]
+  | cons w trees ih =>
+    rcases w with ⟨first,auth⟩
+    simp only [WorkerRanges.actions,putTree,bind_assoc,ih,pending_actions,List.flatMap_cons,
+      List.cons_append,offsetWrites,List.map_cons,List.map_append,List.cons_append,List.append_assoc,pending]
+    rw [heapPut,message_irrelevant _ (toStr "unique FORS sk slot") (toStr "unique FORS slot")]
+
+theorem pending_columns (offset : Nat) (columns : List (Writes N)) (tail : Writes N)
+    (worker : CachePoolHeap.Replay.Worker N) :
+    (WorkerRanges.actions (WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) ()) () columns
+      >>= fun _ => pending worker tail) = pending worker (offsetWrites offset columns.flatten ++ tail) := by
+  induction columns with
+  | nil => simp [WorkerRanges.actions,offsetWrites,Bind.bind,itree_ret_bind]
+  | cons col cols ih =>
+    simp only [WorkerRanges.actions,bind_assoc,ih,pending_actions,List.flatten_cons,
+      offsetWrites,List.map_append,List.append_assoc]
+
+open WorkerSource.cache.sha2_ops.sign_parallel.Effects (writes_from_bytes)
+
+open slhdsa.ParallelCachedRead (byteEntry)
+
+private theorem level_writes_eq (offset stride first active height : Nat) (rows : List Spec.Bytes)
+    (actual model : Writes N)
+    (source : actual.map byteEntry = (List.range active).map (fun i =>
+      let j := (first+i)*stride+1+height
+      (j,rows[j]!)))
+    (plan : model.map byteEntry = (List.range active).map (fun i =>
+      let j := offset+(first+i)*stride+(height+1)
+      (j,rows[j-offset]!))) : offsetWrites offset actual = model := by
+  apply writes_from_bytes
+  change (offsetWrites offset actual).map byteEntry = model.map byteEntry
+  rw [plan]
+  have moved := congrArg (List.map (fun w : Nat × Spec.Bytes => (offset+w.1,w.2))) source
+  simpa [offsetWrites,byteEntry,List.map_map,Function.comp_def,Nat.add_assoc,Nat.add_comm 1 height,
+    Nat.add_sub_cancel_left] using moved
+
+private theorem offset_writes_eq (offset : Nat) (actual model : Writes N) (entries : List (Nat × Spec.Bytes))
+    (source : actual.map byteEntry = entries)
+    (plan : model.map byteEntry = entries.map (fun e => (offset+e.1,e.2))) : offsetWrites offset actual=model := by
+  apply writes_from_bytes
+  change (offsetWrites offset actual).map byteEntry = model.map byteEntry
+  rw [plan,←source]
+  simp [offsetWrites,byteEntry,List.map_map,Function.comp_def]
+
+private theorem trees_entries (trees : List (TreeWrites N)) :
+    (trees.flatMap (fun w => w.1::w.2)).map byteEntry =
+      (trees.map (fun w => (w.1::w.2).map byteEntry)).flatten := by
+  simp [List.flatMap_def,List.map_flatten,List.map_map,Function.comp_def]
+
+private theorem columns_entries (secs : Writes N) (auth : List (Writes N)) :
+    (secs++auth.flatten).map byteEntry = secs.map byteEntry ++ (auth.map (List.map byteEntry)).flatten := by
+  simp [List.map_flatten]

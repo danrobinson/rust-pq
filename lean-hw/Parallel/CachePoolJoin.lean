@@ -519,8 +519,7 @@ private theorem model_instruction (jobs : TypedPlan N) (h : CachePoolHeap N) (ws
   change ParallelWorkerInterleave.Step h [_] _ [_] at one
   convert one using 2
   · cases ws <;> rfl
-  · congr 1
-    cases ws with
+  · cases ws with
     | nil =>
       cases got : jobs[h.counter]? <;> simp [k,next,nextFrame,got,codeFor,Bind.bind,itree_ret_bind]
     | cons w tail =>
@@ -731,10 +730,10 @@ theorem trace_cell_persists (jobs : TypedPlan N) (workers : Nat)
       obtain ⟨_,_,_,projected,_⟩ := project_step jobs workers owns issued frames programs reach moved
       exact projected.preserves_cell ih
 
-private theorem callback_prefix (jobs : TypedPlan N) (count : Nat) (trace : Nat → Configuration N)
-    (starts : trace 0 = (start,List.replicate count (callback jobs)))
+private theorem callback_prefix (cb : Replay.Worker N) (count : Nat) (trace : Nat → Configuration N)
+    (starts : trace 0 = (start,List.replicate count cb))
     (moves : ∀ t, trace (t+1) = trace t ∨ Move (trace t) (trace (t+1))) (t : Nat) :
-    Steps start (List.replicate count (callback jobs)) (trace t).1 (trace t).2 ∧
+    Steps start (List.replicate count cb) (trace t).1 (trace t).2 ∧
       (trace t).2.length = count := by
   induction t with
   | zero => rw [starts]; exact ⟨Relation.ReflTransGen.refl,by simp⟩
@@ -768,7 +767,7 @@ private theorem fair_callback_steps (jobs : TypedPlan N) (count : Nat)
     exact initial_related jobs count
   obtain ⟨issued,frames,programs,reach⟩ := beginRun
   obtain ⟨t,_,stopped⟩ := fair_stop fair jobs count owns 0 issued frames programs reach
-  obtain ⟨run,counts⟩ := callback_prefix jobs count trace starts fair.1 t
+  obtain ⟨run,counts⟩ := callback_prefix (callback jobs) count trace starts fair.1 t
   have relatedEnd := related_steps jobs count owns (initial_related jobs count) run
   have normal := normal_of_stopped jobs (trace t) count relatedEnd stopped
   have ordered := (List.eq_replicate_iff).mpr ⟨counts,normal⟩
@@ -789,14 +788,14 @@ open ParallelPool.Borrow ParallelPool.Lease ParallelPool.Lease.Worker in
 /-- Partial correctness at an observed successful guard join. Callback moves
 and worker control share a clock. Even an indefinitely starved execution is
 covered if it reached this observation before starvation. -/
-theorem observed_zero_returned (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
+theorem observed_zero_returned (cb : Replay.Worker N) (pool : PoolOutcome) (limit : Nat)
     (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) (e : Nat)
     (claimed : pool.claimed = true) (positive : 0 < (epochs e).workers)
     (helpers : (epochs e).workers = min (limit-1) pool.spawned) (object : Nat → Object)
     (source : Fin (epochs e).workers → Option Write)
     (visible : ∀ w : Fin (epochs e).workers, Visible epochs (.copyJob e w) (source w))
     (trace : Nat → Configuration N)
-    (starts : trace 0 = (start,List.replicate ((epochs e).workers+1) (callback jobs)))
+    (starts : trace 0 = (start,List.replicate ((epochs e).workers+1) cb))
     (moves : ∀ u, trace (u+1) = trace u ∨ Move (trace u) (trace (u+1)))
     (worker : Nat → Snapshot (epochs e).workers) (clock : WorkerClock graph worker)
     (checked : check graph cert = true) (writes : WritesMatch worker (epochs e).modifications)
@@ -806,13 +805,13 @@ theorem observed_zero_returned (jobs : TypedPlan N) (pool : PoolOutcome) (limit 
     (available : (epochs e).counter.source < (epochs e).counter.older.length +
       (counterWindow (epochs e).workers (worker t).modifications).length)
     (zero : (epochs e).counter.seen.count = 0) :
-    ParallelWorkerPool.Returned pool limit (callback jobs) start (trace t).1 ∧
+    ParallelWorkerPool.Returned pool limit cb start (trace t).1 ∧
       ∀ u ≥ t, trace u = trace t := by
   obtain ⟨lower,upper⟩ := coherent_counter_bounds epochs co e
   have helpersReturned := clock.zero_guard_returned checked writes onOk
     (fun w u returned => (moves u).elim (fun eq => eq ▸ returned)
       (fun step => step.return_preserved returned)) t (epochs e).counter lower available zero
-  obtain ⟨ran,count⟩ := callback_prefix jobs ((epochs e).workers+1) trace starts moves t
+  obtain ⟨ran,count⟩ := callback_prefix cb ((epochs e).workers+1) trace starts moves t
   have allReturned : (trace t).2 = List.replicate ((epochs e).workers+1) (pure ()) := by
     apply List.eq_replicate_iff.mpr
     refine ⟨count,?_⟩
@@ -888,7 +887,7 @@ theorem fair_observed_claimed_returned (jobs : TypedPlan N) (pool : PoolOutcome)
   have exactCounter : (epochs e).counter.seen = ⟨(epochs e).count,(epochs e).modifications⟩ := by
     rw [sameLoad joinedAt outer completed]
     exact observed.1
-  obtain ⟨ran,count⟩ := callback_prefix jobs ((epochs e).workers+1) trace starts fair.1 joinedAt
+  obtain ⟨ran,count⟩ := callback_prefix (callback jobs) ((epochs e).workers+1) trace starts fair.1 joinedAt
   have allReturned : (trace joinedAt).2 = List.replicate ((epochs e).workers+1) (pure ()) := by
     apply List.eq_replicate_iff.mpr
     refine ⟨count,?_⟩
@@ -1052,6 +1051,48 @@ theorem ObservedExecution.of_guard_exit (jobs : TypedPlan N) (pool : PoolOutcome
     (fun _ _ _ => caller.decoded_path callerPath callerLabels) onCall
     r.time normal reported available zero
 
+open ParallelPool.Borrow ParallelPool.Lease in
+/-- Recover any extracted callback’s normal pool return from a finite comparison at
+normal return and the tested edges of the non-unwinding guard. -/
+theorem callback_guard_return (cb : Replay.Worker N) (pool : PoolOutcome) (limit : Nat)
+    (final : CachePoolHeap N) (records : (e : Nat) → Worker.DispatchRecord e)
+    (coherent : Coherent (fun e => (records e).epoch)) (e : Nat)
+      (claimed : pool.claimed = true) (positive : 0 < (records e).workers)
+      (helpers : (records e).workers = min (limit-1) pool.spawned) (object : Nat → Object)
+      (trace : Nat → Configuration N)
+      (starts : trace 0 = (start,List.replicate ((records e).workers+1) cb))
+      (moves : ∀ t, trace (t+1) = trace t ∨ Move (trace t) (trace (t+1)))
+      (cell : CellLog (fun j => (records j).epoch))
+      (onOk : ∀ u w dest, (records e).blocks.decode (records e).graph u = some (w,.ok,dest) →
+        (trace u).2[w.val+1]? = some (pure ()))
+      (caller : Caller.BlockLog) (entryPC : Nat) (callerGraph : List Caller.Edge)
+      (callerPath : caller.Follows callerGraph entryPC) (callerLabels : labelsExact callerGraph = true)
+      (onCall : ∀ u dest, caller.decode callerGraph entryPC u = some (.call,dest) → (trace u).2[0]? = some (pure ()))
+      (normal : ((caller.decode callerGraph entryPC).state entryPC (records e).time).2 = .returned)
+      (reported : (trace (records e).time).1 = final)
+      (ret : (records e).exitPC = (records e).retPC) (running : (records e).unwinding = false) :
+    ParallelWorkerPool.Returned pool limit cb start final := by
+  let r := records e
+  let epochs := fun j => (records j).epoch
+  let log := r.blocks.decode r.graph
+  have workerPath := r.blocks.decoded_path r.path r.labels
+  have clock := log.clock workerPath
+  obtain ⟨writes,available,zero⟩ := clock.finite_exit (e := e) coherent r.checked r.time rfl (r.success ret running)
+  have callerClock := (caller.decode callerGraph entryPC).clock entryPC callerGraph
+    (fun _ _ _ => caller.decoded_path callerPath callerLabels) onCall
+  have callerDone := callerClock.normal_returned (fun u done => (moves u).elim
+    (fun eq => eq ▸ done) (fun step => step.return_preserved done)) r.time normal
+  let source := fun w : Fin r.workers => cell.load (cell.stamp (.copyJob e w))
+  have visible (w : Fin r.workers) : Visible epochs (.copyJob e w) (source w) := cell.visible coherent e w
+  have onSuccess u w (step : Worker.SnapshotStep r.graph (log.snapshot u) w .ok (log.snapshot (u+1))) :
+      (trace u).2[w.val+1]? = some (pure ()) := by
+    obtain ⟨dest,fromLog⟩ := log.callback_edge workerPath r.checked (.inr rfl) step
+    exact onOk u w dest fromLog
+  obtain ⟨returned,_⟩ := observed_zero_returned cb pool limit epochs coherent e claimed positive helpers
+    object source visible trace starts moves log.snapshot clock r.checked writes onSuccess r.time
+    callerDone available zero
+  exact reported ▸ returned
+
 structure ReturnedPublications (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
     (final : CachePoolHeap N) where
   returned : ParallelWorkerPool.Returned pool limit (callback jobs) start final
@@ -1162,7 +1203,7 @@ theorem ObservedExecution.returned_with_publications (jobs : TypedPlan N) (pool 
         (trace u).2[w.val+1]? = some (pure ()) := by
       obtain ⟨dest,fromLog⟩ := log.callback_edge path checked (.inr rfl) step
       exact onOk u w dest fromLog
-    obtain ⟨returned,stable⟩ := observed_zero_returned jobs pool limit epochs co e claimed positive
+    obtain ⟨returned,stable⟩ := observed_zero_returned (callback jobs) pool limit epochs co e claimed positive
       helpers object source visible trace starts callbackMoves log.snapshot clock checked writes onSuccess t
       callerReturned available zero
     exact ⟨⟨reported ▸ returned,.claimed epochs e,co,trace,t,_,starts,moves,reported,stable⟩⟩
@@ -1176,21 +1217,13 @@ theorem ObservedExecution.returned (jobs : TypedPlan N) (pool : PoolOutcome) (li
 
 /-- The pool's normal return supplies the terminal typed heap. The callback
 events are relaxed ticket increments and successful OnceLock publications. -/
-theorem returned_join (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
-    (positive : 0<limit) (owns : (jobs.flatten.map Prod.fst).Nodup)
-    (final : CachePoolHeap N) (joined : ParallelWorkerPool.Returned pool limit (callback jobs) start final) :
+theorem terminal_of_callbacks (jobs : TypedPlan N) (count : Nat) (live : 0<count)
+    (owns : (jobs.flatten.map Prod.fst).Nodup) (final : CachePoolHeap N)
+    (threads : List (Replay.Worker N))
+    (ran : ParallelWorkerInterleave.Steps start (List.replicate count (callback jobs)) final threads)
+    (normal : ∀ t∈threads, t=pure ()) :
     let st : TypedHeap N := ⟨jobs.length,final.counter,[],final.cells⟩
-    ∃ workers, 0<workers ∧ workers≤limit ∧ Reach jobs workers st ∧
-      ¬∃ next, ParallelCached.Tickets.Step jobs st next := by
-  let count := participants pool limit
-  have live : 0<count := by unfold count participants; split <;> omega
-  have bound : count≤limit := by
-    unfold count participants
-    split
-    · have := Nat.min_le_left (limit-1) pool.spawned
-      omega
-    · omega
-  obtain ⟨threads,ran,normal⟩ := joined.callbacks
+    Reach jobs count st ∧ ¬∃ next, ParallelCached.Tickets.Step jobs st next := by
   obtain ⟨issued,frames,programs,reached⟩ := related_steps jobs count owns (initial_related jobs count) ran
   have drained : frames.filterMap id=[] := by
     apply List.eq_nil_iff_forall_not_mem.mpr
@@ -1212,22 +1245,41 @@ theorem returned_join (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
   change final.counter=jobs.length+count at countEq
   rw [drained,List.length_nil,Nat.add_zero,countEq] at balance
   have all : issued=jobs.length := by omega
-  exact ⟨count,live,bound,by simpa only [project,all,drained] using reached,
+  exact ⟨by simpa only [project,all,drained] using reached,
     by simpa only [project,all,drained] using terminal⟩
 
-/-- Every physical slot read after a normal return agrees with the corresponding
-cell of the terminal ticket heap. The planner covers both arrays exactly. -/
-theorem returned_publication (jobs : TypedPlan N) (pool : PoolOutcome) (limit xmss fors : Nat)
-    (positive : 0 < limit) (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors)))
-    (final : CachePoolHeap N) (history : ReturnedPublications jobs pool limit final)
-    (layout : Nat → ParallelOnceRead.Layout) (flag : Nat → Nat → Nat)
-    (memory : Nat → Nat → Array U8 N)
-    (obs : PostJoin.Observation history.dispatch final.cells layout flag memory history.wrote) :
+theorem returned_join (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
+    (positive : 0<limit) (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (final : CachePoolHeap N) (joined : ParallelWorkerPool.Returned pool limit (callback jobs) start final) :
+    let st : TypedHeap N := ⟨jobs.length,final.counter,[],final.cells⟩
+    ∃ workers, 0<workers ∧ workers≤limit ∧ Reach jobs workers st ∧
+      ¬∃ next, ParallelCached.Tickets.Step jobs st next := by
+  let count := participants pool limit
+  have live : 0<count := by unfold count participants; split <;> omega
+  have bound : count≤limit := by
+    unfold count participants
+    split
+    · have := Nat.min_le_left (limit-1) pool.spawned
+      omega
+    · omega
+  obtain ⟨threads,ran,normal⟩ := joined.callbacks
+  exact ⟨count,live,bound,terminal_of_callbacks jobs count live owns final threads ran normal⟩
+
+/-- A physical read after a terminal schedule can use the writer of the
+    observed callback transition, including when the callback was extracted. -/
+theorem terminal_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (live : 0<workers)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (final : CachePoolHeap N)
+    (run : Reach jobs workers (⟨jobs.length, final.counter, [], final.cells⟩ : TypedHeap N))
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step jobs (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N) next)
+    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence)
+    (wrote : Nat → Array U8 N → PostJoin.Setter dispatch.workers → Prop)
+    (writer : ∀ i v, final.cells i=some v → ∃ setter, wrote i v setter)
+    (layout : Nat → ParallelOnceRead.Layout) (flag : Nat → Nat → Nat) (memory : Nat → Nat → Array U8 N)
+    (obs : PostJoin.Observation dispatch final.cells layout flag memory wrote) :
     let row := fun isFors i => if isFors then xmss+i else i
     ofPublication final.counter xmss fors (fun b i => layout (row b i))
       (fun b i => flag (row b i)) (fun b i => memory (row b i)) = final := by
   have owns := cover.nodup_iff.mpr List.nodup_range
-  obtain ⟨workers,live,_,run,stopped⟩ := returned_join jobs pool limit positive owns final history.returned
   have drained := (maximal_join run live owns stopped).2.2
   have slot (i : Nat) : (∃ v, final.cells i = some v) ↔ i < xmss+fors := by
     rw [← List.mem_range, ← cover.mem_iff, List.mem_map, ← allWrites jobs]
@@ -1241,8 +1293,8 @@ theorem returned_publication (jobs : TypedPlan N) (pool : PoolOutcome) (limit xm
   have get (i : Nat) (inside : i < xmss+fors) :
       (ParallelOnceRead.getRef (layout i) (flag i)).map (memory i) = final.cells i := by
     obtain ⟨v,hv⟩ := (slot i).mpr inside
-    obtain ⟨setter,published,_⟩ := history.unique_writer owns hv
-    exact (obs.read_cell history.coherence hv published).trans hv.symm
+    obtain ⟨setter,published⟩ := writer i v hv
+    exact (obs.read_cell co hv published).trans hv.symm
   cases final with
   | mk counter cells =>
     apply congrArg (CachePoolHeap.mk counter)
@@ -1257,6 +1309,22 @@ theorem returned_publication (jobs : TypedPlan N) (pool : PoolOutcome) (limit xm
         | none => rfl
         | some v => exact False.elim (hf ((slot i).mp ⟨v,h⟩))
       simp [hx, hf, empty]
+
+/-- Every physical slot read after a normal return agrees with the corresponding
+cell of the terminal ticket heap. The planner covers both arrays exactly. -/
+theorem returned_publication (jobs : TypedPlan N) (pool : PoolOutcome) (limit xmss fors : Nat)
+    (positive : 0 < limit) (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors)))
+    (final : CachePoolHeap N) (history : ReturnedPublications jobs pool limit final)
+    (layout : Nat → ParallelOnceRead.Layout) (flag : Nat → Nat → Nat)
+    (memory : Nat → Nat → Array U8 N)
+    (obs : PostJoin.Observation history.dispatch final.cells layout flag memory history.wrote) :
+    let row := fun isFors i => if isFors then xmss+i else i
+    ofPublication final.counter xmss fors (fun b i => layout (row b i))
+      (fun b i => flag (row b i)) (fun b i => memory (row b i)) = final := by
+  have owns := cover.nodup_iff.mpr List.nodup_range
+  obtain ⟨workers,live,_,run,stopped⟩ := returned_join jobs pool limit positive owns final history.returned
+  exact terminal_publication jobs workers xmss fors live cover final run stopped _ history.coherence _
+    (fun _ _ hv => history.writes owns hv) layout flag memory obs
 
 end CachePoolHeap
 

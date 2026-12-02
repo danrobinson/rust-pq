@@ -9,7 +9,7 @@ set_option linter.concreteInstances false
 
 private abbrev Writes (N : Usize) := List (Nat × Array U8 N)
 
-private def rows {N : Usize} (p : params.Params) (md : Slice U8) (sk seed : Array U8 N)
+def forsRows {N : Usize} (p : params.Params) (md : Slice U8) (sk seed : Array U8 N)
     (a : address.Adrs) :=
   ParallelCached.forsRows (Shake.params (toSlhParams p)) (bytes md.val) (bytes sk.val)
     (bytes seed.val) (adrsS (toSlhAdrs a))
@@ -78,12 +78,12 @@ theorem packed_level_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
     (permutes : PermutationCorrect) :
     packedLevel p digits base first active height sk seed a ⦃ writes =>
       writes.map byteEntry = (destinations true base p.a.val (.level first.val active.val height.val)).map
-        (fun slot => (slot,(rows p md sk seed a)[slot-base]!)) ⦄ := by
+        (fun slot => (slot,(forsRows p md sk seed a)[slot-base]!)) ⦄ := by
   unfold packedLevel
   step with group_level_values p pn sk seed a md digits count decode first active positive width size
     height below permutes as ⟨vals,values⟩
   simpa [Nat.add_comm 1 height.val,destinations,columnSlots,forsSlot] using
-    column_values (rows p md sk seed a) base p.a.val first.val active.val (height.val+1) vals values
+    column_values (forsRows p md sk seed a) base p.a.val first.val active.val (height.val+1) vals values
 
 theorem packed_small_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N)
     (sk seed : Array U8 N) (a : address.Adrs) (md : Slice U8) (digits : Slice U32)
@@ -94,8 +94,8 @@ theorem packed_small_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
     (permutes : PermutationCorrect) :
     packedSmall p digits base first active cut sk seed a ⦃ writes =>
       writes.map byteEntry = (destinations true base p.a.val (.small first.val active.val cut.val)).map
-        (fun slot => (slot,(rows p md sk seed a)[slot-base]!)) ⦄ := by
-  let source := rows p md sk seed a
+        (fun slot => (slot,(forsRows p md sk seed a)[slot-base]!)) ⦄ := by
+  let source := forsRows p md sk seed a
   let pair := fun slot => (slot,source[slot-base]!)
   let column := columnSlots base p.a.val first.val active.val
   have cutBound : cut.val≤14 := below.trans pn.valid.a_le
@@ -114,7 +114,7 @@ theorem packed_small_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
       (RawFors.word .U32 h) (by rw [word];omega) permutes
     simpa [word,column,columnSlots,destinations,forsSlot,pair,source] using checked
   step with levels as ⟨auth,authEq⟩
-  have secret := column_values source base p.a.val first.val active.val 0 secs (by simpa [source,rows] using values)
+  have secret := column_values source base p.a.val first.val active.val 0 secs (by simpa [source,forsRows] using values)
   rw [List.map_append,secret,List.map_flatten,authEq]
   change (column 0).map pair ++ ((List.range cut.val).map (fun h => (column (h+1)).map pair)).flatten =
     (destinations true base p.a.val (.small first.val active.val cut.val)).map pair
@@ -159,7 +159,7 @@ theorem scalar_level_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
     (height : U32) (below : height.val<p.a.val) :
     scalarLevelWrites p digits base first active height sk seed a ⦃ writes =>
       writes.map byteEntry = (destinations false base p.a.val (.level first.val active.val height.val)).map
-        (fun slot => (slot,(rows p md sk seed a)[slot-base]!)) ⦄ := by
+        (fun slot => (slot,(forsRows p md sk seed a)[slot-base]!)) ⦄ := by
   have trees : p.k.val≤35 := pn.valid.k_le
   unfold scalarLevelWrites
   simp only [destinations,List.map_map,forsSlot]
@@ -177,7 +177,7 @@ theorem scalar_level_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
   rw [tv] at value
   change (base+(first.val+lane)*(p.a.val+1)+1+height.val,bytes out.val) =
     (base+(first.val+lane)*(p.a.val+1)+(height.val+1),
-      (rows p md sk seed a)[base+(first.val+lane)*(p.a.val+1)+(height.val+1)-base]!)
+      (forsRows p md sk seed a)[base+(first.val+lane)*(p.a.val+1)+(height.val+1)-base]!)
   rw [offset,dest]
   exact congrArg (Prod.mk _) value
 
@@ -189,8 +189,8 @@ theorem scalar_small_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
     (cut : U32) (below : cut.val≤p.a.val) :
     scalarSmallWrites p digits base first active cut sk seed a ⦃ writes =>
       writes.map byteEntry = (destinations false base p.a.val (.small first.val active.val cut.val)).map
-        (fun slot => (slot,(rows p md sk seed a)[slot-base]!)) ⦄ := by
-  let source := rows p md sk seed a
+        (fun slot => (slot,(forsRows p md sk seed a)[slot-base]!)) ⦄ := by
+  let source := forsRows p md sk seed a
   let row := fun lane col => (base+(first.val+lane)*(p.a.val+1)+col,source[(first.val+lane)*(p.a.val+1)+col]!)
   let authStep := fun lane h => do
     let tree := first.val+lane
@@ -224,10 +224,10 @@ theorem scalar_small_writes {N : Usize} (p : params.Params) (pn : PN (toSlhParam
       step with scalar_level_value p pn sk seed a md digits count t (by rwa [tv]) chosen z (by rw [zv];omega)
         as ⟨out,value⟩
       rw [tv,zv] at value
-      simp [byteEntry,row,value,tree,source,rows,Nat.add_assoc,Nat.add_comm 1]
+      simp [byteEntry,row,value,tree,source,forsRows,Nat.add_assoc,Nat.add_comm 1]
     step with collect_spec _ byteEntry _ _ eachAuth as ⟨auth,authValue⟩
     rw [tv] at secretValue
-    simp [List.range_succ_eq_map,row,List.map_map,Function.comp_def,byteEntry,authValue,secretValue,tree,source,rows]
+    simp [List.range_succ_eq_map,row,List.map_map,Function.comp_def,byteEntry,authValue,secretValue,tree,source,forsRows]
   change (do let grouped ← collect writeRow (List.range active.val); ok grouped.flatten) ⦃ _ ⦄
   step with collect_spec _ (List.map byteEntry) _ _ each as ⟨grouped,written⟩
   rw [List.map_flatten,written]
@@ -275,12 +275,12 @@ theorem ticket_writes {N : Usize} (simd : Bool) (permutes : simd=true → Permut
   have offset : ParallelCached.activeLayers (Shake.params (toSlhParams p)) hit *
       (Shake.params (toSlhParams p)).hp=base := by rw [levels];rfl
   have ford (j : GroupJob) :
-      (destinations simd base p.a.val j).map (fun i => (i,(rows p md sk seed a)[i-base]!)) =
+      (destinations simd base p.a.val j).map (fun i => (i,(forsRows p md sk seed a)[i-base]!)) =
         (destinations simd base p.a.val j).map (fun i => (i,value i)) := by
     apply List.map_congr_left
     intro dest mem
     have outside := Nat.not_lt.mpr (fors_after_xmss simd base p.a.val j dest mem)
-    simp [value,ParallelCached.desired,offset,outside,rows]
+    simp [value,ParallelCached.desired,offset,outside,forsRows]
   cases job with
   | Xmss j h dest =>
     obtain ⟨live,below,place⟩ := eligible
