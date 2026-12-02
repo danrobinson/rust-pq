@@ -5,6 +5,7 @@ import claripy as c
 from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
+from fors_recovery import RecoverySlice
 from output_randomizer import randomizer_locations
 from output_reserve import volatile_return
 
@@ -29,7 +30,7 @@ def check_digest_copy(s,width):
     return addresses[0]
 
 
-def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging):
+def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
     guards = sorted(pc for pc in paths if code[pc].mnemonic=='cmp'
@@ -77,6 +78,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             and amount_arg.op_str.startswith(('x2, ','w2, ')), 'unexpected copy argument setup')
     prefix = randomizer_locations(code,edges,predecessors,start,frame,fp_offset,
                                   {malloc_call+4,empty.operands[-1].imm},diverging)
+    recovery = RecoverySlice(code,names,paths,guards[1]-20,width)
     result = set()
     transitions = {}
     for index,guard in enumerate([*guards,sub]):
@@ -93,6 +95,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             cap,base,length = [c.BVS(n,64) for n in ('capacity','buffer','length')]
             st.regs.sp,st.regs.x29 = sp,sp+fp_offset
             if index==1:
+                recovery.seed(st)
                 cursor,bound,_ = loop_registers(code,root,width)
                 row,limit = c.BVS('fors_flag_address',64),c.BVS('fors_limit',64)
                 setattr(st.regs,cursor,row)
@@ -194,6 +197,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                             prove(s,c.And(source_start==row+(8 if width==24 else -width),
                                           getattr(s.regs,cursor)==row,getattr(s.regs,bound)==limit),
                                   'FORS append lost the cursor or copied another payload')
+                    if index in (0,1):
+                        recovery.returned(project,s,sp,fp_offset,scratch,fields[1],fields[2])
                     commits.add(s.addr)
                     finished.add((root,s.globals['reserved']))
                     continue
@@ -238,4 +243,10 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
         if len(roots)>1:
             expected.add((roots[1],True))
         require(finished==expected,'missing feasible fast or reserve append path')
+    origins = {after for i,after,_ in transitions.values() if i in (0,1)}
+    require(all(set(predecessors[pc])=={pc-4} for pc in origins),
+            'unchecked branch bypasses the FORS or randomizer length commit')
+    require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
+                for pc in (recovery.visited | {recovery.call})-origins),
+            'unchecked entry to the FORS recovery arguments')
     return result,header,transitions

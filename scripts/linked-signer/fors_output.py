@@ -54,6 +54,8 @@ def check_fors_loop(project,code,paths,predecessors,transitions,width,header):
     flag_value = c.BVS('observed_fors_flag',64)
     st = state(head+4)
     st.regs.x8 = flag_value
+    require(code[head+4].mnemonic=='cbnz' and code[head+4].op_str.startswith('x8,'),
+            'FORS acquire must test its result without modifying the loop registers')
     reject = code[head+4].operands[-1].imm
     require(reject not in paths,'incomplete FORS row can reach normal cleanup')
     walk(project,st,{root:lambda s:prove(s,flag_value==0,'FORS consumed an incomplete cell'),

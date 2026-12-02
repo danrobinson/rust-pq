@@ -159,6 +159,9 @@ example (s : State) (start : s.pc={drop}) :
                     reject_append(vector_store,0x3ca16921,'signature byte did not originate')
                     random_load, = [p for p in range(installed,vector_store,4) if word(image,p)==0x3dc00360]
                     reject_append(random_load,0x3dc00340,'initial signature bytes differ from randomizer argument')
+                    # Pass the allocation base to recovery, including the randomizer in its input.
+                    recover, = [p for p in range(vector_store,vector_store+256,4) if word(image,p)==0x8b1a02c3]
+                    reject_append(recover,0xaa1603e3,'FORS recovery did not receive the committed signature suffix')
                     # Advance a completed FORS cursor by one extra byte.
                     advance = word(image,vector_store+12)
                     require(advance==0x910062b5,'unexpected FORS cursor advance')

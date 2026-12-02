@@ -205,4 +205,24 @@ theorem prefix_recovery_bytes (parts : List Spec.Bytes) (forest : parts.flatten=
   have addr : last.header.pointer+(randomizer.length+i)<18446744073709551616 := by omega
   simpa [←BitVec.ofNat_add,BitVec.toNat_ofNat,Nat.mod_eq_of_lt addr,Nat.add_assoc] using found
 
+/-- The recovery slice of the returned FORS loop, at the physical address used by the caller. -/
+theorem execution_fors_recovery {computed : Result (TypedPlan N)} (p : Spec.Params) (md sk pk : Spec.Bytes)
+    (a : Spec.Adrs) (tree leaf : Nat) (hit : Option (List Spec.Bytes))
+    (raw : Execution computed pool limit (activeLayers p hit*p.hp) (p.k*(1+p.a)))
+    (run : Writes N → Worker N) (steps : EachInstruction raw.jobs run)
+    (room : raw.jobs.length+ParallelKeygenHost.participants pool limit<Usize.max)
+    (plan : List (List Nat)) (cover : plan.flatten.Perm (List.range (activeLayers p hit*p.hp+p.k*(1+p.a))))
+    (packed : raw.jobs.map (List.map byteEntry)=plan.map (List.map fun i => (i,desired p md sk pk a tree leaf hit i)))
+    (apple : raw.allocations.bits=64) (width : 0<N.val) (randomizer : Spec.Bytes)
+    (randomizerSize : randomizer.length=N.val) :
+    ∃ parts, nativeFors raw.out (p.k*(1+p.a))=some parts ∧
+      ∀ {first last}, Appends first (randomizer :: parts) last → first.valid → first.header.length=0 →
+        let signature := Spec.forsSign p md sk pk a
+        last.header.length-N.val=signature.length ∧ ∀ (i : Nat) (hi : i<signature.length),
+          last.memory ((BitVec.ofNat 64 last.header.pointer + BitVec.ofNat 64 N.val +
+            BitVec.ofNat 64 i).toNat)=signature[i] := by
+  obtain ⟨parts,path,flat,_⟩ := execution_fors_output p md sk pk a tree leaf hit raw run steps room plan
+    cover packed apple width
+  exact ⟨parts,path,fun appended valid empty => randomizerSize ▸ prefix_recovery_bytes parts flat appended valid empty⟩
+
 end CacheopsRust.cache.parallelSign.AppleAllocator
