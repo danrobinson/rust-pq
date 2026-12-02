@@ -74,4 +74,33 @@ theorem epoch_arm_guard {src : ParallelCached.RC11.Events E} (p : Projection src
     · exact False.elim (different (congrArg p.thread eq))
     · exact (List.pairwise_cons.mp order).1 _ tail
 
+/-- For Power, project the consecutive successful reservation/store pairs
+    in the observed modification prefix, excluding the epoch reset. -/
+theorem epoch_power_guard {src : ParallelCached.RC11.Events E} (p : ParallelCached.PowerReadback.Projection src)
+    (epochs : (e : Nat) → Epoch e) (e : Nat) (event : Modification → E) (reset final join : E)
+    (run : Retirement src.candidate (((epochs e).counter.seen.mods.map event) ++ [reset]) final)
+    (atomic rel loaded acq) (co : Coherent epochs) (positive : 0<(epochs e).workers)
+    (ordered : List.IsChain (ParallelCached.PowerReadback.Adjacent p.toEvents) ((epochs e).counter.seen.mods.map event))
+    (helpers : ∀ w : Fin (epochs e).workers, p.thread (event (.decrement w))≠p.thread join)
+    (read : p.read join) :
+    ParallelCached.PowerReadback.GuardEvents p
+      ((EpochMemory.claimed epochs e event reset final join run atomic rel loaded acq).guard co) := by
+  obtain ⟨last,eq⟩ := epoch_final_helper epochs e co positive event run
+  refine ⟨eq ▸ helpers last,read,?_⟩
+  intro w
+  have seq := coherent_counter_source epochs co e w w.isLt
+  have member {k h} (s : ReleaseSequence k h) : Modification.decrement k ∈ h := by
+    induction s with
+    | head => simp
+    | rmw _ _ ih => exact List.mem_cons_of_mem _ ih
+  have mem : event (.decrement w) ∈ (epochs e).counter.seen.mods.map event :=
+    List.mem_map.mpr ⟨_,member seq,rfl⟩
+  generalize hist : (epochs e).counter.seen.mods.map event = xs at run ordered mem
+  cases xs with
+  | nil => simp at mem
+  | cons a xs =>
+    have heq := Option.some.inj (final_head run)
+    subst a
+    exact ParallelCached.PowerReadback.handoff_of_history p.toEvents ordered mem
+
 end CacheopsRust.cache.parallelSign

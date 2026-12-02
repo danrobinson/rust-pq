@@ -20,6 +20,7 @@ SLOT_LIFETIME = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 
 CHECK_PUBLICATION = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_init.py'))['check_coverage']
 PUBLICATION_SET = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_set.py'))
 PUBLICATION_BACKEND = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_backend.py'))
+POOL_READBACK = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'pool_readback.py'))
 PUBLICATION_AARCH64 = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_aarch64.py'))
 PUBLICATION_X86 = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_x86.py'))
 PUBLICATION_POWERPC = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_powerpc.py'))
@@ -1886,8 +1887,7 @@ def main():
                     raise ValueError('rebuilt cached signer changed the selected digest or Once symbols')
                 native_signer = fresh_path.with_suffix('.o')
             objdump = sysroot / 'lib/rustlib' / host / 'bin/llvm-objdump'
-            if target == 'aarch64-apple-darwin':
-                PUBLICATION_AARCH64['check_pool_readback'](objdump, native_signer, path)
+            POOL_READBACK['check'](sysroot, host, target, native_signer, path, work, PUBLICATION_CALLBACK)
             PUBLICATION_INITIALIZER['check'](objdump,objdump.with_name('llvm-readobj'),target,native_signer,
                                               initializers,native_callers, geometry=geometry,
                                               digest_binding=(digest_binding['digests'], digest_binding['sponge'],

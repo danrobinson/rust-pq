@@ -144,7 +144,7 @@ def cached_arm64_readback(binary, libdir, folder):
         for first, second in ((4, 2), (2, 4)):
             check(code, rf"0:X4={first} /\ 1:X4={second} /\ 2:X5=0 /\ 2:X6=0 /\ "
                         r"2:X8=0 /\ 2:X7=1 /\ 2:X9=2)", "Sometimes")
-    check(program.replace("LDAPR W", "LDR W"), stale, "Never")
+    check(program.replace("LDAPR X6", "LDR X6").replace("LDAPR X8", "LDR X8"), stale, "Never")
     check(program.replace("LDAPR X5", "LDR X5"), r"2:X5=0 /\ 2:X6=1)", "Sometimes")
     check(program.replace("LDAPR", "LDR"),
           r"2:X5=0 /\ 2:X6=0 /\ 2:X8=0 /\ (2:X7=0 \/ 2:X9=0))", "Sometimes")

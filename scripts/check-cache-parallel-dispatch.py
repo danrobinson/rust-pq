@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheArmEpoch", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -525,7 +525,13 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheArmReadback", [
         f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
     ])
-    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard"])
+    facade["audit_theorems"]("Parallel.CachePowerReadback", [
+        f"ParallelCached.PowerReadback.{name}" for name in ("Handoff.path", "handoff_of_history", "Projection.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheTSOReadback", [
+        f"ParallelCached.TSOReadback.{name}" for name in ("edge_ghb", "visibility", "projection")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_power_guard"])
     facade["audit_theorems"]("Parallel.CacheEpochMemory", [f"{module}.EpochMemory.guard"])
     facade["audit_theorems"]("Parallel.CacheFlagReadback", [
         f"{module}.{name}" for name in ("ArrayGeometry.flagAddress_injective", "AcquireFlags.sample", "AcquireFlags.reads_release", "AcquireFlags.writer")

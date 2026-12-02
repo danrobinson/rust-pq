@@ -1,4 +1,4 @@
-import Parallel.CacheRC11Model
+import Parallel.CachePowerReadback
 
 namespace ParallelCached.ArmReadback
 
@@ -121,10 +121,12 @@ theorem Projection.after_guard {src : RC11.Events E} (p : Projection src)
 inductive Visibility (src : RC11.Events E) (g : RC11.Guard src.candidate n) : Type where
   | rc11 (legal : src.coherence1)
   | arm (p : Projection src) (binding : GuardEvents p g)
+  | power (p : ParallelCached.PowerReadback.Projection src) (binding : ParallelCached.PowerReadback.GuardEvents p g)
 
 def Visibility.access {src : RC11.Events E} {g : RC11.Guard src.candidate n}
     (v : Visibility src g) (w r : E) : Prop :=
   match v with
+  | .power p _ => ParallelCached.PowerReadback.Access p g w r
   | .rc11 _ => True
   | .arm p _ => p.write w ∧ p.mem w ∧ p.read r ∧ p.mem r ∧ p.sameLoc w r
 
@@ -134,6 +136,7 @@ theorem Visibility.after_guard {src : RC11.Events E} {g : RC11.Guard src.candida
     (trans : ∀ {a b c}, src.po a b → src.po b c → src.po a c)
     (path : g.ordered (loc.event t) rd.event) : t≤rd.source := by
   cases v with
+  | power p binding => exact p.after_guard rd store g binding access path
   | rc11 legal => exact rd.after_publication _ (src.fragment_coherent legal) store (g.publication path)
   | arm p binding =>
     obtain ⟨w,wm,r,rm,addr⟩ := access
