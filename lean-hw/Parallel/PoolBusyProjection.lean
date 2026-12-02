@@ -94,14 +94,19 @@ def dispatchCertificate (graph : List DispatchEdge) (states : List DispatchState
     graph.all (fun edge => edge.1 != s.1 ||
       states.contains (edge.2.2,edge.2.1.toList ++ s.2)))
 
-theorem DispatchWalk.localGuard (checked : dispatchCertificate graph states = true)
-    (walk : DispatchWalk graph pc ops) : LocalGuard ops := by
+theorem DispatchWalk.in_certificate (checked : dispatchCertificate graph states = true)
+    (walk : DispatchWalk graph pc ops) : (pc,ops) ∈ states := by
   simp only [dispatchCertificate,Bool.and_eq_true,List.contains_iff_mem,List.all_eq_true,
     Bool.or_eq_true] at checked
-  have mem : (pc,ops) ∈ states := by
-    induction walk with
-    | start => exact checked.1
-    | step _ edge ih => simpa using (checked.2 _ ih).2 _ edge
+  induction walk with
+  | start => exact checked.1
+  | step _ edge ih => simpa using (checked.2 _ ih).2 _ edge
+
+theorem DispatchWalk.localGuard (checked : dispatchCertificate graph states = true)
+    (walk : DispatchWalk graph pc ops) : LocalGuard ops := by
+  have mem := walk.in_certificate checked
+  simp only [dispatchCertificate,Bool.and_eq_true,List.contains_iff_mem,List.all_eq_true,
+    Bool.or_eq_true] at checked
   have valid := (checked.2 _ mem).1
   simpa [LocalGuard,or_assoc,or_comm,or_left_comm] using valid
 

@@ -5,7 +5,7 @@ from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from image import require
 
 
-def verify(image,root):
+def decode_guard(image):
     name, = [n for n,_ in image.symbols if b'4pool' in n and b'9PoolGuard' in n and n.endswith(b'4Drop4drop')]
     pc,words = image.function(name,b'')
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
@@ -70,6 +70,11 @@ def verify(image,root):
                     (14,[13,109]),(15,[14]),(16,[15]),(17,[16]),(18,[17]),(19,[18]),
                     (30,[29]),(31,[30]),(89,[88]),(90,[89]),(91,[90]),(109,[108])):
         uniquely_reached(i,preds)
+    return pc,code,edges
+
+
+def verify(image,root):
+    pc,code,edges = decode_guard(image)
     graph = runpy.run_path(str(root/'scripts/check-linked-worker-handshake.py'))
     def cert(label,grants,sinks,graph_edges=edges):
         grants = {(pc+4*a,pc+4*b) for a,b in grants}

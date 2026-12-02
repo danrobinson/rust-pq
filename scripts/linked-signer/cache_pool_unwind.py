@@ -7,24 +7,98 @@ from reject import branch
 from wots_chains import KEY,STACK,agrees,angr,blob,integer,put,require,return_call,unsigned
 
 
-def flag_edges(pc,words,landing_pads):
+def guard_routes(image,frame_info,leb,imports):
+    from cache_pool_guard import decode_guard
+    pc,code,normal = decode_guard(image)
+    # Pin the guard's whole LSDA, including both local cleanup entries,
+    # resume and the abort-on-double-panic landing pad.
+    at,rules = frame_info(pc,pc+4*len(code))
+    saved = [(19,-24),(20,-32),(21,-40),(22,-48),(23,-56),(24,-64),(25,-72),(26,-80),(29,-16),(30,-8)]
+    expected_cfa = 'CFA=W29+16: '+', '.join(f'W{r}=[CFA{offset}]' for r,offset in saved)
+    for ins in code:
+        if ins.mnemonic=='bl':
+            require([value for address,value in rules if address<=ins.address][-1]==expected_cfa,
+                    'wrong guard frame at a potentially unwinding call')
+    prologue = [('stp','x26, x25, [sp, #-0x50]!'),('stp','x24, x23, [sp, #0x10]'),
+                ('stp','x22, x21, [sp, #0x20]'),('stp','x20, x19, [sp, #0x30]'),
+                ('stp','x29, x30, [sp, #0x40]'),('add','x29, sp, #0x40')]
+    require([(ins.mnemonic,ins.op_str) for ins in code[:6]]==prologue,'guard frame differs from unwind rules')
+    raw = image.read(b'__gcc_except_tab',at,48)
+    require(raw[:2]==b'\xff\x9b','wrong guard exception header')
+    types,pos = leb(raw,2,len(raw))
+    types += pos
+    require(types<=len(raw) and raw[pos]==1,'wrong guard exception encoding')
+    size,pos = leb(raw,pos+1,types)
+    stop = pos+size
+    require(stop+2<=types and raw[stop:stop+2]==b'\x7f\x00' and not any(raw[stop+2:types+1]),
+            'wrong guard exception action')
+    intervals = []
+    while pos<stop:
+        row = []
+        for field in range(4):
+            value,pos = leb(raw,pos,stop)
+            row.append(value)
+        intervals.append(tuple(row))
+    require(intervals==[(0,264,0,0),(264,8,464,0),(272,112,0,0),(384,24,468,0),
+                        (408,64,0,0),(472,12,492,1),(484,12,0,0)],'unexpected guard unwind routes')
+    resume, = [a for a,n in imports.items() if n=='__Unwind_Resume']
+    abort, = [a for n,a in image.symbols if b'16panic_in_cleanup' in n and b'4core' in n]
+    require(len(code)==124 and code[122].operands[-1].imm==resume and code[123].operands[-1].imm==abort,
+            'wrong guard unwind terminal')
+    routes = []
+    for i,ins in enumerate(code):
+        op = ins.mnemonic
+        if i==122:
+            routes.append((i,'','unwind'))
+        elif i==123 or op=='brk':
+            continue
+        elif op=='ret':
+            routes.append((i,'','return'))
+        else:
+            for dest in normal[ins.address]:
+                require(pc<=dest<pc+4*len(code),'guard jumps outside its code')
+                routes.append((i,'release' if i==12 else '',(dest-pc)//4))
+            if op=='bl':
+                pad, = [p for a,length,p,_ in intervals if a<=4*i<a+length]
+                routes.append((i,'',pad//4 if pad else 'unwind'))
+    return len(code),routes
+
+
+def flag_edges(pc,words,landing_pads,guard):
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
     decoder.detail = True
     code = list(decoder.disasm(b''.join(w.to_bytes(4,'little') for w in words),pc))
     require(len(code)==len(words),'incomplete dispatch disassembly')
     require(words[34]==0x08e97d4b and code[35].mnemonic=='cbnz' and code[35].op_str.startswith('w9,'),
             'incorrect pool CAS observation')
+    setup = [('mov','w9, #0'),('ldr','x21, [sp, #8]'),('add','x10, x21, #0x78'),('mov','w11, #1')]
+    require([(ins.mnemonic,ins.op_str) for ins in code[30:34]]==setup,'wrong busy CAS operands')
     edges = []
     terminal = len(words)
+    lost_branch = terminal+1
+    guard_size,guard_graph = guard
     for i,ins in enumerate(code):
         op = ins.mnemonic
         next_pc = i+1
-        if op=='bl':
+        if i==34:
+            edges.extend([(i,'win',35),(i,'lose',lost_branch)])
+        elif i==35:
+            taken = (ins.operands[-1].imm-pc)//4
+            require(0<=taken<terminal,'CAS failure target outside dispatcher')
+            edges.extend([(35,'',next_pc),(lost_branch,'',taken)])
+        elif op=='bl':
             pad = landing_pads[i] or terminal
             if i in (81,142):
-                # A completed drop released exactly once. A throwing drop
-                # may have stopped on either side of its single release.
-                edges.extend([(i,'release',next_pc),(i,'release',pad),(i,'',pad)])
+                base = lost_branch+1+(0 if i==81 else guard_size)
+                edges.append((i,'',base))
+                for src,tag,dst in guard_graph:
+                    if dst=='return':
+                        target = next_pc
+                    elif dst=='unwind':
+                        target = pad
+                    else:
+                        target = base+dst
+                    edges.append((base+src,tag,target))
             else:
                 edges.append((i,'',next_pc))
                 edges.append((i,'',pad))
@@ -33,19 +107,22 @@ def flag_edges(pc,words,landing_pads):
             if not 0<=target<terminal:
                 require(i==13 and op=='b','unclassified dispatcher tail branch')
                 target = terminal
-            edges.append((i,'lose' if i==35 else '',target))
+            edges.append((i,'',target))
             if op!='b':
-                edges.append((i,'win' if i==35 else '',next_pc))
+                edges.append((i,'',next_pc))
         elif op in ('brk','ret'):
             edges.append((i,'',terminal))
         else:
             require(not op.startswith(('br','blr','ret')),'unknown dispatch branch')
             edges.append((i,'',next_pc))
-    require([a for a,_,b in edges if b==35]==[34],'CAS result branch has another predecessor')
-    return tuple(edges)
+    for dest in range(31,36):
+        require([a for a,_,b in edges if b==dest]==[dest-1],'busy CAS sequence has another predecessor')
+    require([a for a,_,b in edges if b==lost_branch]==[34],'failed CAS branch has another predecessor')
+    return tuple(edges),(lost_branch+1,lost_branch+1+guard_size)
 
 
-def check_flag_graph(edges,root):
+def check_flag_graph(decoded,root):
+    edges,bases = decoded
     seen,todo = set(),[(0,())]
     while todo:
         node,ops = todo.pop()
@@ -60,10 +137,21 @@ def check_flag_graph(edges,root):
 open ParallelCached.ArmBusy
 open ParallelPool.Borrow
 set_option maxRecDepth 100000
-set_option maxHeartbeats 5000000
+set_option maxHeartbeats 12000000
 private def graph : List DispatchEdge := [{transitions}]
 private def states : List DispatchState := [{states}]
 private theorem checked : dispatchCertificate graph states = true := by decide
+private theorem sites : graph.all (fun edge =>
+    match edge.2.1 with
+    | some .win | some .lose => edge.1 == 34
+    | some .release => edge.1 == {bases[0]+12} || edge.1 == {bases[1]+12}
+    | none => true) = true := by decide
+private theorem returns : states.all (fun s =>
+    !(s.1 == {bases[0]+19} || s.1 == {bases[1]+19}) || s.2 == [.release,.win]) = true := by decide
+example (run : DispatchWalk graph pc ops) (ret : pc = {bases[0]+19} ∨ pc = {bases[1]+19}) :
+    ops = [.release,.win] := by
+  have ok := List.all_eq_true.mp returns (pc,ops) (run.in_certificate checked)
+  rcases ret with rfl|rfl <;> simpa using ok
 example {{Call : Type}} [DecidableEq Call] {{pcs : Call → Nat}} {{events : List (Call × FlagAction)}} (run : DispatchRun (fun _ => graph) pcs byte events) :
     ∃ epoch live history, BusyMachine epoch byte live history ∧
       ∀ id, id ∈ live ↔ invocation id events = [.win] :=
@@ -106,14 +194,7 @@ def verify(env,path,imports):
     # The table format uses unsigned LEB128 for every call-site field.
     from runpy import run_path
     leb = run_path(str(Path(__file__).resolve().parents[1]/'parallel-proof/publication_scalar_panic.py'))['leb']
-    names = [n for n,a in image.symbols if b'4pool7execute' in n and
-             (b'13sign_parallel' in n or b'21build_leaves_parallel' in n)]
-    require(len(names)==12,'missing signing or tree dispatch unwind frame')
-    graphs = set()
-    control = None
-    for name in names:
-        pc,words = image.function(name,b'')
-        end = pc+len(words)*4
+    def frame_info(pc,end):
         off = pc-image.base
         encoding = enc[off]
         require(encoding>>24==0x53,'missing LSDA, Rust personality or DWARF frame')
@@ -125,6 +206,17 @@ def verify(env,path,imports):
         require(f'Personality Address: {ptr:016x}' in common and f'LSDA Address: {at:016x}' in frame,
                 'dispatch FDE disagrees with compact unwind')
         rules = [(int(a,16),b) for a,b in re.findall(r'^  (0x\w+): (CFA=.*)$',frames[fde+1],re.M)]
+        return at,rules
+    guard_graph = guard_routes(image,frame_info,leb,imports)
+    names = [n for n,a in image.symbols if b'4pool7execute' in n and
+             (b'13sign_parallel' in n or b'21build_leaves_parallel' in n)]
+    require(len(names)==12,'missing signing or tree dispatch unwind frame')
+    graphs = set()
+    control = None
+    for name in names:
+        pc,words = image.function(name,b'')
+        end = pc+len(words)*4
+        at,rules = frame_info(pc,end)
         expected_cfa = 'CFA=W29+16: W19=[CFA-24], W20=[CFA-32], W21=[CFA-40], W22=[CFA-48], W29=[CFA-16], W30=[CFA-8]'
         # All 12 functions use the same fixed frame, verified by the dispatcher replay.
         raw = image.read(b'__gcc_except_tab',at,60)
@@ -169,7 +261,7 @@ def verify(env,path,imports):
                 require(target==callback,'wrong protected or fallback callback')
             if i in (81,142,138,144,145):
                 require(target=={81:guard,142:guard,138:mutex,144:resume,145:abort}[i],'incorrect dispatch cleanup callee')
-        graphs.add(flag_edges(pc,words,expected))
+        graphs.add(flag_edges(pc,words,expected,guard_graph))
         pool = KEY+0x3600000
         for pad in (135,140,145):
             exc,poison = blob('original_exception',8),blob('mutex_poison',8)
@@ -214,7 +306,7 @@ def verify(env,path,imports):
     # On a failed CAS jump directly to the explicit guard drop.
     changed[35] = (changed[35]&~(0x7ffff<<5))|((81-35)<<5)
     try:
-        check_flag_graph(flag_edges(pc,changed,expected),root)
+        check_flag_graph(flag_edges(pc,changed,expected,guard_graph),root)
     except ValueError as exc:
         if 'dispatcher consumed a nonexistent guard' not in str(exc):
             raise
