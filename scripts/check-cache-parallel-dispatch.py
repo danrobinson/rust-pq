@@ -517,6 +517,7 @@ def audit():
         f"{module}.CachePoolHeap.fair_returned", f"{module}.CachePoolHeap.fair_claimed_returned",
         f"{module}.CachePoolHeap.observed_zero_returned",
         f"{module}.CachePoolHeap.callback_guard_return",
+        f"{module}.CachePoolHeap.Replay.fair_return",
         f"{module}.CachePoolHeap.terminal_publication",
         f"{module}.CachePoolHeap.clock_writer",
         f"{module}.CachePoolHeap.callback_publication",

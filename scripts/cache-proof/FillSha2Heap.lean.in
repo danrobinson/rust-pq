@@ -384,6 +384,17 @@ theorem joined_from_claim (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Wo
   exact CachePoolHeap.Replay.normal_return jobs _ (instructions_from_claim jobs worker claim)
     count owns capacity h out normal ran
 
+theorem ClaimMatches.fair_return {jobs : TypedPlan N} {worker : CachePoolHeap.Replay.Worker N}
+    (claim : ClaimMatches jobs worker) (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit : Nat)
+    (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (capacity : jobs.length+slhdsa.ParallelKeygenHost.participants pool limit<Usize.max)
+    (trace : Nat → CachePoolHeap.Configuration N)
+    (starts : trace 0=(CachePoolHeap.start,List.replicate (slhdsa.ParallelKeygenHost.participants pool limit) worker))
+    (fair : CachePoolHeap.FairCallbacks trace) :
+    ∃ t, ParallelWorkerPool.Returned pool limit worker CachePoolHeap.start (trace t).1 ∧
+      (trace t).2=List.replicate (slhdsa.ParallelKeygenHost.participants pool limit) (pure ()) ∧ ∀ u≥t, trace u=trace t :=
+  CachePoolHeap.Replay.fair_return jobs _ (instructions_from_claim jobs worker claim) pool limit owns capacity trace starts fair
+
 def offsetWrites (offset : Nat) (ws : Writes N) : Writes N := ws.map fun w => (offset+w.1,w.2)
 
 theorem message_irrelevant {H : Type} (cell : ParallelWorkerCells.Ref H (Array U8 N))

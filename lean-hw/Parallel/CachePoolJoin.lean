@@ -412,6 +412,26 @@ def FairCallbacks (trace : Nat → Configuration N) : Prop :=
   (∀ t, trace (t+1)=trace t ∨ Move (trace t) (trace (t+1))) ∧
     (∀ t, (∃ next, Move (trace t) next) → ∃ u≥t, Move (trace u) (trace (u+1)))
 
+private theorem first_move {trace : Nat → Configuration N} (fair : FairCallbacks trace)
+    (t : Nat) (enabled : ∃ next, Move (trace t) next) :
+    ∃ u≥t, Move (trace t) (trace (u+1)) := by
+  classical
+  obtain ⟨u,above,move⟩ := fair.2 t enabled
+  have later : ∃ d, Move (trace (t+d)) (trace (t+d+1)) := by
+    refine ⟨u-t,?_⟩
+    rwa [show t+(u-t)=u by omega]
+  let d := Nat.find later
+  have before (k : Nat) (bound : k≤d) : trace (t+k)=trace t := by
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      rcases fair.1 (t+k) with same|acted
+      · exact same.trans (ih (by omega))
+      · exact False.elim (Nat.find_min later (show k<d by omega) acted)
+  have same := before d (Nat.le_refl _)
+  have acted : Move (trace t) (trace (t+d+1)) := same ▸ Nat.find_spec later
+  exact ⟨t+d,by omega,acted⟩
+
 private theorem fair_stop {trace : Nat → Configuration N} (fair : FairCallbacks trace)
     (jobs : TypedPlan N) (workers : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup)
     (t issued : Nat) (frames : List (Option (Writes N))) (programs : (trace t).2=frames.map (code jobs))
@@ -419,31 +439,18 @@ private theorem fair_stop {trace : Nat → Configuration N} (fair : FairCallback
     ∃ u≥t, ¬∃ next, Move (trace u) next := by
   classical
   by_cases pending : ∃ next, Move (trace t) next
-  · obtain ⟨u,above,move⟩ := fair.2 t pending
-    have later : ∃ d, Move (trace (t+d)) (trace (t+d+1)) := by
-      refine ⟨u-t,?_⟩
-      rwa [show t+(u-t)=u by omega]
-    let d := Nat.find later
-    have before (k : Nat) (bound : k≤d) : trace (t+k)=trace t := by
-      induction k with
-      | zero => rfl
-      | succ k ih =>
-        rcases fair.1 (t+k) with same|acted
-        · exact same.trans (ih (by omega))
-        · exact False.elim (Nat.find_min later (show k<d by omega) acted)
-    have same := before d (Nat.le_refl _)
-    have acted : Move (trace t) (trace (t+d+1)) := same ▸ Nat.find_spec later
+  · obtain ⟨u,above,acted⟩ := first_move fair t pending
     obtain ⟨next,rest,agrees,projected,_⟩ := project_step jobs workers owns issued frames programs reach acted.admitted
-    obtain ⟨v,after,stopped⟩ := fair_stop fair jobs workers owns (t+d+1) next rest agrees (Reach.next reach projected)
+    obtain ⟨v,after,stopped⟩ := fair_stop fair jobs workers owns (u+1) next rest agrees (Reach.next reach projected)
     exact ⟨v,by omega,stopped⟩
   · exact ⟨t,Nat.le_refl _,pending⟩
 termination_by fuel jobs (project (trace t).1 issued frames)
 decreasing_by
-  have less : fuel jobs (project (trace (t+d+1)).1 next rest) <
+  have less : fuel jobs (project (trace (u+1)).1 next rest) <
       fuel jobs (project (trace t).1 issued frames) := by
     have := decreases projected
     omega
-  simpa only [d] using less
+  exact less
 
 private theorem related_steps (jobs : TypedPlan N) (workers : Nat)
     (owns : (jobs.flatten.map Prod.fst).Nodup)
@@ -772,6 +779,85 @@ private theorem fair_callback_steps (jobs : TypedPlan N) (count : Nat)
   have normal := normal_of_stopped jobs (trace t) count relatedEnd stopped
   have ordered := (List.eq_replicate_iff).mpr ⟨counts,normal⟩
   exact ⟨t,ordered ▸ run,ordered,clock_stays fair.1 t stopped⟩
+
+namespace Replay
+
+/-- A fair execution of the source workers reaches a state with no further
+    instructions. Each scheduled step consumes one unit of the ticket
+    model's finite fuel, including the final out-of-range claims. -/
+private theorem source_stop (jobs : TypedPlan N) (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (workers : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup) (capacity : jobs.length+workers<Usize.max)
+    (trace : Nat → Configuration N) (fair : FairCallbacks trace) (t : Nat) (frames : List (Frame N))
+    (aligned : (trace t).2=frames.map (codeFor run))
+    (history : Steps start (List.replicate workers (callback jobs)) (trace t).1 (frames.map (codeFor (resume jobs))))
+    (issued : Nat) (model : List (Option (Writes N)))
+    (same : frames.map (codeFor (resume jobs))=model.map (code jobs))
+    (reach : Reach jobs workers (project (trace t).1 issued model)) :
+    ∃ u≥t, ¬∃ next, Move (trace u) next := by
+  classical
+  by_cases enabled : ∃ next, Move (trace t) next
+  · obtain ⟨u,above,step⟩ := first_move fair t enabled
+    have room := prefix_counter_fits jobs workers owns capacity (trace t).1 _ history
+    obtain ⟨after,matchOut,modelStep⟩ := match_step jobs run localSteps (trace t).1 (trace (u+1)).1 frames
+      (trace (u+1)).2 room (aligned ▸ step)
+    obtain ⟨n,rest,eq,projected,_⟩ := project_step jobs workers owns issued model same reach (Move.admitted (a:=((trace t).1,frames.map (codeFor (resume jobs))))
+        (b:=((trace (u+1)).1,after.map (codeFor (resume jobs)))) modelStep)
+    obtain ⟨v,later,stopped⟩ := source_stop jobs run localSteps workers owns capacity trace fair (u+1) after
+      matchOut (Steps.follow history modelStep) n rest eq (Reach.next reach projected)
+    exact ⟨v,by omega,stopped⟩
+  · exact ⟨t,Nat.le_refl _,enabled⟩
+termination_by fuel jobs (project (trace t).1 issued model)
+decreasing_by have := decreases projected; omega
+
+theorem fair_return (jobs : TypedPlan N) (run : Writes N → Worker N) (localSteps : EachInstruction jobs run)
+    (pool : PoolOutcome) (limit : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (capacity : jobs.length+participants pool limit<Usize.max)
+    (trace : Nat → Configuration N) (starts : trace 0=(start,List.replicate (participants pool limit) (run [])))
+    (fair : FairCallbacks trace) :
+    ∃ t, ParallelWorkerPool.Returned pool limit (run []) start (trace t).1 ∧
+      (trace t).2=List.replicate (participants pool limit) (pure ()) ∧ ∀ u≥t, trace u=trace t := by
+  let n := participants pool limit
+  let frames := List.replicate n (Frame.running ([] : Writes N))
+  have aligned : (trace 0).2=frames.map (codeFor run) := by simp [starts,frames,codeFor,n]
+  have hist : Steps start (List.replicate n (callback jobs)) (trace 0).1 (frames.map (codeFor (resume jobs))) := by
+    simp only [starts,frames,List.map_replicate,codeFor]
+    exact Relation.ReflTransGen.refl
+  obtain ⟨issued,model,eq,reach⟩ := related_steps jobs n owns (initial_related jobs n) hist
+  obtain ⟨t,_,stopped⟩ := source_stop jobs run localSteps n owns capacity trace fair 0 frames aligned hist issued model eq reach
+  obtain ⟨steps,length⟩ := callback_prefix (run []) n trace starts fair.1 t
+  obtain ⟨fs,out,simulation⟩ := finite_prefix jobs run localSteps n owns capacity _ _ steps
+  have room := prefix_counter_fits jobs n owns capacity _ _ simulation
+  have relatedEnd := related_steps jobs n owns (initial_related jobs n) simulation
+  have returned : ∀ thread∈(trace t).2, thread=pure () := by
+    intro thread member
+    rw [out] at member
+    obtain ⟨f,mem,rfl⟩ := List.mem_map.mp member
+    cases f with
+    | returned => rfl
+    | running ws =>
+      obtain ⟨left,right,parts⟩ := List.append_of_mem mem
+      have move := lift_step (localSteps (trace t).1 ws room) (left.map (codeFor run)) (right.map (codeFor run))
+      apply False.elim
+      apply stopped
+      refine ⟨(nextHeap (trace t).1 ws, left.map (codeFor run) ++
+        codeFor run (nextFrame jobs (trace t).1 ws) :: right.map (codeFor run)),?_⟩
+      simpa [Move,out,parts,codeFor] using move
+    | panicked =>
+      obtain ⟨_,model,eq,_⟩ := relatedEnd
+      have failMem := List.mem_map_of_mem (f:=codeFor (resume jobs)) mem
+      rw [eq] at failMem
+      obtain ⟨f,_,bad⟩ := List.mem_map.mp failMem
+      cases f with
+      | none => exact False.elim (not_vis_ret bad)
+      | some ws =>
+        change resume jobs ws = _ at bad
+        rw [resume_step] at bad
+        have badOp := (vis_inj bad).1
+        cases badOp
+  have allReturned := List.eq_replicate_iff.mpr ⟨length,returned⟩
+  exact ⟨t,ParallelWorkerPool.Returned.of_steps (allReturned ▸ steps),allReturned,clock_stays fair.1 t stopped⟩
+
+end Replay
 
 /-- A fair interleaving of admitted callbacks has a normal returned-pool
 witness, irrespective of the order in which the workers took their tickets. -/

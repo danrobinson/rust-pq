@@ -57,7 +57,7 @@ def bind_externals(externals, bindings):
     return definitions
 
 
-def shake_publications(funs, types, externals, fetch, templates):
+def shake_publications(funs, types, externals, fetch, templates, target, feature_source):
     stem = "cache.shake_ops.sign_parallel"
     packed = re.search(r"^axiom cache.shake_ops.simd.fors_group_level\b[^/]*?Array\s+\(Array\s+Std\.U8 N\) (\d+#usize)",
                        externals, re.M | re.S)
@@ -68,7 +68,24 @@ def shake_publications(funs, types, externals, fetch, templates):
         "cache.shake_ops.fors_node_portable": "fun sk i h seed a => slhdsa.shake.fors.fors_node sk i h seed (toSlhAdrs a)",
     }
     if packed:
-        code.append((templates / "FillShakeMachine.lean.in").read_text().replace("@WIDTH@", packed[1]))
+        if target.startswith("x86_64"):
+            machine, feature, correct = "slhdsa.Kxdispatch.machineWith cpu.feature", "cpu.feature", "slhdsa.Kxdispatch.machineWith_correct cpu.feature"
+        elif target == "aarch64-apple-darwin":
+            machine, feature, correct = "slhdsa.AppleHybrid.machine cpu.feature", "true", "fun _ => slhdsa.AppleHybrid.permutation_correct cpu.feature"
+        elif target == "aarch64-unknown-linux-gnu":
+            machine, feature, correct = "slhdsa.Kldisp.machine", "true", "fun _ => slhdsa.Kldisp.permutation_correct"
+        else:
+            raise ValueError(f"unrecognized packed SHAKE target {target}")
+        hardware = (templates / "FillShakeMachine.lean.in").read_text()
+        if "cpu.feature" in machine:
+            hardware = "class Cpu where\n  feature : Bool\nvariable [cpu : Cpu]\n" + hardware
+        if target.startswith("x86_64"):
+            detector = "def sha256.x86.avx512_available : Result Bool := ok cpu.feature"
+        else:
+            detector = ""
+        hardware = hardware.replace("@DETECTOR@", detector).replace("@FEATURE_SOURCE@", feature_source)
+        code.append(hardware.replace("@WIDTH@", packed[1]).replace("@MACHINE@", machine)
+                    .replace("@FEATURE@", feature).replace("@CORRECT@", correct))
         bindings.update({"cache.shake_ops.simd.available": "kernel.available N",
                          "cache.shake_ops.simd.fors_group_level": "@cache.parallelSign.shakePlan.groupLevel _ N",
                          "cache.shake_ops.simd.fors_group_secrets": "@cache.parallelSign.shakePlan.groupSecrets _ N"})
@@ -140,10 +157,21 @@ def shake_publications(funs, types, externals, fetch, templates):
     for key, value in fields.items():
         signature = signature.replace("@" + key + "@", value)
     code.append(signature)
+    native = (templates / "FillShakeSignature.lean.in").read_text().split(" := by\n  intro cells", 1)[0]
+    native = native.replace("theorem returned_signature", "theorem target_signature")
+    if not packed:
+        code.append("local instance : slhdsa.ShakeBatch.Machine := ⟨1#usize, fun _ => fail .panic⟩")
+    native = native.replace("@MACHINE@", "").replace("@DISPATCH@", "").replace("@MODE@", "nativeMode" if packed else "false")
+    policy = "nativeMode (native_decision _ pn) native_permutation" if packed else ""
+    code.append(native + " := by\n  exact returned_signature " + policy +
+                " p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
+                "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm captured h returned reads")
+
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
         "complete_extraction", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
-        "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns", "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature",
+        "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns",
+        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature",
     )]
     if packed:
         names.extend(f"WorkerSource.{stem}.Effects.{name}" for name in ("packed_level_ticket", "packed_small_ticket"))
@@ -152,7 +180,7 @@ def shake_publications(funs, types, externals, fetch, templates):
     return code, names
 
 
-def check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch):
+def check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch, target, feature_source):
     """Check both concrete workers using the same shared heap and verified hash functions."""
     templates = Path(__file__).parent / "cache-proof"
     code = [(templates / "FillSha2Bindings.lean.in").read_text()]
@@ -185,12 +213,12 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
                  f"end {stem}", (templates / "FillRange.lean.in").read_text(),
                  *fill_effects(funs, stem, fetch, templates), f"namespace {stem}.Effects",
                  (templates / "FillSha2Heap.lean.in").read_text(), f"end {stem}.Effects"])
-    shake_code, shake_names = shake_publications(funs, types, externals, fetch, templates)
+    shake_code, shake_names = shake_publications(funs, types, externals, fetch, templates, target, feature_source)
     code.extend([*shake_code, "end WorkerSource"])
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 
@@ -276,7 +304,7 @@ def fill_effects(funs, stem, fetch, templates):
     return [*code, *ranges, f"end {stem}.Effects"]
 
 
-def check_worker_proofs(scratch):
+def check_worker_proofs(scratch, target, feature_source):
     parser = facade["common"]
     ns = "CacheopsRust"
     funs = parser["body"](scratch / "Funs.lean", ns)
@@ -314,7 +342,7 @@ def check_worker_proofs(scratch):
         proof = (templates / "FillWorker.lean.in").read_text()
         if family == "sha2":
             proof += (templates / "FillForsNode.lean.in").read_text()
-            check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch)
+            check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch, target, feature_source)
         code.append(proof.format(stem=stem, signature=signature, step_signature=step_signature,
                                  result=result.strip(), suffix=suffix.rstrip(), fetch=fetch, step_args=step_args,
                                  captures=", ".join(names), arguments=" ".join(names),
@@ -460,6 +488,22 @@ def compare_mir(crate, target, scratch):
     arms["audit_proofs"](audit, code, ["sha2_runs", "shake_runs"], [], facade["run"], tools["LEAN"])
 
 
+def extract_feature_source(crate, target, scratch):
+    """Translate the CPU and digest-width checks that guard the packed worker."""
+    if target in portable:
+        return ""
+    scratch.mkdir()
+    roots = ("crate::cache::shake_ops::simd::available", "crate::shake256::parallel::available")
+    llbc = scratch / "features.llbc"
+    facade["run"]([tools["CHARON"], "cargo", "--preset=aeneas",
+                   *(arg for root in roots for arg in ("--start-from", root, "--include", root)),
+                   "--opaque", "crate", "--dest-file", llbc,
+                   "--", "--locked", "--features", "parallel,platform-sha2", "--target", target], crate)
+    facade["run"]([tools["AENEAS"], "-backend", "lean", "-abort-on-error", "-no-progress-bar", "-split-files",
+                   "-namespace", "CacheopsRust", "-dest", scratch, llbc], tools["ROOT"])
+    return facade["common"]["body"](scratch / "Funs.lean", "CacheopsRust")
+
+
 def check(crate, target, scratch):
     scratch.mkdir()
     compare_mir(crate, target, scratch)
@@ -472,8 +516,9 @@ def check(crate, target, scratch):
     check_worker_operands(llbc, target)
     facade["run"]([tools["AENEAS"], "-backend", "lean", "-abort-on-error", "-no-progress-bar", "-split-files",
                    "-namespace", "CacheopsRust", "-dest", scratch, llbc], tools["ROOT"])
-    check_worker_proofs(scratch)
-    print(f"{target}: Lean checked both fill loops, their iteration exit conditions and exhausted-queue returns.", flush=True)
+    feature_source = extract_feature_source(crate, target, scratch / "feature")
+    check_worker_proofs(scratch, target, feature_source)
+    print(f"{target}: Lean checked both extracted workers, their target dispatch and their returned signatures.", flush=True)
 
 
 def main():
