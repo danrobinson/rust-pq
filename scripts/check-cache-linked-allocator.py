@@ -178,6 +178,8 @@ example (s : State) (start : s.pc={drop}) :
                     siblings = [p for p in range(copy,cleanup[0],4) if word(image,p)==0x52000108]
                     require(len(siblings)>=2,'missing cached sibling instructions')
                     reject_append(siblings[0],0x2a0803e8,'cached sibling index or length is incorrect')
+                    keypair_store, = [p for p in range(recover,siblings[0],4) if word(image,p)==0xb81703bc]
+                    reject_append(keypair_store,0xb81703bd,'WOTS hash address differs')
                     penultimate, = [p for p in range(siblings[0],siblings[1],4) if word(image,p)==0x91000ae8]
                     reject_append(penultimate,0x91000ee8,'incorrect top, penultimate, or active layer dispatch')
                     exponent = siblings[0]-12
@@ -186,6 +188,12 @@ example (s : State) (start : s.pc={drop}) :
                     layer_stride, = [p for p in range(recover,copy,4) if word(image,p)==0x8b180708]
                     reject_append(layer_stride,0x8b180b08,'height input at')
                     layer_advance, = [p for p in range(recover,copy,4) if word(image,p)==0x9100a14a]
+                    recovery_adds = [p for p in range(siblings[1],cleanup[0],4) if word(image,p)==0x8b090103]
+                    require(len(recovery_adds)==2,'unexpected active recovery slices')
+                    reject_append(recovery_adds[0],0xaa0803e3,'XMSS recovery lost the current layer signature slice')
+                    root_load = layer_advance-12
+                    require(word(image,root_load)==0x3dc00100,'unexpected cached root load')
+                    reject_append(root_load,0x3dc00101,'cached root was not copied into the next WOTS message')
                     reject_append(layer_advance,0x9100b14a,'layer back edge lost or repeated a record')
                     # The XMSS loop must advance the checked index along with the byte displacement.
                     auth_indices = [p for p in range(copy,cleanup[0]-8,4) if word(image,p)==0x910006d6

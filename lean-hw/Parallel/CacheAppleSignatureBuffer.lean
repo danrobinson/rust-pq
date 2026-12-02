@@ -80,6 +80,27 @@ theorem Appends.readback (steps : Appends s parts last) (valid : s.valid)
   simpa [SignatureBuffer.readback,← BitVec.ofNat_add,BitVec.toNat_ofNat,exactAddress] using
     data i hi
 
+/-- The active XMSS recovery ABI starts at the length saved before WOTS.
+    Its length is the final committed length minus that saved value. -/
+def SignatureBuffer.suffix (s : SignatureBuffer) (beginAt : Nat) : Spec.Bytes :=
+  (List.range (s.header.length-beginAt)).map fun i =>
+    s.memory ((BitVec.ofNat 64 s.header.pointer+BitVec.ofNat 64 beginAt+BitVec.ofNat 64 i).toNat)
+
+theorem SignatureBuffer.suffix_bytes {before after : SignatureBuffer} (old : before.contains prior)
+    (new : after.contains (prior++part)) : after.suffix before.header.length=part := by
+  obtain ⟨_,start,_⟩ := old
+  obtain ⟨⟨_,n,_,fits⟩,size,data⟩ := new
+  rw [List.length_append] at size
+  unfold SignatureBuffer.suffix
+  apply List.ext_getElem (by simp; omega)
+  intro i _ hi
+  have k := data (prior.length+i) (by rw [List.length_append]; omega)
+  rw [List.getElem_append_right (by omega)] at k
+  have addr : (after.header.pointer+(prior.length+i))%2^64=after.header.pointer+(prior.length+i) :=
+    Nat.mod_eq_of_lt (by omega)
+  simpa only [List.getElem_map,List.getElem_range,← BitVec.ofNat_add,BitVec.toNat_ofNat,addr,
+    ← start,Nat.add_assoc,Nat.add_sub_cancel_left] using k
+
 /-- The linked return stores the capacity and the pointer/length pair
     into the caller's indirect result. The caller reads the payload using
     that descriptor after the scratch allocations have been dropped. -/

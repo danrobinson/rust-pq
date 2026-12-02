@@ -146,5 +146,77 @@ theorem source_return {N : Usize} {computed : Result (TypedPlan N)} (p : Spec.Pa
   have room := (Nat.add_le_add_left participants raw.jobs.length).trans_lt fits
   exact returned_signature p valid message key randomness hit raw run steps room plan cover packed apple width
 
+/-- The message trace records the actual primitive inputs and outputs.
+    In particular, the first recovery consumes the observed FORS bytes. -/
+structure LayerCalls (p : Spec.Params) (input : SignInputs) (sk pk : Spec.Bytes)
+    (active : Nat) (out : PhysicalReturn N) where
+  first : SignatureBuffer
+  state : Nat → SignatureBuffer
+  forest : List Spec.Bytes
+  root : Nat → Spec.Bytes
+  wots : Nat → Spec.Bytes
+  rows : Nat → List Spec.Bytes
+  empty : first.header.length=0
+  ready : first.valid
+  readForest : nativeFors out (p.k*(1+p.a))=some forest
+  initialAppend : Appends first (input.randomizer :: forest) (state 0)
+  initialRoot : root 0=Spec.forsPkFromSig p forest.flatten input.md pk input.address
+  reads : ∀ j<p.d, observedAuth p sk pk input.tree input.leaf active j out (rows j)
+  signs : ∀ j<p.d, let pos := ParallelSigning.loc p.hp input.tree input.leaf j
+    wots j=Spec.wotsSign p (root j) sk pk
+      {(ParallelSigning.addr j pos.1).setTypeAndClear Spec.WOTS_HASH with keypair := pos.2}
+  append : ∀ j<p.d, Appends (state j) (wots j :: rows j) (state (j+1))
+  nextRoot : ∀ j, j+1<p.d → RootHandoff p sk pk input.tree input.leaf active j
+    ((state (j+1)).suffix (state j).header.length) (root j) (root (j+1))
+
+/-- Beginning with the source planner and the actual message trace removes
+    any assumption that WOTS was invoked on the ideal FIPS message. -/
+theorem source_chained_return {N : Usize} {computed : Result (TypedPlan N)}
+    (p : Spec.Params) (valid : p.Valid) (message key randomness : Spec.Bytes)
+    (hit : Option (List Spec.Bytes)) (reported : Usize) (positive : 0<reported.val) :
+    let input := signInputs p message key randomness
+    let sk := Spec.block p key 0
+    let pk := Spec.block p key 2
+    let active := activeLayers p hit
+    let total := p.k*(1+p.a)
+    ∀ raw : Execution computed pool limit (active*p.hp) total,
+      (computed ⦃ jobs => SourcePlan jobs (active*p.hp+total)
+        (desired p input.md sk pk input.address input.tree input.leaf hit) ⦄) →
+      limit=requestedWorkers reported raw.jobs.length → raw.allocations.bits=64 → 0<N.val →
+      ∀ calls : LayerCalls p input sk pk active raw.out,
+      let last := calls.state p.d
+      ∀ (result : Nat) (frame : Nat → UInt8) (payload : Nat → BitVec 8),
+      WordStored frame result last.header.capacity → WordStored frame (result+8) last.header.pointer →
+      WordStored frame (result+16) last.header.length →
+      (∀ i<last.header.length, payload (last.header.pointer+i)=last.memory (last.header.pointer+i)) →
+      (SignatureBuffer.mk (readHeader frame result) payload).readback=Spec.slhSignInternal p message key randomness := by
+  intro input sk pk active total raw prepared selected apple width calls last result frame payload cap ptr len kept
+  obtain ⟨jobs,ran,bounds,plan,cover,packed⟩ := spec_imp_exists prepared
+  have same : jobs=raw.jobs := by simpa using ran.symm.trans raw.queue
+  subst jobs
+  obtain ⟨run,steps⟩ := instruction_witness raw.jobs
+  have pos : 0<limit := by rw [selected];exact Nat.lt_min.mpr ⟨positive,by omega⟩
+  have num : ParallelKeygenHost.participants pool limit≤limit := by
+    unfold ParallelKeygenHost.participants
+    split
+    · have := Nat.min_le_left (limit-1) pool.spawned
+      omega
+    · omega
+  have fitRequest := bounded_counter raw.jobs bounds reported
+  have room : raw.jobs.length+ParallelKeygenHost.participants pool limit<Usize.max := by omega
+  have shape : p.h/p.d=p.hp := by rw [valid.h_eq,Nat.mul_div_cancel_left _ (by have := valid.d_ge; omega)]
+  have bounded : input.leaf<2^p.hp := by
+    dsimp only [input,signInputs,Spec.digestLeaf]
+    rw [shape];exact Nat.mod_lt _ (Nat.two_pow_pos _)
+  obtain ⟨parts,read,flat,_⟩ := execution_fors_output p input.md sk pk input.address input.tree input.leaf
+    hit raw run steps room plan cover packed apple width
+  have sameRows := Option.some.inj (read.symm.trans calls.readForest)
+  rw [sameRows] at flat
+  have stored := chained_layers p valid input.randomizer input.md sk pk input.address input.tree input.leaf
+    bounded hit raw run steps room plan cover packed apple width calls.first calls.empty calls.ready calls.state
+    calls.forest calls.readForest calls.initialAppend calls.wots calls.rows calls.reads calls.root
+    (flat ▸ calls.initialRoot) calls.signs calls.append calls.nextRoot
+  exact (SignatureBuffer.returned_bytes stored result frame payload cap ptr len kept).2.2
+
 end AppleAllocator
 end CacheopsRust.cache.parallelSign

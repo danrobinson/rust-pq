@@ -92,6 +92,41 @@ theorem cached_xmss_layer (p : Spec.Params) (valid : p.Valid) (sk pk message : S
   rw [List.flatten_cons,rows,cachedAuthPath_eq p sk pk adrs nodes leaf.toNat bounded tree] at bytes
   exact bytes
 
+/-- The penultimate cache-hit route reads the last node at the saved
+    machine-word address and copies it to the next layer's message slot. -/
+theorem cached_next_root (p : Spec.Params) (valid : p.Valid) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (nodes : List Spec.Bytes) (tree : SpecTreeOk p sk pk a nodes) (view : TreeView p.n nodes) :
+    let width := BitVec.ofNat 64 p.n
+    let last := BitVec.ofNat 64 view.base + BitVec.ofNat 64 nodes.length*width-width
+    (List.range p.n).map (fun k => view.memory ((last+BitVec.ofNat 64 k).toNat)) =
+      Spec.xmssNode p sk 0 p.hp pk a := by
+  have pos : 0<nodes.length := by
+    rw [tree.1,treeSize,pow_succ]
+    have := Nat.two_pow_pos p.hp
+    omega
+  let i := nodes.length-1
+  have inside : i<nodes.length := by dsimp [i]; omega
+  have fits : i<2^64 := by
+    have widthPos : 0<p.n := by rcases valid.n_cases with h|h|h <;> omega
+    have lower := Nat.le_mul_of_pos_right nodes.length widthPos
+    have upper := view.live
+    omega
+  have ix : (BitVec.ofNat 64 i).toNat=i := Nat.mod_eq_of_lt fits
+  have read := view.load_node (BitVec.ofNat 64 i) (by rwa [ix])
+  simp only [TreeView.load,ix,ite_eq_left inside,Option.some.injEq] at read
+  have off : levelOff p.hp p.hp=i := by
+    simp only [i,tree.1,levelOff,treeSize,show p.hp+1-p.hp=1 by omega,pow_one]
+    omega
+  have root := tree.2 p.hp 0 (Nat.le_refl _) (by simp)
+  simp only [off,Nat.add_zero,getElem!_pos nodes i inside] at root
+  have count : nodes.length=i+1 := by dsimp [i]; omega
+  have stride : BitVec.ofNat 64 nodes.length*BitVec.ofNat 64 p.n =
+      BitVec.ofNat 64 i*BitVec.ofNat 64 p.n+BitVec.ofNat 64 p.n := by
+    rw [count,BitVec.ofNat_add,BitVec.add_mul]; simp
+  dsimp only
+  rw [stride,← BitVec.add_assoc,BitVec.add_sub_cancel]
+  exact read.trans root
+
 /-- Comparing the advanced 40-byte record cursor with the saved end
     detects exactly the last layer, even if the one-past address wraps. -/
 theorem layer_record_step (base : BitVec 64) (count layer : Nat) (inside : layer<count)

@@ -519,17 +519,17 @@ def audit():
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleSourcePlan", [
-        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return",
+        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return",
             "CachePoolHeap.Replay.instruction_witness")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCompletedLayers", [
-        f"{module}.AppleAllocator.{name}" for name in ("completed_layers", "returned_signature")
+        f"{module}.AppleAllocator.{name}" for name in ("completed_layers", "observed_layer", "chained_layers", "returned_signature")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleLayerRecords", [
         f"{module}.AppleAllocator.{name}" for name in ("machineLocation_spec", "buildLayerImage_byte", "layer_fields", "digest_layer_fields")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleTreeOutput", [
-        f"{module}.AppleAllocator.{name}" for name in ("TreeView.load_node", "cached_height_step", "cached_xmss_layer", "layer_record_step")
+        f"{module}.AppleAllocator.{name}" for name in ("TreeView.load_node", "cached_height_step", "cached_xmss_layer", "cached_next_root", "layer_record_step")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleXmssOutput", [
         f"{module}.AppleAllocator.{name}" for name in ("walkAuth_complete", "physical_xmss_row", "execution_xmss_layer")
@@ -540,7 +540,7 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheAppleSignatureBuffer", [
         f"{module}.AppleAllocator.{name}" for name in ("Spare.commit_contains", "Appends.contents",
-            "Appends.from_empty", "Appends.readback", "Appends.returned_readback", "SignatureBuffer.returned_bytes")
+            "Appends.from_empty", "Appends.readback", "Appends.returned_readback", "SignatureBuffer.returned_bytes", "SignatureBuffer.suffix_bytes")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCellHeader", [
         f"{module}.AppleAllocator.{name}" for name in ("readBytes_le", "WordStored.decode", "header_stable", "SavedHeader.fromStores", "SavedHeader.fields",

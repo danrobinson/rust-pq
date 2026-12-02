@@ -32,6 +32,7 @@ class RecoverySlice:
         self.code,self.paths = code,paths
         self.head,self.width = head,width
         self.visited = set()
+        self.root_slots = set()
 
     def seed(self,s):
         setattr(s.regs,self.zero,0)
@@ -62,6 +63,10 @@ class RecoverySlice:
                 outcomes.add(pc)
                 continue
             if pc==self.call:
+                root = c.simplify(t.regs.x8-sp)
+                require(root.concrete and root.concrete_value+self.width<=fp_offset+16,
+                        'FORS root result escaped the frame')
+                self.root_slots.add(root.concrete_value)
                 prove(t,c.And(getattr(t.regs,self.ptr)==ptr+self.width,
                               getattr(t.regs,self.length)==length-self.width,c.UGE(length,self.width)),
                       'FORS recovery did not receive the committed signature suffix')

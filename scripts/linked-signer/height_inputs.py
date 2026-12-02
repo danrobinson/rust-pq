@@ -167,9 +167,14 @@ def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loop
     depths = (7,22,8,17,7,22,8,17,7)
     depth_reg = full(depth_load.reg_name(depth_load.operands[0].reg))
     _,depth_inputs = until_header(depth_load.address+4,{depth_reg:depths})
+    # A completed layer builder has initialized exactly Params.d records.
+    # Carry its proved final length to each active recovery decision.
+    for byte in range(8):
+        depth_inputs[size_slot+byte] = tuple((d>>(8*byte)) & 255 for d in depths)
     for layer in range(22):
         states,depth_inputs = until_header(header,depth_inputs)
         choice.check(states,layer,depths)
+        choice.check_recovery(code,states,layer,depths,loops[2].back,advance,predecessors)
     return table_init,size_slot,before,header,advance
 
 

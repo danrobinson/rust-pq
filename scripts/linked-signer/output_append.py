@@ -6,6 +6,9 @@ from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
 from fors_recovery import RecoverySlice
+from active_recovery import check_active_recovery
+from cached_root import check_cached_root
+from wots_inputs import check_wots_inputs
 from layer_order import check_order
 from layer_builder import check_builder
 from height_inputs import check_heights
@@ -88,6 +91,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     transitions = {}
     layer_loops = []
     pair_origins = {}
+    active_origins = {}
     for index,guard in enumerate([*guards,sub]):
         roots = [malloc_call+4,empty.operands[-1].imm] if index==0 else [guard-12]
         auth = AuthRows(project,code,paths,predecessors,guard-12,xmss_header,width) if index in (4,5) else None
@@ -216,6 +220,13 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                             cached.copied(s,source_start)
                         if auth:
                             auth.copied(s,source_start)
+                            base_regs = {f'x{j}' for j in range(31)
+                                         if c.is_true(c.simplify(getattr(s.regs,f'x{j}')==fields[1]))} | {header+8}
+                            len_regs = {f'x{j}' for j in range(31)
+                                        if c.is_true(c.simplify(getattr(s.regs,f'x{j}')==fields[2]))} | {header+16}
+                            prior,bs,ls = active_origins.get(auth.head,(s.addr,base_regs,len_regs))
+                            require(prior==s.addr,'XMSS append has multiple continuations')
+                            active_origins[auth.head] = s.addr,frozenset(bs & base_regs),frozenset(ls & len_regs)
                         if index==0:
                             carriers = {f'x{j}':getattr(s.regs,f'x{j}') for j in range(31)}
                             carriers[pair_slot] = s.memory.load(scratch+pair_slot,8,endness='Iend_LE',inspect=False)
@@ -284,5 +295,9 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             'unchecked entry to the FORS recovery arguments')
     table_init,table_size,height_facts,layer_head,advance = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops,frame,transitions[sub-4][1])
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
+    check_wots_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,width,layer_head,advance,recovery)
+    check_cached_root(project,code,edges,predecessors,start,frame,fp_offset,diverging,width,table_init,layer_head,advance,layer_loops[1],next(iter(recovery.root_slots)))
+    check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,layer_head,advance,
+                          layer_loops[2:],transitions,active_origins,recovery,header)
     check_order(code,edges,paths,names,layer_head,advance,layer_loops,transitions)
     return result,header,transitions,pair_origins

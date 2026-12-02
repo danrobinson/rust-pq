@@ -46,6 +46,7 @@ def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,w
         return 'x'+reg[1:] if reg.startswith('w') else reg
     def gpr(reg):
         return reg[0] in ('x','w') and reg not in ('xzr','wzr') and (width==4 or zero_extended or reg.startswith('x'))
+    cuts = cut if isinstance(cut,set) else {cut}
     live = set(roots)
     pending = list(roots)
     while pending:
@@ -98,7 +99,7 @@ def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,w
             new -= {offset for offset in new if isinstance(offset,int) and
                     address<offset+width and offset<address+size}
         for dest in edges[pc]:
-            if dest not in live or dest==cut:
+            if dest not in live or dest in cuts:
                 continue
             joined = frozenset(new) if dest not in facts else facts[dest] & new
             if facts.get(dest)!=joined:

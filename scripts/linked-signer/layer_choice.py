@@ -63,3 +63,25 @@ class LayerChoice:
                         continue
                     taken = ((left[lane]==right[lane])==(op=='b.eq') if regs else (not hit)==(op=='cbz'))
                     require(desired in sides[int(taken)],'incorrect top, penultimate, or active layer dispatch')
+
+    @staticmethod
+    def check_recovery(code,states,layer,depths,back,advance,predecessors):
+        pc = back+4
+        for _ in range(10):
+            ins = code[pc]
+            if ins.mnemonic=='b.hs':
+                break
+            require(ins.mnemonic in ('b','ldr','ldp','mov','cmp'),'unexpected ordinary layer recovery guard')
+            pc = ins.operands[0].imm if ins.mnemonic=='b' else pc+4
+        at = pc
+        while code[at-4].mnemonic in ('ldr','ldp'):
+            require(set(predecessors[at])=={at-4},'unchecked entry after recovery flags')
+            at -= 4
+        cmp = code[at-4]
+        require(code[pc].mnemonic=='b.hs' and cmp.mnemonic=='cmp' and set(predecessors[at])=={at-4}
+                and code[pc].operands[0].imm<=advance,'unexpected active recovery skip')
+        left,right = [states[cmp.address].get(cmp.reg_name(op.reg)) for op in cmp.operands]
+        require(left is not None and right is not None,'unknown active recovery comparator')
+        for lane,d in enumerate(depths):
+            if layer+2<d:
+                require(left[lane]<right[lane],'nonfinal active layer skipped root recovery')
