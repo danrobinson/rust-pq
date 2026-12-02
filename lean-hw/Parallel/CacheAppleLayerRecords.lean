@@ -95,4 +95,24 @@ theorem layer_fields (base hp : Nat) (levels : hp≤9) (tree : BitVec 64) (leaf 
     rw [Nat.add_assoc,row (32+k) inside (by omega)]
     simp [layerByte,show ¬32+k<8 by omega,show ¬32+k<12 by omega,show ¬32+k<28 by omega,show 32+k<36 by omega,loc]
 
+/-- Start the row producer with the low bits of the two big-endian digest fields. -/
+theorem digest_layer_fields (p : Spec.Params) (digest : Spec.Bytes) (base j : Nat)
+    (old : Nat → UInt8) (shape : p.hp=p.h/p.d) (height : p.hp≤9)
+    (treeWidth : p.h-p.hp≤64) (depth : p.d≤22) (inside : j<p.d) :
+    let tree := BitVec.ofNat 64 (Spec.toInt ((digest.drop p.mdBytes).take p.treeBytes) % 2^(p.h-p.hp))
+    let leaf := BitVec.ofNat 32 (Spec.toInt ((digest.drop (p.mdBytes+p.treeBytes)).take p.leafBytes) % 2^p.hp)
+    let mem := buildLayerImage base p.hp tree leaf old p.d
+    let loc := ParallelSigning.loc p.hp (Spec.digestTree p digest) (Spec.digestLeaf p digest) j
+    let row := base+j*40
+    readBytes mem row 8=loc.1 ∧ readBytes mem (row+8) 4=j ∧
+      (∀ k<16, mem (row+12+k)=0) ∧ readBytes mem (row+32) 4=loc.2 := by
+  have treeFits : Spec.digestTree p digest < 2^64 :=
+    (Nat.mod_lt _ (by positivity)).trans_le (Nat.pow_le_pow_right (by decide) (show p.h-p.h/p.d≤64 by omega))
+  have leafFits : Spec.digestLeaf p digest < 2^32 :=
+    (Nat.mod_lt _ (by positivity)).trans_le (Nat.pow_le_pow_right (by decide) (show p.h/p.d≤32 by omega))
+  have fields := layer_fields base p.hp height (BitVec.ofNat 64 (Spec.digestTree p digest))
+    (BitVec.ofNat 32 (Spec.digestLeaf p digest)) old p.d j depth inside
+  simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt treeFits,Nat.mod_eq_of_lt leafFits] at fields
+  simpa only [shape,Spec.digestTree,Spec.digestLeaf] using fields
+
 end CacheopsRust.cache.parallelSign.AppleAllocator

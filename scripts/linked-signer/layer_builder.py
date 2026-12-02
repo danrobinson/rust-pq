@@ -4,10 +4,11 @@ import claripy as c
 
 from cell_drop import prove,walk
 from image import require
+from layer_digest import check_digest
 from output_randomizer import argument_locations,track_word
 
 
-def check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,consumer,slot,malloc,names,height_facts):
+def check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,consumer,slot,malloc,names,height_facts,width):
     def at_slot(ins,where):
         mem = ins.operands[-1].mem
         return ins.reg_name(mem.base)=='sp' and mem.disp==where and not mem.index and not ins.writeback
@@ -132,7 +133,7 @@ def check_builder(project,code,edges,predecessors,start,frame,fp_offset,divergin
     depth_places = track_word(code,edges,predecessors,field.address+4,'x'+reg(field,0)[1:],
                               fp_offset,{begin,cap},diverging,8,zero_extended=True)
     require('x'+depReg[1:] in depth_places[begin] and depth_home in depth_places[cap],
-            f'layer allocation or termination count differs from Params.d {depReg} {depth_home} {depth_places}' )
+            'layer allocation or termination count differs from Params.d')
     known = height_facts[cap]
     heights = tuple(range(1,10))
     require(known.get(source)==heights,'layer tree shift differs from Params.hp')
@@ -146,3 +147,4 @@ def check_builder(project,code,edges,predecessors,start,frame,fp_offset,divergin
     for off in (slot-8,slot):
         carried = track_word(code,edges,predecessors,finished,off,fp_offset,{consumer},diverging,8)
         require(off in carried[consumer],'layer table pointer or length changed before readback')
+    check_digest(project,code,edges,predecessors,start,fp_offset,diverging,width,cap,push,tree_reg,leaf_reg)
