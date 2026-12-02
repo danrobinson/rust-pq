@@ -3,6 +3,44 @@ import Parallel.CacheArmIssuedClock
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill.Issued
 open Aeneas Aeneas.Std ParallelCached.CopyProgram
 
+private theorem release_cell {before after : OwnedCell α} (step : OwnedCell.Step actor v before op after)
+    (changed : before.erase.word ≠ after.erase.word) (zero : after.erase.word = 0) :
+    before = .written actor v ∧ after = .complete actor v := by
+  cases step <;> simp_all [OwnedCell.erase,ParallelOnceRead.Uncontended.word]
+
+private theorem release_of_step {pre post : State N} (step : Step jobs actor pre post)
+    (changed : (pre.cells i).erase.word ≠ (post.cells i).erase.word)
+    (zero : (post.cells i).erase.word = 0) :
+    ∃ v, pre.cells i = .written actor v ∧ post.cells i = .complete actor v := by
+  cases step with
+  | cell left right dest input tail op one =>
+    dsimp only at changed zero ⊢
+    by_cases same : i = dest
+    · subst dest
+      simp only at changed zero ⊢
+      exact ⟨input,release_cell one changed zero⟩
+    · simp [same] at changed
+  | _ => exact False.elim (changed rfl)
+
+/-- A changed flag that reads zero identifies a specific retiring cell
+    instruction, including the worker and the value it had written. -/
+theorem Classified.release_of_flag {N : Usize} {jobs : TypedPlan N} {trace : Nat → State N}
+    {out : PhysicalReturn N} {log : Nat → Issued N} (c : Classified log jobs out xmss fors trace admitted)
+    (g : ArrayGeometry xmss fors out) (live : i < xmss+fors)
+    (store : FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t (out.flagAddress xmss i) 0) :
+    ∃ actor v, log t = .machine actor ∧ (trace t).cells i = .written actor v ∧
+      (trace (t+1)).cells i = .complete actor v := by
+  obtain ⟨j,hj,addr,changed,zero⟩ := store
+  cases g.flagAddress_injective hj live addr
+  change ((trace t).cells i).erase.word ≠ ((trace (t+1)).cells i).erase.word at changed
+  cases h : log t with
+  | other => exact False.elim (changed (c.other t h ▸ rfl))
+  | store a dest site word v =>
+    exact False.elim (changed ((c.issued t a dest site word v h).2.2.2.1 ▸ rfl))
+  | machine a =>
+    obtain ⟨v,prior,after⟩ := release_of_step (c.machine _ _ h).2.1 changed zero
+    exact ⟨a,v,rfl,prior,after⟩
+
 /-- Classify a modification in the event candidate by its actual address.
     A flag represents one whole atomic word. A payload address represents
     one byte of a possibly wider callback instruction. -/

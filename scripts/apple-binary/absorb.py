@@ -139,6 +139,7 @@ class Machine:
         bits = [z.Select(INPUT, self.i + j) for j in reversed(range(size))]
         v = z.Concat(*bits) if size > 1 else z.ZeroExt(56, bits[0])
         pos = self.spec_pos
+        self.message_shift = 8 * (pos % 8)
         if size == 8:
             self.prove(pos % 8 == 0, "aligned sponge lane")
             val = v
@@ -302,7 +303,9 @@ class Machine:
             elif w == 0xD37D0908:
                 r[8] = 8 * (r[8] % 8)
             elif w & 0xFFE0FC00 == 0x9AC02000:
-                r[d] = r[n] << z.Int2BV(number(r[m]) % 64, 64)
+                shift = number(r[m]) % 64
+                self.prove(shift == self.message_shift, "byte shift in sponge lane")
+                r[d] = r[n] << z.Int2BV(self.message_shift, 64)
             elif w & 0xFFE0FC00 == 0xCA000000:
                 r[d] = r[n] ^ r[m]
             elif w == 0xAA3703E8:

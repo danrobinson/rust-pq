@@ -137,8 +137,10 @@ def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_smal
             t.globals['events'] += ('acquire',)
             flag_word = c.BVV(3,64)
             at = destination(col)
-            for published,release,_,_ in t.globals['publications']:
-                flag_word = c.If(at==published,release,flag_word)
+            flag_addr = at+(0 if n==24 else n)
+            for _,updates,_,_ in t.globals['publications']:
+                for _,_,address,_,written in updates:
+                    flag_word = c.If(flag_addr==address,written,flag_word)
             agrees(t,flag_word,3,'worker selected a previously published cell')
             t.globals['acquired_cell'] = (at,flag_word)
             setattr(t.regs,f'x{w&31}',c.simplify(flag_word))
@@ -239,10 +241,17 @@ def check_arm(env,publication,xmss,geometry=None,shake=False,active=0,group_smal
         require(t.globals['events']==expected,'incomplete worker job')
         agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
         require(len(t.globals['publications'])==expected.count('publish'),'missing initializer return')
-        for ordinal,(at,flag,digest,writes) in enumerate(t.globals['publications']):
+        for ordinal,(at,updates,digest,writes) in enumerate(t.globals['publications']):
             expected_digest = group.value(ordinal) if group else values[ordinal]
             agrees(t,at,destination(ordinal),'returned worker cell')
-            agrees(t,flag,0,'returned worker release')
+            require(len(updates)==2,'wrong number of worker flag updates')
+            for update,(opcode,old,new) in zip(updates,((0xc8ea7e69,3,1),(0xf8e88268,1,0)),strict=True):
+                site,word,address,observed,written = update
+                require(word==opcode and env.image.read(b'__text',site,4)==word.to_bytes(4,'little'),
+                        'worker flag instruction')
+                agrees(t,address,destination(ordinal)+(0 if n==24 else n),'worker flag update address')
+                agrees(t,observed,old,'worker flag read half')
+                agrees(t,written,new,'worker flag write half')
             agrees(t,digest,expected_digest,'returned worker digest')
             require(tuple(site for site,_,_ in writes)==publication.sites,'worker callback instruction order')
             covered = set()

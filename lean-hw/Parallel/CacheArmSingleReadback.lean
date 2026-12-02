@@ -47,7 +47,8 @@ noncomputable def Execution.singleHelper {N : Usize} {out : PhysicalReturn N} {x
     (flags : ∀ i (hi : i < xmss+fors), obs.model.po obs.callerReturn (obs.flag ⟨i,hi⟩))
     (bytes : ∀ i (hi : i < xmss+fors), ∀ k, obs.model.po obs.callerReturn (obs.byte ⟨i,hi⟩ k))
     (flagStore : ∀ i < xmss+fors, ∀ t < (records j).time, let addr := out.flagAddress xmss i
-      FlagStore out xmss fors (fun u => ((trace u).view jobs).erase) t addr 0 →
+      ∀ actor v, log t = .machine actor → (trace t).cells i = .written actor v →
+        (trace (t+1)).cells i = .complete actor v →
         publicationStore p (obs.location addr) (t+1) obs.callerReturn (ns.event g c.src))
     (byteStore : ∀ i < xmss+fors, ∀ k : Fin N.val, ∀ t < (records j).time, let addr := out.payloadByte xmss i k.val
       ∀ a site word v off len, log t = .store a i site word v →
@@ -82,7 +83,8 @@ noncomputable def Execution.singleHelper {N : Usize} {out : PhysicalReturn N} {x
   · intro i hi k
     exact (after _ _).mpr ⟨bytes i hi k,obs.poTrans guardReturn (bytes i hi k)⟩
   · intro i hi t ht location store
-    obtain ⟨modified,w,wm,ord⟩ := flagStore i hi t ht store
+    obtain ⟨actor,v,ev,old,new⟩ := issued.release_of_flag geometry hi store
+    obtain ⟨modified,w,wm,ord⟩ := flagStore i hi t ht actor v ev old new
     obtain ⟨r,rm,loc⟩ := loadFlag i hi
     exact ⟨modified,⟨w,wm,r,rm,loc _ modified⟩,(before _ _).mpr ord⟩
   · intro i hi k t ht addr empty filled

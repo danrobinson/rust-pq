@@ -16,8 +16,8 @@ class FreshPublication:
     domain: tuple
     sites: tuple
     writes: tuple
+    flag_updates: tuple
     returned_tag: object
-    returned_flag: object
     returned_digest: object
 
     def apply(self, env, state, destination, option, expected, old_flag):
@@ -38,7 +38,9 @@ class FreshPublication:
         # Only the option tag changes in the caller frame. Cell effects
         # retain their physical address and instruction order across the call.
         put(state,option,instantiate(self.returned_tag),1)
-        return (destination,instantiate(self.returned_flag),instantiate(self.returned_digest),
+        updates = tuple((pc,word,instantiate(address),instantiate(before),instantiate(after))
+                        for pc,word,address,before,after in self.flag_updates)
+        return (destination,updates,instantiate(self.returned_digest),
                 tuple((site,destination+offset,instantiate(data)) for site,offset,data in self.writes))
 
 
@@ -97,6 +99,7 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
     phase = 'entry'
     writes = []
     store_bytes = []
+    flag_updates = []
     slot = None
     capture = None
     backend_calls = 0
@@ -160,7 +163,7 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
                                         (cell_ptr,option_ptr,stack_ptr,incoming),tuple(initial_constraints),
                                         tuple((site,int.from_bytes(env.image.read(b'__text',site[0],4),'little'))
                                               for site,_,_ in stores),
-                                        tuple(store_bytes),unsigned(s,option,1),unsigned(s,flag),load(s,payload,n))
+                                        tuple(store_bytes),tuple(flag_updates),unsigned(s,option,1),load(s,payload,n))
             return (route_pc,slot-32),contract
         if pc == backend:
             require(phase == 'observed' and fresh and not backend_calls,'unexpected Once backend')
@@ -208,6 +211,7 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
             agrees(s,s.regs.x10,unsigned(s,flag),'CASA compare')
             agrees(s,s.regs.x10,3,'CASA old value')
             agrees(s,s.regs.x9,1,'CASA desired value')
+            flag_updates.append((pc,w,s.regs.x19,unsigned(s,flag),s.regs.x9))
             put(s,flag,s.regs.x9,8)
             phase = 'claimed'
         elif w == 0xf8e88268:
@@ -217,6 +221,7 @@ def verify(env, setter, backend, callback, rebases, stores, fresh):
             agrees(s,unsigned(s,flag),1,'SWPAL old value')
             agrees(s,load(s,payload,n),incoming,'digest before release')
             agrees(s,unsigned(s,capture),0,'consumed callback capture')
+            flag_updates.append((pc,w,s.regs.x19,unsigned(s,flag),s.regs.x8))
             put(s,flag,s.regs.x8,8)
             s.regs.x8 = 1
             phase = 'published'

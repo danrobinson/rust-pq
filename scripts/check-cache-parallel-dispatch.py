@@ -592,7 +592,7 @@ def audit():
         f"ParallelCached.ArmWorkerPath.{name}" for name in ("single_history", "JoinedSlice.no_marks", "JoinedSlice.epoch_memory")
     ])
     facade["audit_theorems"]("Parallel.CacheArmSampleTrace", [
-        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("SampleTrace.samples", "Issued.CellEvents.captured")
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("SampleTrace.samples", "Issued.CellEvents.captured", "Issued.Classified.release_of_flag")
     ])
     facade["audit_theorems"]("Parallel.CacheArmIssuedClock", [
         f"{module}.CachePoolHeap.Replay.MachineFill.Issued.{name}" for name in ("Classified.program", "Classified.opened", "Classified.captured", "Classified.store", "Classified.fetch_store", "Classified.storeAt", "Classified.issued_store", "CapturedValues.sampleValues")
