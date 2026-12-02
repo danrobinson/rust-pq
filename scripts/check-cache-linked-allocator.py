@@ -193,6 +193,15 @@ example (s : State) (start : s.pc={drop}) :
     x,y = blob('left_domain_word',env.n),blob('right_domain_word',env.n)
     domain.add_constraints(x==y,leaf+x==leaf+y)
     bindings.public_return(domain)
+    impossible = env.blank(packed_pc)
+    impossible.add_constraints(x==y,x!=y)
+    try:
+        bindings.public_return(impossible)
+    except ValueError as exc:
+        if 'empty public return domain' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted an unreachable public return')
     domain.add_constraints(leaf[0:0]==0)
     try:
         bindings.public_return(domain)

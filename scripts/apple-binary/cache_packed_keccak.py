@@ -142,12 +142,13 @@ class LaneBindings:
         dependent,independent = [],[]
         for clause in state.solver.constraints:
             (dependent if bound.intersection(clause.variables) else independent).append(clause)
+        require(state.solver.satisfiable(),'empty public return domain')
         if dependent:
             # Native equality/lookup branches can retain a tautology involving
             # a hash. Prove it for every value of every bound result jointly.
             domain = c.Solver()
             domain.add(independent)
-            require(domain.satisfiable() and not domain.satisfiable(extra_constraints=[~c.And(*dependent)]),
+            require(not domain.satisfiable(extra_constraints=[~c.And(*dependent)]),
                     'public return constrained a bound hash result')
         @lru_cache(maxsize=16)
         def definition(name):
