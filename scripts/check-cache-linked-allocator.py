@@ -21,12 +21,20 @@ sys.path.insert(0, str(ROOT / 'scripts/linked-signer'))
 from cell_drop import check_drop, check_installed_pointer, cleanup_sites
 from cell_init import check_init
 from cell_header import check_frame_writes
+from output_reserve import check_reserve
 from cell_allocator import bounds_at_calls, check_call, project_for
 
 
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
+
+    def replace_word(pc, replacement):
+        text, _, offset = image.sections[b'__text']
+        at = offset+pc-text
+        changed = bytearray(image.data)
+        changed[at:at+4] = replacement.to_bytes(4,'little')
+        return Image(bytes(changed))
 
     def symbol(suffix):
         addr, = [addr for name, addr in image.symbols if name.endswith(suffix)]
@@ -38,6 +46,8 @@ def check_image(snapshot):
     drop = symbol(b'___rust_dealloc')
     drop_body = symbol(b'___rdl_dealloc')
     malloc = import_address(image, snapshot, '_malloc')
+    memcpy = import_address(image, snapshot, '_memcpy')
+    realloc = import_address(image, snapshot, '_realloc')
     free = import_address(image, snapshot, '_free')
     # The comparison branches to the aligned-allocation fallback beyond the malloc path.
     fallback = body + 24
@@ -59,6 +69,7 @@ example (s : State) (start : s.pc={drop}) :
 '''
     subprocess.run(['lake','env','lean','--stdin'],input=proof,text=True,cwd=ROOT/'lean-hw',check=True)
     found = set()
+    checked_reserves = set()
     project = project_for(image)
     error, = {a for n,a in image.symbols if b"7raw_vec12handle_error" in n and n.startswith(b"__RNv")}
     for name, _ in image.symbols:
@@ -75,12 +86,8 @@ example (s : State) (start : s.pc={drop}) :
                 check_call(project, image, pc, width, malloc, error, entry, limit)
                 if not found and pc == sites[0]:
                     # MOV w1,4 still selects malloc, but breaks the Rust allocation layout.
-                    text, _, offset = image.sections[b'__text']
-                    at = offset + pc - 4 - text
-                    changed = bytearray(image.data)
                     require(word(image,pc-4)==0x52800101, 'unexpected alignment instruction')
-                    changed[at:at+4] = (0x52800081).to_bytes(4,'little')
-                    mutant = Image(bytes(changed))
+                    mutant = replace_word(pc-4,0x52800081)
                     try:
                         check_call(project_for(mutant),mutant,pc,width,malloc,error,entry,limit)
                     except ValueError as exc:
@@ -88,19 +95,37 @@ example (s : State) (start : s.pc={drop}) :
                             raise
                     else:
                         raise ValueError('cell allocator accepted a changed Rust alignment')
+            reserve, = {a for n,a in image.symbols if b"7reserve21do_reserve_and_handle" in n
+                         and n.startswith(b"__RIN") and any(
+                             w>>26==37 and branch(start+4*i,w)==a for i,w in enumerate(words))}
+            if reserve not in checked_reserves:
+                check_reserve(project,reserve,malloc,realloc,error)
+                if not checked_reserves:
+                    # Replace the returned pointer by the new capacity in the header pair.
+                    name, = [n for n,a in image.symbols if a==reserve]
+                    _,body_words = image.function(name,b'')
+                    slot, = [j for j,w in enumerate(body_words) if w==0xa9002293]
+                    mutant = replace_word(reserve+4*slot,0xa9004e93)
+                    try:
+                        check_reserve(project_for(mutant),reserve,malloc,realloc,error)
+                    except ValueError as exc:
+                        if 'reserve returned the wrong vector' not in str(exc):
+                            raise
+                    else:
+                        raise ValueError('reserve accepted a capacity stored as a pointer')
+                checked_reserves.add(reserve)
+            init_stores = set()
             for allocation,cleanup in zip(reversed(sites),cleanup_sites(start, words, drop),strict=True):
                 check_installed_pointer(start, words, allocation, cleanup[3])
-                installed = check_init(project, image, allocation, width, cleanup[3])
-                check_frame_writes(image, start, 4*len(words), installed, cleanup[0], cleanup[3])
+                installed, stores = check_init(project, image, allocation, width, cleanup[3])
+                init_stores.update(stores)
+                check_frame_writes(image,start,4*len(words),installed,cleanup[0],cleanup[3],
+                                   project,width,reserve,calls[4],malloc,memcpy,init_stores)
                 if not found and allocation==sites[0]:
                     # Move the third bulk flag store eight bytes beyond its cell flag.
                     store, = [at for at in range(allocation+4,allocation+200,4)
                               if word(image,at)==0xf900014b]
-                    text, _, offset = image.sections[b'__text']
-                    at = offset+store-text
-                    changed = bytearray(image.data)
-                    changed[at:at+4] = (0xf900054b).to_bytes(4,'little')
-                    mutant = Image(bytes(changed))
+                    mutant = replace_word(store,0xf900054b)
                     try:
                         check_init(project_for(mutant),mutant,allocation,width,cleanup[3])
                     except ValueError as exc:
@@ -108,10 +133,27 @@ example (s : State) (start : s.pc={drop}) :
                             raise
                     else:
                         raise ValueError('cell initializer accepted a displaced flag store')
+                if not found and allocation==sites[1]:
+                    # Remove the used length from the destination passed to memcpy.
+                    copies = [start+4*i for i,w in enumerate(words) if w>>26==37
+                              and branch(start+4*i,w)==memcpy and installed<start+4*i<cleanup[0]]
+                    copy, = copies
+                    add = word(image,copy-12)
+                    require(add & 0xffe0fc1f==0x8b000000,'unexpected signature memcpy destination')
+                    mov = 0xaa0003e0 | ((add>>5 & 31)<<16)
+                    mutant = replace_word(copy-12,mov)
+                    try:
+                        check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
+                                           project_for(mutant),width,reserve,calls[4],malloc,memcpy,init_stores)
+                    except ValueError as exc:
+                        if 'signature memcpy escaped its allocation' not in str(exc):
+                            raise
+                    else:
+                        raise ValueError('signature memcpy accepted the wrong destination')
                 check_drop(project, image, cleanup, width, drop, free)
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
-    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations, initializer loops and cleanups in six cached callers')
+    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations, initializer loops and cleanups, including caller stores and signature Vec growth in six cached callers')
 
 
 def main():
@@ -128,7 +170,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleCellDrop','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleCellHeader','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

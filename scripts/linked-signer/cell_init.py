@@ -135,13 +135,25 @@ def check_init(project, image, alloc, width, header):
     st = project.factory.blank_state(addr=end,add_options={
         angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,
         angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
-    sp = 0x70000000
+    sp = c.BVS('header_sp',64)
+    scratch = 0x70000000
     st.regs.sp,st.regs.x0,st.regs.x8 = sp,base,n
     setattr(st.regs,reg,n)
 
+    def header_write(s):
+        offset = c.simplify(s.inspect.mem_write_address-sp-header)
+        # One STP also zeros the adjacent field after length.
+        require(offset.concrete and offset.concrete_value+s.inspect.mem_write_length<=32,
+                'initializer header write escaped its stack fields')
+        s.inspect.mem_write_address = c.BVV(scratch+offset.concrete_value,64)
+    st.inspect.b('mem_write',when=angr.BP_BEFORE,action=header_write)
+
     def installed(s):
-        fields = [s.memory.load(sp+header+i,8,endness='Iend_LE') for i in (0,8,16)]
-        prove(s,c.And(s.regs.sp==sp,fields[0]==n,fields[1]==base,fields[2]==n),
-              'initializer installed the wrong capacity, pointer, or length')
+        conditions = [s.regs.sp==sp]
+        for field,value in enumerate((n,base,n)):
+            for byte in range(8):
+                stored = s.memory.load(scratch+8*field+byte,1)
+                conditions.append(stored==value[8*byte+7:8*byte])
+        prove(s,c.And(*conditions),'initializer installed the wrong capacity, pointer, or length')
     walk(project,st,{header_last+4:installed},5)
-    return header_last+4
+    return header_last+4, {quad+4*j for j in range(4)} | {tail}
