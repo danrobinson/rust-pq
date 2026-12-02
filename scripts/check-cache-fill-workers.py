@@ -79,6 +79,45 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
     arms["audit_proofs"](scratch / "WorkerSha2Writes.lean", code, names, [], facade["run"], tools["LEAN"])
 
 
+def range_sequence(name, params, body, loop_params, cell, templates):
+    """Factor the lane or height action out of one extracted range iteration."""
+    pattern = (r"  let \(o, iter1\) ←\s+core.iter.range.IteratorRange.next core.iter.range.Step(U32|Usize) iter\n"
+               r"  match o with\n  \| none => ok \(done (p|\(\))\)\n  \| some (\w+) =>\n"
+               r"(.*?)    ok \(cont iter1\)\s*")
+    word, finish, index, action = re.fullmatch(pattern, body, re.S).groups()
+    loop = name.removesuffix(".body")
+    signature = params.replace(cell, "ParallelWorkerCells.Ref H")
+    params, count = re.subn(r"\(iter : core.ops.range.Range Std\.\w+\)", f"({index} : {word})", params.replace(cell, "Cell"))
+    if count != 1:
+        raise ValueError(f"unexpected iterator signature for {name}")
+    one = f"{loop}_action"
+    args = re.findall(r"\(([a-z_]+) :", params)
+    loopargs = re.findall(r"\(([a-z_]+) :", loop_params)
+    if args[-1] != index:
+        raise ValueError(f"unexpected lane argument position for {name}")
+    code = (f"def {one} {{Cell M : Type → Type}} {{Counter : Type}} [Monad M] [MonadLiftT Result M] "
+            f"(ops : FillOps Cell Counter M) {params} : M Unit := do\n{action}    ok ()")
+    proof = (templates / "FillRangeProof.lean.in").read_text()
+    fields = {"BODY": name, "LOOP": loop, "SIGNATURE": signature, "WORD": word, "FINISH": finish,
+              "LOOPARGS": " ".join(loopargs), "ACTARGS": " ".join(args[:-1]), "ACTION": one}
+    for key, value in fields.items():
+        proof = proof.replace("@" + key + "@", value)
+    if not re.search(r"\((?:vals|secs) : Array \(Array Std\.U8 N\)", params):
+        return [code, proof]
+    width = re.search(r"Array \(Array Std\.U8 N\) (\d+#usize)", params)[1]
+    auth = "(height :" in params or "(h :" in params
+    packed = (templates / "FillPackedLane.lean.in").read_text()
+    fields = {"NAME": loop, "WIDTH": width, "HEIGHT": "(height : U32)" if auth else "",
+              "HEIGHTARG": "height" if auth else "", "COL": "+1+height.val" if auth else "",
+              "MESSAGE": re.search(r'toStr "(unique FORS [^"]*slot)"', action)[1],
+              "EXTRA": "plus,offset,off," if auth else "",
+              "OFFSET": ("obtain ⟨start,slot,plus,offset,off⟩ := WorkerRanges.auth_offset base height "
+                         "(by simpa [b,t] using room)") if auth else ""}
+    for key, value in fields.items():
+        packed = packed.replace("@" + key + "@", value)
+    return [code, proof, packed]
+
+
 def fill_effects(funs, stem, fetch, templates):
     """Parameterize only the shared operations and loop driver, checking the complete specialization."""
     cell = "std.sync.once_lock.OnceLock"
@@ -94,6 +133,8 @@ def fill_effects(funs, stem, fetch, templates):
         raise ValueError(f"missing extracted fill definitions for {stem}")
     sibling = re.compile(re.escape(stem) + r"\.(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
                          + r")(?![\w.])")
+    ranges = []
+    signatures = {name: params for name, params, _, _ in declarations}
     for name, params, result, body in declarations:
         signature = re.sub(counter_pattern, "Counter", params).replace(cell, "Cell")
         body = sibling.sub(lambda match: "program." + match[1] + " ops", body)
@@ -101,6 +142,8 @@ def fill_effects(funs, stem, fetch, templates):
         body = re.sub(r"^  loop$", "  ops.runLoop", body, flags=re.M)
         code.append(f"def program.{name} {{Cell M : Type → Type}} {{Counter : Type}} [Monad M] [MonadLiftT Result M] "
                     f"(ops : FillOps Cell Counter M)\n{signature} :\n  M {result}\n  := do\n{body}")
+        if name.startswith("fill_worker_loop0_loop") and name.endswith(".body"):
+            ranges.extend(range_sequence(name, params, body, signatures[name.removesuffix(".body")], cell, templates))
     name, params, _, _ = next(item for item in declarations if item[0] == "fill_worker")
     args = " ".join(re.findall(r"\(([a-z_]+) :", params))
     code.append(f"theorem complete_extraction {params} : program.{name} extractedFillOps {args} = "
@@ -114,7 +157,7 @@ def fill_effects(funs, stem, fetch, templates):
     if sha2:
         proofs += (templates / "FillScheduledFors.lean.in").read_text()
     code.append(proofs.replace("@PARAMS@", runtime).replace("@ARGS@", args))
-    return [*code, f"end {stem}.Effects"]
+    return [*code, *ranges, f"end {stem}.Effects"]
 
 
 def check_worker_proofs(scratch):
@@ -124,7 +167,8 @@ def check_worker_proofs(scratch):
     types = (scratch / "TypesExternal_Template.lean").read_text()
     externals = (scratch / "FunsExternal_Template.lean").read_text()
     code = ["import Parallel.WorkerInterleave", "open Aeneas Aeneas.Std Result ControlFlow Error",
-            "set_option linter.unusedVariables false", "noncomputable section", types[types.index("/--"):],
+            "set_option linter.unusedVariables false", "noncomputable section",
+            (Path(__file__).parent / "cache-proof/FillRange.lean.in").read_text(), types[types.index("/--"):],
             f"namespace {ns}", parser["body"](scratch / "Types.lean", ns), f"end {ns}",
             externals[externals.index("open CacheopsRust"):], f"namespace {ns}"]
     for item in parser["declarations"](funs):
@@ -168,6 +212,15 @@ def check_worker_proofs(scratch):
                           "after_claim_exit", "iteration_exit", "xmss_write")]
     names.extend(f"{ns}.cache.sha2_ops.sign_parallel.{name}" for name in
                  ("fors_node_write", "Effects.scheduled_fors_node", "Effects.fors_node_two_steps"))
+    names.extend(f"{ns}.{stem}.Effects.{loop}_sequence" for stem, loop in re.findall(
+        r"^def (cache\.\w+_ops\.sign_parallel)\.(fill_worker_loop0_loop[\w]+)\.body\b", funs, re.M))
+    packed = [match[1] for item in code if (match := re.match(r"theorem (fill_worker_loop\w+_publication)\b", item))]
+    expected = 3 if "cache.shake_ops.simd.fors_group_level p" in funs else 0
+    if len(packed) != expected:
+        raise ValueError(f"expected {expected} packed FORS publication proofs, generated {len(packed)}")
+    names.extend(f"{ns}.cache.shake_ops.sign_parallel.Effects.{name}" for name in packed)
+    names.extend(f"{ns}.cache.shake_ops.sign_parallel.Effects.{name.removesuffix('_publication')}_column"
+                 for name in packed)
     external = [fetch, "std.sync.once_lock.OnceLock.set", "fors.fors_node", "fors.fors_sk_gen", "xmss.xmss_node",
                 "cache.shake_ops.xmss_node", "cache.shake_ops.fors_node_portable", "cache.shake_ops.fors_sk_gen",
                 "cache.shake_ops.simd.available", "cache.shake_ops.simd.fors_group_level",

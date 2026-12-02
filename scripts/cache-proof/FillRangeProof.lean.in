@@ -1,0 +1,20 @@
+theorem @LOOP@_sequence {H : Type} @SIGNATURE@ :
+    ∃ lanes : List @WORD@, lanes.map UScalar.val = List.range' iter.start.val (iter.end.val-iter.start.val) ∧
+      program.@LOOP@ concurrentFillOps @LOOPARGS@ =
+        WorkerRanges.actions (@ACTION@ concurrentFillOps @ACTARGS@) @FINISH@ lanes := by
+  unfold program.@LOOP@
+  apply WorkerRanges.finite_lanes (core.iter.range.IteratorRange.next core.iter.range.Step@WORD@)
+  · intro it live
+    obtain ⟨⟨_,nxt⟩,advance,rfl,inc,ends⟩ := WorkerRanges.exists_ok
+      (core.iter.range.IteratorRange.next_@WORD@_some_spec it live)
+    exact ⟨nxt,advance,inc,congrArg UScalar.val ends⟩
+  · intro it stopped
+    obtain ⟨⟨_,nxt⟩,advance,rfl,_⟩ := WorkerRanges.exists_ok
+      (core.iter.range.IteratorRange.next_@WORD@_none_spec it stopped)
+    exact ⟨nxt,advance⟩
+  · intro it
+    unfold program.@BODY@ @ACTION@
+    congr 1
+    funext pair
+    rcases pair with ⟨opt,nxt⟩
+    cases opt <;> simp [concurrentFillOps,Bind.bind,reassoc,itree_ret_bind]

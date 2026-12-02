@@ -1,0 +1,63 @@
+namespace WorkerRanges
+open Aeneas Aeneas.Std Result ControlFlow ParallelWorkerInterleave Aeneas.Data.Coinductive
+
+def actions {H T A : Type} (one : T → Program H Unit) (finish : A) : List T → Program H A
+  | [] => pure finish
+  | first::rest => one first >>= fun _ => actions one finish rest
+
+theorem actions_congr {H T A : Type} {a b : T → Program H Unit} (finish : A) (xs : List T)
+    (same : ∀ i ∈ xs, a i = b i) : actions a finish xs = actions b finish xs := by
+  induction xs with
+  | nil => rfl
+  | cons i tail ih =>
+    simp only [actions,same i (by simp),ih (fun j inside => same j (List.mem_cons_of_mem i inside))]
+
+theorem exists_ok {α} {m : Result α} {p : α → Prop} (h : WP.spec m p) :
+    ∃ x, m = ok x ∧ p x := by cases m <;> simp_all
+
+theorem reassoc {H A B C : Type} (x : Program H A) (f : A → Program H B) (g : B → Program H C) :
+    (ITree.bind x f).bind g = x.bind (fun a => (f a).bind g) := bind_assoc x f g
+
+theorem finite_lanes {H A : Type} {ty : UScalarTy}
+    (advanceRange : core.ops.range.Range (UScalar ty) → Result (Option (UScalar ty) × core.ops.range.Range (UScalar ty)))
+    (moreSpec : ∀ (it : core.ops.range.Range (UScalar ty)), it.start.val < it.end.val → ∃ nxt, advanceRange it = ok (some it.start,nxt) ∧
+      nxt.start.val = it.start.val+1 ∧ nxt.end.val = it.end.val)
+    (stopSpec : ∀ (it : core.ops.range.Range (UScalar ty)), it.end.val ≤ it.start.val → ∃ nxt, advanceRange it = ok (none,nxt))
+    (one : UScalar ty → Program H Unit) (finish : A)
+    (body : core.ops.range.Range (UScalar ty) → Program H (ControlFlow (core.ops.range.Range (UScalar ty)) A))
+    (iteration : ∀ it, body it = (do
+      let (o,nxt) ← liftM (advanceRange it)
+      match o with
+      | none => pure (done finish)
+      | some lane => do one lane; pure (cont nxt)))
+    (it : core.ops.range.Range (UScalar ty)) :
+    ∃ lanes, lanes.map UScalar.val = List.range' it.start.val (it.end.val-it.start.val) ∧
+      runLoop body it = actions one finish lanes := by
+  rw [runLoop_unfold, iteration]
+  by_cases more : it.start.val < it.end.val
+  · obtain ⟨nxt,advance,inc,ends⟩ := moreSpec it more
+    obtain ⟨lanes,indices,tail⟩ := finite_lanes advanceRange moreSpec stopSpec one finish body iteration nxt
+    refine ⟨it.start :: lanes,?_,?_⟩
+    · have count : it.end.val-it.start.val = (nxt.end.val-nxt.start.val)+1 := by rw [ends,inc]; omega
+      rw [count,List.range'_succ,List.map_cons,indices,inc]
+    · simp [advance,reassoc,actions,tail,Bind.bind,itree_ret_bind]
+  · obtain ⟨nxt,advance⟩ := stopSpec it (by omega)
+    refine ⟨[],by simp [Nat.sub_eq_zero_of_le (by omega : it.end.val ≤ it.start.val)],?_⟩
+    simp [advance,actions,Bind.bind,itree_ret_bind]
+termination_by it.end.val-it.start.val
+decreasing_by rw [ends,inc]; omega
+
+theorem auth_offset (base : Usize) (height : U32) (room : base.val+1+height.val ≤ UScalar.max .Usize) :
+    ∃ start slot : Usize, base+1#usize = ok start ∧ start+(UScalar.cast .Usize height) = ok slot ∧
+      slot.val = base.val+1+height.val := by
+  have cast : (UScalar.cast .Usize height).val = height.val := by
+    rw [UScalar.cast_val_eq]
+    apply Nat.mod_eq_of_lt
+    change height.val < 2^System.Platform.numBits
+    rcases System.Platform.numBits_eq with bits|bits <;> rw [bits] <;> scalar_tac
+  obtain ⟨start,plus,one⟩ := exists_ok (@UScalar.add_spec .Usize base 1#usize (by simp;omega))
+  obtain ⟨slot,offset,off⟩ := exists_ok
+    (@UScalar.add_spec .Usize start (UScalar.cast .Usize height) (by simp [one,cast];omega))
+  exact ⟨start,slot,plus,offset,by simp [off,one,cast]⟩
+
+end WorkerRanges

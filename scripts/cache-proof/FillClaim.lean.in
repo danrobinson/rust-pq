@@ -43,8 +43,7 @@ theorem scheduled_exhaustion {H : Type} @PARAMS@ (h : H) (left right : List (Pro
     exact List.getElem?_eq_none outside
   simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,Bind.bind,itree_ret_bind]
 
-private theorem reassoc {H A B C : Type} (x : Program H A) (f : A → Program H B) (g : B → Program H C) :
-    (ITree.bind x f).bind g = x.bind (fun a => (f a).bind g) := bind_assoc x f g
+open WorkerRanges (reassoc)
 
 theorem scheduled_set {H : Type} {N : Usize} (cell : ParallelWorkerCells.Ref H (Array U8 N))
     (v : Array U8 N) (message : Str) (worker : Program H Unit) (h : H) (left right : List (Program H Unit)) :
