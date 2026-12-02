@@ -89,6 +89,7 @@ class ImageEnv:
     def __init__(self, path, image, n):
         self.path, self.image, self.n = path, image, n
         self.fors_child_calls = {}
+        self.shake_absorbs = {}
         self.fors_frames = {}
         self.wots_driver_layouts = {}
         self.wots_recovery_layouts = {}

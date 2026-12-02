@@ -796,35 +796,62 @@ def batch_signer_geometry(snapshot,width):
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
 
 
-def concrete_keccak(env,root):
+def concrete_keccak(env,root,substitutions=None):
     from cache_packed_keccak import permute_lane
     from wots_chains import c
     from functools import lru_cache
     defs = env.packed_lanes.definitions
     @lru_cache(maxsize=None)
     def evaluate(name):
+        if name in env.shake_absorbs:
+            call = env.shake_absorbs[name]
+            lanes = expand(call.before)
+            pos,size = expand(call.cursor),expand(call.length)
+            require(pos.concrete and size.concrete,'uninstantiated SHAKE slice length')
+            cursor,length = pos.concrete_value,size.concrete_value
+            offset = 0
+            while offset<length:
+                width = min(136-cursor,length-offset)
+                data = call.source.memory.load(call.address+offset,width,endness='Iend_BE')
+                lanes ^= data.zero_extend(8*(200-width)) << (8*(200-cursor-width))
+                cursor += width
+                offset += width
+                if cursor==136:
+                    lanes,cursor = permute_lane(lanes),0
+            return lanes
         _,source = defs[name]
         value = expand(source)
         require(value.concrete,'unresolved input to concrete Keccak permutation')
         return permute_lane(value)
     def expand(expr):
-        return c.replace_dict(expr,{defs[v][0].hash():evaluate(v) for v in expr.variables})
+        if substitutions:
+            expr = c.replace_dict(expr,substitutions)
+        def symbol(v):
+            return env.shake_absorbs[v].result if v in env.shake_absorbs else defs[v][0]
+        return c.replace_dict(expr,{symbol(v).hash():evaluate(v) for v in expr.variables})
     return expand(root)
 
 
 def check_shake_message_vector(env,m):
     from cache_public_digest import verify as check_digest
+    from wots_chains import c
     n = env.n
     keys = tuple(bytes(range(offset,offset+n)) for offset in (0,32,64,96))
-    for ctx,msg in ((b'',b''),(b'context',bytes(range(127)))):
+    def check(outputs,ctx,msg,substitutions=None):
         framed = bytes((0,len(ctx)))+ctx+msg
         r = hashlib.shake_256(keys[0]+keys[1]+framed).digest(n)
         h = hashlib.shake_256(r+keys[2]+keys[3]+framed).digest(m)
-        outputs = check_digest(env,True,m,inputs=(*keys,ctx,msg))
         for expr,expected in zip(outputs,(r,h)):
-            actual = concrete_keccak(env,expr)
+            actual = concrete_keccak(env,expr,substitutions)
             require(actual.concrete and actual.concrete_value==int.from_bytes(expected,'big'),
                     'public SHAKE digest disagrees with hashlib')
+    for ctx,msg in ((b'',b''),(b'context',bytes(range(127)))):
+        check(check_digest(env,True,m,inputs=(*keys,ctx,msg)),ctx,msg)
+    ctx,msg = bytes(range(255)),bytes(range(251))*3
+    cc,mc = c.BVS('vector_context_length',8),c.BVS('vector_message_length',64)
+    outputs = check_digest(env,True,m,inputs=(*keys,ctx,msg),slice_lengths=(cc.zero_extend(56),mc))
+    for a,b in ((0,0),(1,135),(135,136),(136,137),(255,len(msg))):
+        check(outputs,ctx[:a],msg[:b],{cc.hash():c.BVV(a,8),mc.hash():c.BVV(b,64)})
 
 
 def check_xmss_root_vector(env):

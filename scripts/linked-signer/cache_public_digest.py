@@ -1,8 +1,19 @@
 """Verify public cached signing's SHAKE transcript and both SHA-2 message routes."""
+from dataclasses import dataclass
 from wots_chains import KEY,RESULT,STACK,agrees,angr,blob,c,integer,load,put,require,return_call,unsigned,wrbytes
 
 
-def verify(env,shake,m,*,inputs=None):
+@dataclass(frozen=True)
+class SliceAbsorb:
+    result: object
+    before: object
+    cursor: object
+    source: object
+    address: int
+    length: object
+
+
+def verify(env,shake,m,*,inputs=None,slice_lengths=None):
     n = env.n
     stem = b'5cache9shake_ops' if shake else b'5cache8sha2_ops'
     pc,_ = env.fun(f'11pure_digestKj{n:x}_EB6_'.encode(),stem)
@@ -17,7 +28,7 @@ def verify(env,shake,m,*,inputs=None):
         fields = tuple(inputs)
         require(len(fields)==6 and all(len(v)==n for v in fields[:4]) and len(fields[4])<=255,
                 'invalid concrete SHAKE transcript')
-        ctx_len,msg_len = [c.BVV(len(v),64) for v in fields[4:]]
+        ctx_len,msg_len = slice_lengths or tuple(c.BVV(len(v),64) for v in fields[4:])
         for at,data in zip((prf,rnd,seed,root,ctx,msg),fields):
             if data:
                 wrbytes(s,at,c.BVV(data))
@@ -47,6 +58,8 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
     result,resume = integer(s,s.regs.x8),integer(s,s.regs.lr)
     msg_len = s.memory.load(stack,8,endness='Iend_LE')
     total = 2+ctx_len+msg_len
+    # Both SHAKE transcripts borrow the same immutable context and message.
+    source = s.copy() if shake else None
     if not shake:
         from cache_sha2_randomizer import LiveRandomizer
         hmac = LiveRandomizer(env,s,prf,rnd,ctx,ctx_len,msg,msg_len)
@@ -186,9 +199,9 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
             pos = (count%136)[7:0].zero_extend(56)
             st.globals['absorbed_bytes'] = count
             previous_cursor = st.globals['cursor'] if chunk else c.BVV(0,64)
+            previous = st.globals['sponge'].get_bytes(0,200) if chunk else c.BVV(0,1600)
             if length.concrete and length.concrete_value<136 and previous_cursor.concrete:
                 from cache_fors_recover import absorb_field
-                previous = st.globals['sponge'].get_bytes(0,200) if chunk else c.BVV(0,1600)
                 offset = previous_cursor.concrete_value
                 src = integer(st,st.regs.x1)
                 for ev,bp in st.globals['digest_guards']:
@@ -203,6 +216,10 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
                 todo.append((st,i+1))
                 continue
             lanes = blob('absorbed_keccak_lanes',200)
+            require(field in ('msg','ctx'),'unexpected variable-length SHAKE absorb')
+            symbol, = lanes.variables
+            env.shake_absorbs[symbol] = SliceAbsorb(lanes,previous,previous_cursor,source,
+                                                    integer(st,st.regs.x1),length)
             value = c.Concat(lanes,pos.reversed)
             st.globals['cursor'] = pos
             wrbytes(st,p,value)

@@ -39,6 +39,8 @@ class PublicCall:
                 if shake_fors_count:
                     require(all(not (clause.variables & env.fors_child_calls.keys()) for clause in t.solver.constraints),
                             'public return constrained a recursive FORS result')
+                    require(all(not (clause.variables & env.shake_absorbs.keys()) for clause in t.solver.constraints),
+                            'public return constrained a streaming SHAKE result')
                 instantiate = env.packed_lanes.public_return(t) if shake_fors_count else None
                 offset = 0
                 for position,part in enumerate(parts):
