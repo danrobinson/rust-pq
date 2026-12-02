@@ -91,8 +91,8 @@ def check_layout(env,sha,pc,words,mixed,stack,resume,state,sk,addr,digits,sig):
         if ev=='mem_read':
             ranges.extend(((state,state+32),(addr,addr+28),(const,const+extent),(sk,sk+n)))
         require(any(a<=at and at+k<=b for a,b in ranges),'signing gather escaped live objects')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e)))
+              for ev in ('mem_read','mem_write')]
     domain = tuple(s.solver.constraints)
     hot = pc+4*(290 if n==32 else 292)
     entry = None
@@ -150,6 +150,19 @@ def check_layout(env,sha,pc,words,mixed,stack,resume,state,sk,addr,digits,sig):
         agrees(s,buf,c.Concat(*(w.reversed for w in secret.chop(32))),'native signing PRF key')
         agrees(s,load(s,fp-0xd8+4*j,4).reversed,1+ds[j],'initial signing remaining work')
         agrees(s,load(s,fp-0xc4+j,1),1,'initial signing PRF flag')
+
+    # Execute the first kernel with the caller's constructed address heads,
+    # physical lane arrays and seed state, then check its returned PRF bytes.
+    from cache_wots_rounds import verify as verify_rounds
+    for event,bp in guards:
+        s.inspect.remove_breakpoint(event,bp=bp)
+    returned,values = verify_rounds(env,env.path,1,True,caller=s,circuit=sha)
+    for idx,value in zip(ids,values):
+        message = c.Concat(prefix,idx[15:0],c.BVV(0,32),secret)
+        used = 22+n
+        padding = b'\x80'+bytes(61-used)+((64+used)*8).to_bytes(2,'big')
+        expected = c.Concat(*sha.block(initial,c.Concat(message,c.BVV(padding)))).get_bytes(0,n)
+        agrees(returned,value,expected,'first fused signing PRF digest')
 
     require(entry is not None,'missing recurrent signing dispatch')
     prefix = c.Concat(layer[7:0],tree,c.BVV(0,8),kp,c.BVV(0,16))
