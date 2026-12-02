@@ -1,0 +1,11 @@
+import Parallel.CacheSha2Writes
+
+open Aeneas Aeneas.Std Result ControlFlow CacheopsRust
+namespace WorkerSource
+
+class Publications where
+  Cell : Type → Type
+  set : {T : Type} → Cell T → T → Result (core.result.Result Unit T)
+
+variable [pub : Publications]
+abbrev std.sync.once_lock.OnceLock := pub.Cell

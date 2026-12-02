@@ -35,3 +35,5 @@ uv run --script scripts/check-parallel-proof.py
 ```
 
 The driver builds the Lean modules, audits theorem axioms, checks the source bindings, runs the symbolic executions and checks the x86 permutation assembly.
+
+For SHA-2, the replay instantiates the three node and secret calls with the verified implementations. For each valid XMSS ticket, Lean identifies the value and destination of the FIPS authentication node. For a direct FORS ticket it identifies the specified node at the supplied slot. For a small FORS ticket it proves that the complete extracted loop submits the tree secret followed by the selected authentication rows in ascending height order, including a zero-height cutoff. The equations quantify over the slot implementation and preserve the result of checked indexing and publication. They describe each worker's computation under that interface. Concurrent visibility and readback still require the pool and memory assumptions above. [Extracted SHA-2 write proofs](../../scripts/cache-proof/FillSha2Writes.lean.in)

@@ -49,6 +49,36 @@ def lift_workers(crate):
     path.write_text(source)
 
 
+def check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix):
+    """Interpret the extracted post-claim computation with the verified SHA-2 nodes."""
+    templates = Path(__file__).parent / "cache-proof"
+    code = [(templates / "FillSha2Bindings.lean.in").read_text()]
+    bindings = {
+        "std.sync.once_lock.OnceLock.set": "@pub.set T",
+        "fors.fors_node": "fun sk i h seed a => slhdsa.fors.fors_node sk i h (toSlhSeed seed) (toSlhAdrs a)",
+        "fors.fors_sk_gen": "fun sk seed a i => slhdsa.fors.fors_sk_gen sk (toSlhSeed seed) (toSlhAdrs a) i",
+        "xmss.xmss_node": "fun sk i h seed a => slhdsa.xmss.xmss_node sk i h (toSlhSeed seed) (toSlhAdrs a)",
+    }
+    for name, implementation in bindings.items():
+        signature = re.search(r"^axiom " + re.escape(name) + r"\s(.*?)(?=\n\n)", externals, re.M | re.S)[1]
+        code.append(f"abbrev {name} {signature} := {implementation}")
+    job = re.search(r"inductive " + re.escape(stem) + r"\.Job where.*?(?=\n/--)",
+                    (scratch / "Types.lean").read_text(), re.S)[0]
+    code.append(job)
+    for name in ("fill_worker_loop0_loop0.body", "fill_worker_loop0_loop0"):
+        code.append(re.search(r"\bdef " + re.escape(f"{stem}.{name}") + r"\s.*?(?=\n/--)", funs, re.S)[0])
+    signature, count = re.subn(r"\(next : .*?\)\) \(jobs :", "(id : Std.Usize) (jobs :",
+                               step_signature, count=1, flags=re.S)
+    if count != 1:
+        raise ValueError("missing SHA-2 worker atomic argument")
+    code.append(f"def {stem}.afterClaim {signature} :\n  Result {result.strip()} := do\n"
+                + "  let s := alloc.vec.Vec.deref jobs" + suffix)
+    code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
+                 f"end {stem}", "end WorkerSource"])
+    names = [f"WorkerSource.{stem}.{name}" for name in ("small_writes", "xmss_writes", "fors_node_writes")]
+    arms["audit_proofs"](scratch / "WorkerSha2Writes.lean", code, names, [], facade["run"], tools["LEAN"])
+
+
 def check_worker_proofs(scratch):
     parser = facade["common"]
     ns = "CacheopsRust"
@@ -85,6 +115,7 @@ def check_worker_proofs(scratch):
         proof = (templates / "FillWorker.lean.in").read_text()
         if family == "sha2":
             proof += (templates / "FillForsNode.lean.in").read_text()
+            check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix)
         code.append(proof.format(stem=stem, signature=signature, step_signature=step_signature,
                                  result=result.strip(), suffix=suffix.rstrip(), fetch=fetch, step_args=step_args,
                                  captures=", ".join(names), arguments=" ".join(names),
