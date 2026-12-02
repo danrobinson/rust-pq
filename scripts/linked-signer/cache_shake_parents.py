@@ -82,7 +82,9 @@ def verify(env,count,zero,*,caller=None):
                 adr = c.Concat(layer,c.BVV(0,32),tree,c.BVV(2,32),c.BVV(0,32),height,(base+idx)[31:0])
                 lanes.append(padded(c.Concat(seed,adr,children[2*idx],children[2*idx+1])))
             p = integer(s,s.regs.x0)
-            agrees(s,load(s,p,1600),matrix(lanes),'XMSS packed parent permutation input')
+            packed = matrix(lanes)
+            for offset in range(0,1600,8):
+                agrees(s,load(s,p+offset,8),packed.get_bytes(offset,8),'XMSS packed parent permutation word')
             top = integer(s,s.regs.sp)
             retire_frame(s,env.packed_lanes.frame(top,p),top)
             hashes = [env.packed_lanes.apply(lane) for lane in lanes]

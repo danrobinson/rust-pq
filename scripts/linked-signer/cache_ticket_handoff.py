@@ -103,6 +103,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                       c.Or(s.regs.x0==2,spawned==1))
     require(s.solver.satisfiable(),'unreachable one-helper dispatch')
     slots,arc = KEY+0x680000,KEY+0x681000
+    s.globals['pool_storage'] = ((slots,slots+8),(arc,arc+132),(pool-16,pool+136),
+                                 (STACK-2*65536,STACK+65536))
     for addr,value,width in ((pool+128,0,8),(pool-16,0,8),(pool-8,spawned,8),(pool+16,slot_count,8),
                              (pool+8,slots,8),(slots,arc,8),(pool+120,0,1),(arc+128,0,4)):
         put(s,addr,value,width)
@@ -116,6 +118,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         length = st.inspect.mem_write_length
         size = st.inspect.mem_write_expr.size()//8 if length is None else integer(st,length)
         if st.globals['in_dispatch'] and (at,size) in shared:
+            return
+        if any(base<=at and at+size<=base+length for base,length in st.globals.get('xmss_temporaries',())):
             return
         require(integer(st,st.regs.sp)<=at and at+size<=st.globals['stack_top'],
                 'handoff wrote outside the active stack or pool record')
@@ -448,7 +452,17 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
             seen.append(c.And(*t.solver.constraints))
             variant = targets[t.addr]
             t.inspect.remove_breakpoint('mem_read',bp=row_guard)
-            if variant==0 or family==b'8sha2_ops':
+            if variant==0 and family==b'9shake_ops' and not ticket.concrete:
+                params = integer(t,unsigned(t,closure+6*8))
+                hp = integer(t,unsigned(t,params+24,4))
+                height = data.get_bytes(4,4).reversed
+                agrees(t,c.ULT(height,hp),True,'selected SHAKE authentication height out of bounds')
+                for level in range(hp):
+                    path = t.copy()
+                    path.add_constraints(height==level)
+                    if path.solver.satisfiable():
+                        check_job(env,path,worker_ops,base+24*ticket,data,closure,family,variant,back,publication,after_job)
+            elif variant==0 or family==b'8sha2_ops':
                 check_job(env,t,worker_ops,base+24*ticket,data,closure,family,variant,back,publication,after_job)
             else:
                 params = integer(t,unsigned(t,closure+6*8))
@@ -506,6 +520,8 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
         layer_row = c.ite_dict(layer,layer_rows,layer_rows[0])
         records.append((layers_base+40*layer,layer_row))
         address = layer_row.get_bytes(0,32)
+        if family==b'9shake_ops':
+            height = c.BVV(integer(t,height),32)
         index = c.LShR(layer_row.get_bytes(32,4).reversed,height)^1
     else:
         address = load(t,capture(8 if group else 6),32)
@@ -593,7 +609,16 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             for i,arg in enumerate((sk,index.zero_extend(32),height.zero_extend(32),seed)):
                 agrees(t,getattr(t.regs,f'x{i}'),arg,f'selected {kind} node argument')
             agrees(t,load(t,t.regs.x4,32),address,f'selected {kind} node address')
-            if family==b'8sha2_ops' and publication is not None:
+            if family==b'9shake_ops' and xmss:
+                from cache_shake_node import verify as shake_node
+                # The guarded load of the packed job proved these equalities
+                # above. Carry the selected height as a literal through shifts.
+                t.regs.x1,t.regs.x2 = index.zero_extend(32),height.zero_extend(32)
+                t.inspect.remove_breakpoint('mem_read',bp=index_guard)
+                from signer_inventory import import_stubs
+                t,results[ordinal] = shake_node(env,integer(t,height),import_stubs(env.image,env.path),caller=t)
+                index_guard = t.inspect.b('mem_read',when=angr.BP_BEFORE,action=indexed)
+            elif family==b'8sha2_ops' and publication is not None:
                 invocation = t.copy()
                 invocation.globals['trace_tail'] = False
                 ends = replay_node(env,xmss,invocation,results[ordinal],live=True)
