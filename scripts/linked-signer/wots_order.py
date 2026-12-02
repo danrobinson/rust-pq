@@ -5,8 +5,8 @@
 """Inductive binary proof of the histogram, prefix sums and rank scatter used by WOTS.
 
 For input position i, rank = number of smaller digits in the whole input plus the
-occurrences of digit[i] before i. The Lean theorem linkedSlot_bijective in
-Shakebatch.LinkedOrder shows these slots form a permutation.
+occurrences of digit[i] before i. The Lean theorem linkedOrder_perm in
+Shakebatch.LinkedOrder turns these writes into a permutation of the chain identifiers.
 """
 
 import argparse
@@ -34,12 +34,17 @@ from wots_chains import (
 )
 
 BASE = KEY
-FRAME = STACK - 176
 TMP = KEY + 4096
 
 
-def prove(env, path, entry=None):
+def prove(env, path, entry=None, *, stack=STACK, digits=BASE, result=RESULT, resume=RETURN):
     pc, hi = entry if entry is not None else env.fun(b"5batch11chain_order")
+    frame = stack - 176
+    ranges = sorted(((frame, stack), (digits, digits + 67*4),
+                     (result, result + 67*8), (TMP, TMP + 8)))
+    require(all(0 <= lo < hi <= 2**64 for lo, hi in ranges) and
+            all(left[1] <= right[0] for left, right in zip(ranges, ranges[1:])),
+            "overlapping or wrapped order layout")
     start, size, _ = env.image.sections[b"__stubs"]
     stubs = subprocess.check_output(
         ["xcrun", "llvm-objdump", "--macho", "--indirect-symbols", path], text=True
@@ -54,14 +59,14 @@ def prove(env, path, entry=None):
     rem = n - i
     counters = [c.BVS("bucket", 7).zero_extend(57) for _ in range(16)]
     saved = {j: c.BVS("callee_saved", 64) for j in range(18, 30)}
-    saved[30] = RETURN
+    saved[30] = resume
     total = 0
     for phase, head, stops in [
         ("entry", 0, [0x48]),
         ("count", 0x48, [0x48, 0x68]),
         ("prefix", 0x68, [0x134]),
         ("scatter", 0x134, [0x134, 0x164]),
-        ("return", 0x164, [RETURN - pc]),
+        ("return", 0x164, [resume - pc]),
     ]:
         for d in range(16 if phase in ("count", "scatter") else 1):
             s = env.blank(pc + head)
@@ -69,26 +74,27 @@ def prove(env, path, entry=None):
             for j, x in saved.items():
                 setattr(s.regs, "x" + str(j), x)
             if phase == "entry":
-                s.regs.x0 = BASE
+                s.regs.sp = stack
+                s.regs.x0 = digits
                 s.regs.x1 = n
-                s.regs.x8 = RESULT
+                s.regs.x8 = result
             else:
-                s.regs.x19 = BASE
-                s.regs.x20 = RESULT
+                s.regs.x19 = digits
+                s.regs.x20 = result
                 s.regs.x21 = n
                 s.regs.x22 = 4 * n
-                s.regs.sp = FRAME
+                s.regs.sp = frame
                 for j in range(16):
-                    put(s, FRAME + 8 * j, counters[j], 8)
+                    put(s, frame + 8 * j, counters[j], 8)
                 for j, r in enumerate((22, 21, 20, 19, 29, 30)):
-                    put(s, FRAME + 128 + 8 * j, saved[r], 8)
+                    put(s, frame + 128 + 8 * j, saved[r], 8)
             if phase == "count":
-                s.regs.x8 = FRAME
+                s.regs.x8 = frame
                 s.regs.x9 = 4 * rem
-                s.regs.x10 = BASE + 4 * i
+                s.regs.x10 = digits + 4 * i
             if phase == "scatter":
                 s.regs.x9 = i
-                s.regs.x10 = FRAME
+                s.regs.x10 = frame
                 s.regs.x22 = 4 * rem
                 # Before scatter, the cursor for this bucket is rank(digits,i).
                 # rank_lt ensures this element fits the output; it also precludes overflow.
@@ -106,16 +112,16 @@ def prove(env, path, entry=None):
                 )
                 if not isinstance(ptr, int) and ptr.symbolic:
                     if kind == "read" and phase in ("count", "scatter"):
-                        agrees(st, ptr, BASE + 4 * i, "digit read address")
+                        agrees(st, ptr, digits + 4 * i, "digit read address")
                         require(count == 4, "digit width")
-                        put(st, TMP, d, 4)
+                        st.memory.store(TMP, c.BVV(d, 32), endness="Iend_LE", inspect=False)
                         st.inspect.mem_read_address = TMP
                         st.globals["digit"] = st.globals.get("digit", 0) + 1
                     elif kind == "write" and phase == "scatter":
                         agrees(
                             st,
                             ptr,
-                            RESULT + 8 * counters[d],
+                            result + 8 * counters[d],
                             "ranked order write address",
                         )
                         require(count == 8, "rank width")
@@ -133,10 +139,7 @@ def prove(env, path, entry=None):
                 else:
                     p = integer(st, ptr)
                     require(
-                        any(
-                            a <= p and p + count <= b
-                            for a, b in [(FRAME, STACK), (TMP, TMP + 8)]
-                        ),
+                        frame <= p and p + count <= stack,
                         f"order access outside frame {phase} {kind} {st.addr - pc:#x} {p:#x} size={count}",
                     )
 
@@ -152,6 +155,8 @@ def prove(env, path, entry=None):
                 off = st.addr - pc
                 if off in stops and steps:
                     agrees(st, st.regs.x18, saved[18], "platform register")
+                    for j in range(23, 29):
+                        agrees(st, getattr(st.regs, f"x{j}"), saved[j], "preserved order register")
                     for j, v in vkept.items():
                         agrees(
                             st,
@@ -160,17 +165,17 @@ def prove(env, path, entry=None):
                             "preserved vector lane",
                         )
                     if phase in ("entry", "count", "prefix", "scatter"):
-                        agrees(st, st.regs.sp, FRAME, "order frame")
+                        agrees(st, st.regs.sp, frame, "order frame")
                         for j, r in enumerate((22, 21, 20, 19, 29, 30)):
                             agrees(
                                 st,
-                                unsigned(st, FRAME + 128 + 8 * j),
+                                unsigned(st, frame + 128 + 8 * j),
                                 saved[r],
                                 "saved order frame",
                             )
                         for r, v in [
-                            (19, BASE),
-                            (20, RESULT),
+                            (19, digits),
+                            (20, result),
                             (21, n),
                             (22, 4 * (rem - 1) if phase == "scatter" else 4 * n),
                         ]:
@@ -189,7 +194,7 @@ def prove(env, path, entry=None):
                             }[phase]
                             agrees(
                                 st,
-                                unsigned(st, FRAME + 8 * j),
+                                unsigned(st, frame + 8 * j),
                                 expected,
                                 "bucket " + str(j),
                             )
@@ -197,18 +202,18 @@ def prove(env, path, entry=None):
                             require(st.globals.get("digit") == 1, "missing digit read")
                             agrees(st, (rem == 1), off != head, "iteration guard")
                         if phase == "entry":
-                            agrees(st, st.regs.x8, FRAME, "histogram address")
+                            agrees(st, st.regs.x8, frame, "histogram address")
                             agrees(st, st.regs.x9, 4 * n, "histogram length")
-                            agrees(st, st.regs.x10, BASE, "digit pointer")
+                            agrees(st, st.regs.x10, digits, "digit pointer")
                             for j, r in enumerate((22, 21, 20, 19, 29, 30)):
                                 agrees(
                                     st,
-                                    unsigned(st, FRAME + 128 + 8 * j),
+                                    unsigned(st, frame + 128 + 8 * j),
                                     saved[r],
                                     "saved order register",
                                 )
                         if phase == "count":
-                            agrees(st, st.regs.x8, FRAME, "next bucket pointer")
+                            agrees(st, st.regs.x8, frame, "next bucket pointer")
                             agrees(
                                 st,
                                 st.regs.x9,
@@ -218,7 +223,7 @@ def prove(env, path, entry=None):
                             agrees(
                                 st,
                                 st.regs.x10,
-                                BASE + 4 * (i + 1),
+                                digits + 4 * (i + 1),
                                 "next histogram digit",
                             )
                         if phase == "prefix":
@@ -226,13 +231,13 @@ def prove(env, path, entry=None):
                                 st.globals.get("zeroed"), "order buffer initialization"
                             )
                             agrees(st, st.regs.x9, 0, "initial scatter index")
-                            agrees(st, st.regs.x10, FRAME, "scatter offsets")
+                            agrees(st, st.regs.x10, frame, "scatter offsets")
                         if phase == "scatter":
                             require(
                                 st.globals.get("scatter") == 1, "missing rank store"
                             )
                             agrees(st, st.regs.x9, i + 1, "next original index")
-                            agrees(st, st.regs.x10, FRAME, "next bucket")
+                            agrees(st, st.regs.x10, frame, "next bucket")
                     else:
                         for j, v in saved.items():
                             agrees(
@@ -241,11 +246,11 @@ def prove(env, path, entry=None):
                                 v,
                                 "order return ABI",
                             )
-                        agrees(st, st.regs.sp, STACK, "order return frame")
+                        agrees(st, st.regs.sp, stack, "order return frame")
                     paths.append(c.And(*st.solver.constraints))
                     continue
                 if st.addr == zero:
-                    agrees(st, st.regs.x0, RESULT, "order zero destination")
+                    agrees(st, st.regs.x0, result, "order zero destination")
                     agrees(st, st.regs.x1, 536, "order zero length")
                     st.globals["zeroed"] = True
                     return_call(st)

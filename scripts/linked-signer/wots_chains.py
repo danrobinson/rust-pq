@@ -71,6 +71,7 @@ class ImageEnv:
         self.path, self.image, self.n = path, image, n
         self.fors_child_calls = {}
         self.fors_frames = {}
+        self.wots_driver_layouts = {}
         self.project = angr.load_shellcode(
             bytes(image.data), arch="aarch64", load_address=image.base
         )

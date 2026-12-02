@@ -59,7 +59,7 @@ def verify(project,image,imports,n,kind):
     return run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs)
 
 
-def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs):
+def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs,observe_sp=None):
     """Run the packed hash and its header on the calling worker's actual inputs."""
     require(s.addr==body[0],'wrong packed hash entry')
     def pointer(reg):
@@ -92,6 +92,8 @@ def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs):
         require(value.concrete,'symbolic address in packed hash')
         return value.concrete_value
     def access(t,kind_access):
+        if observe_sp is not None:
+            observe_sp(integer(t.regs.sp))
         address = integer(getattr(t.inspect,kind_access+'_address'))
         size_read = getattr(t.inspect,kind_access+'_length')
         if size_read is None:
@@ -116,6 +118,8 @@ def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs):
     vec = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
     called = False
     for _ in range(180):
+        if observe_sp is not None:
+            observe_sp(integer(s.regs.sp))
         if s.addr==ret:
             break
         if s.addr==permute:

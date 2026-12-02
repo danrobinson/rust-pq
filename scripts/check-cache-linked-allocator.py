@@ -931,7 +931,7 @@ def batch_wots_recovery(snapshot,width):
     check_chain_loop(image,width,imports)
     for kind in ('header','short','pair','secrets'):
         check_packed_hash(project,image,imports,width,kind)
-    check_wots_driver(project,image,width)
+    check_wots_driver(ImageEnv(snapshot,image,width))
 
 
 def batch_mutation_cases(snapshot,width):
@@ -1013,11 +1013,21 @@ def batch_mutation_cases(snapshot,width):
                 raise
         else:
             raise ValueError('accepted a skipped WOTS hash round')
+        secrets,words = image.function(b'4simd7secretsKj10_EB8_',b'5cache9shake_ops')
+        require(words[17]==0x528000a3,'unexpected WOTS secret domain instruction')
+        mutant = replace_word(image,secrets+17*4,0x52800063)  # FORS_TREE in place of WOTS_PRF
+        try:
+            check_wots_driver(ImageEnv(snapshot,mutant,width))
+        except ValueError as exc:
+            if 'incorrect packed Keccak input' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted substituted WOTS secret domain')
         signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')
         first_store = signer+114*4
         mutant = replace_word(image,first_store,word(image,first_store)^1)
         try:
-            check_wots_driver(project_for(mutant),mutant,width)
+            check_wots_driver(ImageEnv(snapshot,mutant,width))
         except ValueError as exc:
             if 'cached WOTS wrote a different chain endpoint' not in str(exc):
                 raise

@@ -6,7 +6,12 @@ from driver import clobber_scratch
 from image import require
 
 
-def verify(project,image,n):
+def verify(env,layout=None):
+    from cache_packed_hash import run as run_hash
+    from signer_inventory import import_stubs
+    from wots_chains import padded
+    from wots_order import prove as prove_order
+    project,image,n = env.project,env.image,env.n
     from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
     count = 2*n+3
     pc,words = image.function(f'4simd9wots_signKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
@@ -16,7 +21,20 @@ def verify(project,image,n):
     def instructions(at,ws):
         return {i.address:i for i in decoder.disasm(image.read(b'__text',at,4*len(ws)),at)}
     code = instructions(pc,words)
-    sp,sk,pk,addr,ds,heap,result,stop = [0x70000000+i*0x10000 for i in range(8)]
+    if layout is None:
+        layout = tuple(0x70000000+i*0x10000 for i in range(8))
+    sp,sk,pk,addr,ds,heap,result,stop = layout
+    live = sorted(((sk,sk+n),(pk,pk+n),(addr,addr+28),(ds,ds+4*count),
+                   (heap,heap+n*count),(result,result+24)))
+    require(all(0<=lo<hi<=2**64 for lo,hi in live) and
+            all(a[1]<=b[0] for a,b in zip(live,live[1:])),'aliased WOTS caller layout')
+    bottom = sp
+    def observe_sp(current):
+        nonlocal bottom
+        require(0<=current<=sp and current%16==0,'invalid WOTS stack depth or alignment')
+        if current<bottom:
+            require(all(hi<=current or sp<=lo for lo,hi in live),'WOTS private frame overlaps caller data')
+            bottom = current
     s = project.factory.blank_state(addr=pc,add_options={
         angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
     s.regs.sp,s.regs.x30 = sp,stop
@@ -85,9 +103,13 @@ def verify(project,image,n):
             written += size
             p = heap+rank*n+offset
         setattr(t.inspect,kind+'_address',c.BVV(p,64))
-    for kind in ('mem_read','mem_write'):
-        s.inspect.b(kind,when=angr.BP_BEFORE,action=lambda t,k=kind:access(t,k))
+    def watch(t):
+        return [(kind,t.inspect.b(kind,when=angr.BP_BEFORE,action=lambda st,k=kind:access(st,k)))
+                for kind in ('mem_read','mem_write')]
+    guards = watch(s)
+    imports = import_stubs(image,env.path)
     for _ in range(5000):
+        observe_sp(number(s,s.regs.sp))
         if s.addr==stop:
             break
         if s.addr==step_end:
@@ -107,6 +129,14 @@ def verify(project,image,n):
             require(not ordered,'duplicate WOTS ordering')
             prove(s,c.And(s.regs.x0==ds,s.regs.x1==count),'incorrect WOTS ordering arguments')
             p = stack(s,8,67*8)
+            entry = env.fun(b'4simd11chain_order',b'5cache9shake_ops')
+            require(entry[0]==callee,'mismatched WOTS order image')
+            observe_sp(number(s,s.regs.sp)-176)
+            require(prove_order(env,env.path,entry,stack=number(s,s.regs.sp),
+                                digits=ds,result=p,resume=resume)==67,'incomplete WOTS ordering')
+            # The order helper owns its frame and zeroes the complete 67-word table.
+            store(s,number(s,s.regs.sp)-176,c.BVS('retired_order_frame',176*8))
+            store(s,p,c.BVV(0,67*64))
             for k,v in enumerate(ids):
                 store(s,p+8*k,v)
             ordered = True
@@ -134,8 +164,21 @@ def verify(project,image,n):
             p = stack(s,first,64)
             for j,k in enumerate(active):
                 prove(s,read(s,p+8*j,8)==ids[k],'incorrect ordered chain ID')
-            sec = c.BVS('eight_secrets',8*8*n)
-            store(s,stack(s,0,8*n),sec,'Iend_BE')
+            layer = read(s,addr+8,4)
+            tree = read(s,addr,8)
+            keypair = read(s,addr+16,4)
+            inputs = [padded(c.Concat(public,layer,c.BVV(0,32),tree,c.BVV(5,32),keypair,
+                                      ids[k][31:0],c.BVV(0,32),secrets)) for k in active]
+            outputs = [env.packed_lanes.apply(v) for v in inputs]
+            sec = c.Concat(*(v.get_bytes(0,n) for v in outputs))
+            body = env.fun(f'4simd7secretsKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
+            header = env.fun(f'4simd6headerKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
+            for event,bp in guards:
+                s.inspect.remove_breakpoint(event,bp=bp)
+            s.regs.pc,s.regs.x30 = callee,resume
+            s = run_hash(project,image,imports,n,'secrets',s,body,header,env.permute,inputs,outputs,observe_sp)
+            guards = watch(s)
+            continue
         elif b'4simd9wots_sign' in name and b'7try_map' in name:
             require(phases==['secrets'],'unexpected WOTS digit gather')
             phases.append('digits')
@@ -178,3 +221,4 @@ def verify(project,image,n):
     prove(s,c.And(*(getattr(s.regs,f'q{i}')[63:0]==v for i,v in enumerate(preserved,8)),
                   read(s,result,8)==n*count,read(s,result+8,8)==heap,read(s,result+16,8)==n*count,
                   s.regs.sp==sp,*(getattr(s.regs,r)==v for r,v in abi)),'incorrect cached WOTS return')
+    return bottom

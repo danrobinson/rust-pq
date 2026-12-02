@@ -1,6 +1,7 @@
 import Parallel.CacheAppleSignatureBuffer
 import Spec.Correctness
 import Cachepath.WotsLanes
+import Shakebatch.LinkedOrder
 
 namespace CacheopsRust.cache.parallelSign.AppleAllocator
 open Spec
@@ -74,6 +75,21 @@ def ScatteredWots (p : Params) (m sk pk : Bytes) (a : Adrs) (result : Bytes) : P
     (∀ id<p.len, value id = chain p (PRF p pk sk { wotsSkAdrs a with word2:=id })
       0 (wotsDigits p m)[id]! pk {a with word2:=id}) ∧
     s.memory=order.foldl (writeEndpoint s.header.pointer p.n value) initial ∧ result=s.readback
+
+/-- Build the caller's WOTS witness from the active chain-order table and the
+    signature allocation observed after the driver scattered all endpoints. -/
+theorem ScatteredWots.of_linked_order (p : Params) (m sk pk : Bytes) (a : Adrs)
+    (digits : List Aeneas.Std.U32) (count : digits.length = p.len)
+    (order : List Nat) (length : order.length = digits.length)
+    (writes : ∀ i < digits.length, order[slhdsa.ShakeBatch.WotsOrder.linkedSlot digits i]! = i)
+    (s : SignatureBuffer) (valid : s.valid) (size : s.header.length = p.len*p.n)
+    (initial : Nat → BitVec 8) (value : Nat → Bytes)
+    (chains : ∀ id<p.len, value id = chain p (PRF p pk sk {wotsSkAdrs a with word2:=id})
+      0 (wotsDigits p m)[id]! pk {a with word2:=id})
+    (stores : s.memory = order.foldl (writeEndpoint s.header.pointer p.n value) initial) :
+    ScatteredWots p m sk pk a s.readback := by
+  have perm := slhdsa.ShakeBatch.WotsOrder.linkedOrder_perm digits order length writes
+  exact ⟨order, s, initial, value, count ▸ perm, valid, size, chains, stores, rfl⟩
 
 theorem ScatteredWots.correct (hv : p.Valid) (call : ScatteredWots p m sk pk a result) :
     result=wotsSign p m sk pk a := by
