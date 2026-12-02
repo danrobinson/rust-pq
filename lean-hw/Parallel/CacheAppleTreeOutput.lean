@@ -178,6 +178,62 @@ theorem dense_fors_worker_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.
   · intro h hh i hi
     simpa only [addr (h+1) i hi] using parents h hh i hi
 
+/-- Induction across a native dispatcher's batch threshold. Recursive
+    calls use 32-bit child indices and retain the parent's leaf range. -/
+theorem recursive_worker_root {α : Type} (cutoff maxHeight : Nat) (run : BitVec 32 → Nat → α)
+    (node : Nat → Nat → α) (parent : Nat → Nat → α → α → α)
+    (specStep : ∀ i z, node i (z+1)=parent i (z+1) (node (2*i) z) (node (2*i+1) z))
+    (batch : ∀ i z, z≤cutoff → z≤maxHeight → (i.toNat+1)*2^z≤2^32 → run i z=node i.toNat z)
+    (recur : ∀ i z, cutoff<z+1 → z+1≤maxHeight → (i.toNat+1)*2^(z+1)≤2^32 →
+      run i (z+1)=parent i.toNat (z+1) (run (i <<< 1) z) (run ((i <<< 1)+1) z))
+    (height : Nat) (i : BitVec 32) (allowed : height≤maxHeight) (fits : (i.toNat+1)*2^height≤2^32) :
+    run i height=node i.toNat height := by
+  induction height generalizing i with
+  | zero => exact batch i 0 (Nat.zero_le _) allowed fits
+  | succ z ih =>
+    by_cases small : z+1≤cutoff
+    · exact batch i _ small allowed fits
+    · have bound : ((i.toNat+1)*2)*2^z≤2^32 := by
+        rwa [Nat.mul_assoc,Nat.mul_comm 2 (2^z),← Nat.pow_succ]
+      have doubled := (Nat.le_mul_of_pos_right ((i.toNat+1)*2) (Nat.two_pow_pos z)).trans bound
+      have left : (i <<< 1).toNat=2*i.toNat := by
+        rw [BitVec.toNat_shiftLeft,Nat.shiftLeft_eq,Nat.mod_eq_of_lt (by omega)]
+        omega
+      have right : ((i <<< 1)+1).toNat=2*i.toNat+1 := by
+        rw [BitVec.toNat_add,left,show (1 : BitVec 32).toNat=1 from rfl,Nat.mod_eq_of_lt (by omega)]
+      have child (idx : BitVec 32) (inside : idx.toNat+1≤(i.toNat+1)*2) :
+          (idx.toNat+1)*2^z≤2^32 := (Nat.mul_le_mul_right _ inside).trans bound
+      rw [recur i z (by omega) allowed fits,ih _ (by omega) (child _ (by rw [left]; omega)),
+        ih _ (by omega) (child _ (by rw [right]; omega)),left,right,specStep]
+
+/-- The SHA-2 signing dispatcher hands FORS heights through seven to its
+    dense worker and recursively hashes children above that threshold. -/
+theorem fors_dispatch_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (run : BitVec 32 → Nat → Spec.Bytes)
+    (batch : ∀ i z, z≤7 → (i.toNat+1)*2^z≤2^32 → run i z=Spec.forsNode p sk i.toNat z pk a)
+    (recur : ∀ i z, 7<z+1 → z+1≤14 → (i.toNat+1)*2^(z+1)≤2^32 →
+      run i (z+1)=Spec.H p pk {a with word2 := z+1, word3 := i.toNat}
+        (run (i <<< 1) z ++ run ((i <<< 1)+1) z))
+    (height : Nat) (i : BitVec 32) (allowed : height≤14) (fits : (i.toNat+1)*2^height≤2^32) :
+    run i height=Spec.forsNode p sk i.toNat height pk a :=
+  recursive_worker_root 7 14 run (fun i z => Spec.forsNode p sk i z pk a)
+    (fun i z l r => Spec.H p pk {a with word2 := z, word3 := i} (l++r))
+    (fun _ _ => rfl) (fun i z h _ => batch i z h) recur height i allowed fits
+
+/-- The SHA-2 XMSS dispatch uses the same bounded recursion with its
+    four-level batch threshold and the cleared TREE address. -/
+theorem xmss_dispatch_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (run : BitVec 32 → Nat → Spec.Bytes)
+    (batch : ∀ i z, z≤4 → (i.toNat+1)*2^z≤2^32 → run i z=Spec.xmssNode p sk i.toNat z pk a)
+    (recur : ∀ i z, 4<z+1 → z+1≤9 → (i.toNat+1)*2^(z+1)≤2^32 →
+      run i (z+1)=Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := z+1, word3 := i.toNat}
+        (run (i <<< 1) z ++ run ((i <<< 1)+1) z))
+    (height : Nat) (i : BitVec 32) (allowed : height≤9) (fits : (i.toNat+1)*2^height≤2^32) :
+    run i height=Spec.xmssNode p sk i.toNat height pk a :=
+  recursive_worker_root 4 9 run (fun i z => Spec.xmssNode p sk i z pk a)
+    (fun i z l r => Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := z, word3 := i} (l++r))
+    (fun _ _ => rfl) (fun i z h _ => batch i z h) recur height i allowed fits
+
 /-- The generated top tree and each complete cached subtree start at index
     zero. Their level-order layout supplies the tree invariant for readback. -/
 theorem dense_cache_tree (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
