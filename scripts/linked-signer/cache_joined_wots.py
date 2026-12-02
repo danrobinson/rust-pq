@@ -1,6 +1,6 @@
 """Follow the recovered FORS root through the per-layer WOTS signature append."""
 from cache_serial_wots import Wots
-from cache_wots_sign import verify as verify_driver
+from cache_wots_sign import signature_bytes,verify as verify_driver
 from wots_digits_native import replay_digits
 from wots_chains import STACK,agrees,angr,c,integer,load,require,return_call
 
@@ -25,6 +25,8 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
         ranges = [(frame,STACK)]
         if event=='mem_read':
             ranges += [(layers,layers+40)]
+            if shake and st.addr==wots.sign:
+                ranges += [(sk,sk+n),(seed,seed+n)]
             if root_ptr is not None:
                 ranges.append((root_ptr,root_ptr+n))
         if wots.ready or st.addr==wots.digits:
@@ -57,6 +59,7 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
                 require(not allocated,'unexpected external WOTS allocation')
                 allocated = True
             require(allocated,'WOTS output missing storage')
+            signature_value = None
             if shake:
                 layout = tuple(integer(t,v) for v in (t.regs.sp,t.regs.x0,t.regs.x1,t.regs.x2,
                                                       t.regs.x3,dest,t.regs.x8,t.regs.lr))
@@ -64,7 +67,9 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
                     env.wots_driver_layouts[layout] = verify_driver(env,layout)
                 bottom = env.wots_driver_layouts[layout]
                 t.memory.store(bottom,c.BVS('retired_sign_frame',8*(layout[0]-bottom)),inspect=False)
-            signed = wots.sign_message(t,root,sk,seed,address,dest,width)
+                digit_words = [load(t,digits+4*j,4).reversed for j in range(wots.count)]
+                signature_value = signature_bytes(env,load(t,seed,n),load(t,sk,n),address,digit_words)
+            signed = wots.sign_message(t,root,sk,seed,address,dest,width,signature=signature_value)
         elif pc==zero:
             require(not allocated and not shake and n<32,'unexpected WOTS zeroed allocation')
             agrees(t,t.regs.x0,width,'joined WOTS allocation size')

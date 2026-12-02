@@ -14,7 +14,7 @@ class PublicCall:
     digest: int
     capacity: object
 
-    def finish(self,env,t,signature,size,parts,shake_fors_count):
+    def finish(self,env,t,signature,size,parts,shake_fors_count,layer_height):
         free = env.fun(b'___rust_dealloc',b'___rustc')[0]
         freed = False
         def access(st,event):
@@ -46,7 +46,14 @@ class PublicCall:
                     actual = load(t,signature+offset,length)
                     agrees(t,actual,part,'joined public signature bytes')
                     if instantiate is not None:
-                        instantiate(actual,part,required=0<position<=shake_fors_count)
+                        layer_offset = position-(1+shake_fors_count)
+                        wots = layer_offset>=0 and layer_offset%(layer_height+1)==0
+                        if wots:
+                            require(length==env.n*(2*env.n+3),'incorrect public WOTS extent')
+                            for i in range(0,length,env.n):
+                                instantiate(actual.get_bytes(i,env.n),part.get_bytes(i,env.n),required=True)
+                        else:
+                            instantiate(actual,part,required=0<position<=shake_fors_count)
                     offset += length
                 require(offset==size,'incomplete public signature readback')
                 return

@@ -36,7 +36,7 @@ class Wots:
         self.ready = True
         return_call(s)
 
-    def sign_message(self,s,message,sk,seed,address,dest,capacity):
+    def sign_message(self,s,message,sk,seed,address,dest,capacity,*,signature=None):
         x = [getattr(s.regs,f'x{j}') for j in range(9)]
         n,count = self.n,self.count
         if self.shake:
@@ -60,7 +60,9 @@ class Wots:
         if self.shake or n==32:
             for j,v in enumerate((capacity,dest,n*count)):
                 put(s,x[8]+8*j,v,8)
-        signature = blob('wots_signature',count*n)
+        if signature is None:
+            signature = blob('wots_signature',count*n)
+        require(signature.size()==8*count*n,'incomplete signed WOTS allocation')
         for j in range(count):
             wrbytes(s,dest+j*n,signature.get_bytes(j*n,n))
         self.ready = False

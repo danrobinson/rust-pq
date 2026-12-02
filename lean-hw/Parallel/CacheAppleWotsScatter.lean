@@ -96,6 +96,36 @@ theorem ScatteredWots.correct (hv : p.Valid) (call : ScatteredWots p m sk pk a r
   obtain ⟨order,s,initial,value,perm,valid,size,chains,stores,rfl⟩ := call
   exact wots_scatter_readback p hv m sk pk a order perm s valid size initial value chains stores
 
+/-- The signer checker keeps the unconditionally hashed prefix and separately
+    selects the last prefix whose round was enabled by the message digit. -/
+def selectedPrefix (p : Params) (pk : Bytes) (a : Adrs) (seed : Bytes) (digit : Nat) :
+    Nat → Bytes × Bytes
+  | 0 => (seed, seed)
+  | step+1 =>
+    let prior := selectedPrefix p pk a seed digit step
+    let next := F p pk {a with word3:=step} prior.1
+    (next, if step<digit then next else prior.2)
+
+theorem selectedPrefix_eq (p : Params) (pk : Bytes) (a : Adrs) (seed : Bytes) (digit steps : Nat) :
+    selectedPrefix p pk a seed digit steps =
+      (chain p seed 0 steps pk a, chain p seed 0 (min steps digit) pk a) := by
+  induction steps with
+  | zero => simp [selectedPrefix,chain]
+  | succ step ih =>
+    have next : chain p seed 0 (step+1) pk a =
+        F p pk {a with word3:=step} (chain p seed 0 step pk a) := by
+      simp [chain,List.range_succ]
+    simp only [selectedPrefix,ih,← next]
+    by_cases live : step<digit
+    · simp [live,Nat.min_eq_left (by omega : step+1≤digit)]
+    · simp [live,Nat.min_eq_right (by omega : digit≤step),
+        Nat.min_eq_right (by omega : digit≤step+1)]
+
+theorem selectedPrefix_endpoint (p : Params) (pk : Bytes) (a : Adrs) (seed : Bytes)
+    (digit : Nat) (bounded : digit≤15) :
+    (selectedPrefix p pk a seed digit 15).2 = chain p seed 0 digit pk a := by
+  rw [selectedPrefix_eq,Nat.min_eq_right bounded]
+
 /-- A packed invocation finishes at the first round in which every lane is
     exhausted. Its digest already has the right value when a lane goes idle,
     including the repeated chain IDs in a short final batch. -/

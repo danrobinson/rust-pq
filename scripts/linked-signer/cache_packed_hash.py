@@ -59,7 +59,7 @@ def verify(project,image,imports,n,kind):
     return run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs)
 
 
-def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs,observe_sp=None):
+def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs,observe_sp=None,permutation_frame=None):
     """Run the packed hash and its header on the calling worker's actual inputs."""
     require(s.addr==body[0],'wrong packed hash entry')
     def pointer(reg):
@@ -125,6 +125,8 @@ def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs,observ
         if s.addr==permute:
             require(not called,'duplicate packed hash permutation')
             ptr = integer(s.regs.x0)
+            if permutation_frame is not None:
+                observe_sp(permutation_frame(integer(s.regs.sp),ptr))
             prove(s,load(ptr,1600)==matrix(inputs),'incorrect packed Keccak input')
             store(ptr,matrix(outputs))
             called = True

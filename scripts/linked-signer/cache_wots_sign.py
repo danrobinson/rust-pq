@@ -6,10 +6,42 @@ from driver import clobber_scratch
 from image import require
 
 
+def address_bytes(native,typ,ident,step):
+    return c.Concat(native.get_bytes(8,4).reversed,c.BVV(0,32),native.get_bytes(0,8).reversed,
+                    typ,native.get_bytes(16,4).reversed,ident,c.BVV(step,32))
+
+
+def secret_input(public,native,ident,secret):
+    from wots_chains import padded
+    return padded(c.Concat(public,address_bytes(native,c.BVV(5,32),ident,0),secret))
+
+
+def chain_endpoint(env,public,native,ident,digit,value):
+    from wots_chains import padded
+    typ = native.get_bytes(12,4).reversed
+    endpoint = value
+    for step in range(15):
+        data = c.Concat(public,address_bytes(native,typ,ident,step),value)
+        value = env.packed_lanes.apply(padded(data)).get_bytes(0,env.n)
+        endpoint = c.If(c.UGT(digit,step),value,endpoint)
+    return endpoint
+
+
+def signature_bytes(env,public,secret,native,digits):
+    """Specialize the checked rank stores to each original chain identifier."""
+    require(len(digits)==2*env.n+3,'incomplete WOTS digit slice')
+    values = []
+    for id_,digit in enumerate(digits):
+        ident = c.BVV(id_,32)
+        initial = env.packed_lanes.apply(secret_input(public,native,ident,secret)).get_bytes(0,env.n)
+        values.append(chain_endpoint(env,public,native,ident,digit,initial))
+    return c.Concat(*values)
+
+
 def verify(env,layout=None):
+    from cache_chain_loop import verify as verify_chains
     from cache_packed_hash import run as run_hash
     from signer_inventory import import_stubs
-    from wots_chains import padded
     from wots_order import prove as prove_order
     project,image,n = env.project,env.image,env.n
     from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
@@ -40,7 +72,8 @@ def verify(env,layout=None):
     s.regs.sp,s.regs.x30 = sp,stop
     s.regs.x0,s.regs.x1,s.regs.x2,s.regs.x3,s.regs.x4,s.regs.x8 = sk,pk,addr,ds,count,result
     secrets,public = [c.BVS(k,8*n) for k in ('SK_seed','PK_seed')]
-    for a,v in ((sk,secrets),(pk,public),(addr,c.BVS('adrs',224))):
+    native = c.BVS('adrs',224)
+    for a,v in ((sk,secrets),(pk,public),(addr,native)):
         s.memory.store(a,v,endness='Iend_BE')
     ids = [c.BVS('ordered_id',7).zero_extend(57) for _ in range(count)]
     for i in ids:
@@ -57,6 +90,7 @@ def verify(env,layout=None):
     ordered = allocated = False
     step_end = None
     phases = []
+    chain_frames = {}
     domain = tuple(s.solver.constraints)
     abi = [(f'x{i}',getattr(s.regs,f'x{i}')) for i in range(18,31)]
     preserved = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
@@ -164,11 +198,7 @@ def verify(env,layout=None):
             p = stack(s,first,64)
             for j,k in enumerate(active):
                 prove(s,read(s,p+8*j,8)==ids[k],'incorrect ordered chain ID')
-            layer = read(s,addr+8,4)
-            tree = read(s,addr,8)
-            keypair = read(s,addr+16,4)
-            inputs = [padded(c.Concat(public,layer,c.BVV(0,32),tree,c.BVV(5,32),keypair,
-                                      ids[k][31:0],c.BVV(0,32),secrets)) for k in active]
+            inputs = [secret_input(public,native,ids[k][31:0],secrets) for k in active]
             outputs = [env.packed_lanes.apply(v) for v in inputs]
             sec = c.Concat(*(v.get_bytes(0,n) for v in outputs))
             body = env.fun(f'4simd7secretsKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
@@ -176,7 +206,7 @@ def verify(env,layout=None):
             for event,bp in guards:
                 s.inspect.remove_breakpoint(event,bp=bp)
             s.regs.pc,s.regs.x30 = callee,resume
-            s = run_hash(project,image,imports,n,'secrets',s,body,header,env.permute,inputs,outputs,observe_sp)
+            s = run_hash(project,image,imports,n,'secrets',s,body,header,env.permute,inputs,outputs,observe_sp,env.packed_lanes.frame)
             guards = watch(s)
             continue
         elif b'4simd9wots_sign' in name and b'7try_map' in name:
@@ -203,7 +233,17 @@ def verify(env,layout=None):
             for j,k in enumerate(active):
                 prove(s,c.And(read(s,p+j*8,8)==ids[k],read(s,begin+j*4,4)==0,read(s,end+j*4,4)==digits[k]),
                       'incorrect WOTS chain ID, start or endpoint')
-            values = [c.BVS('chain_output',8*n) for j in range(8)]
+            chain_layout = (number(s,s.regs.sp),pk,addr,p,stack(s,first+1,n*8),begin,end,
+                            stack(s,0,n*8),resume)
+            if chain_layout not in chain_frames:
+                chain_frames[chain_layout] = verify_chains(image,n,imports,layout=chain_layout,env=env)
+            floor = chain_frames[chain_layout]
+            observe_sp(floor)
+            store(s,floor,c.BVS('retired_chain_frame',8*(chain_layout[0]-floor)))
+            values = []
+            for lane,k in enumerate(active):
+                values.append(chain_endpoint(env,public,native,ids[k][31:0],digits[k],sec.get_bytes(lane*n,n)))
+                store(s,begin+4*lane,digits[k])
             store(s,stack(s,0,8*n),c.Concat(*values),'Iend_BE')
             ends = values[:min(8,count-at)]
             at += len(ends)

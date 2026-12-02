@@ -899,6 +899,33 @@ def batch_fors_recovery(snapshot,width):
                 check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count,level)
 
 
+def check_wots_signature_vector(env):
+    from unittest.mock import patch
+    from cache_packed_keccak import permute_lane
+    from cache_wots_sign import signature_bytes
+    from wots_chains import c
+    n = env.n
+    public,secret = bytes(range(n)),bytes(reversed(range(n)))
+    tree,layer,keypair = 0x01020304567890ab,4,57
+    native = tree.to_bytes(8,'little')+b''.join(
+        x.to_bytes(4,'little') for x in (layer,0,keypair,251,173))
+    digits = [(i*7+1)%16 for i in range(2*n+3)]
+    expected = bytearray()
+    for i,digit in enumerate(digits):
+        def digest(kind,step,data):
+            addr = layer.to_bytes(4,'big')+tree.to_bytes(12,'big')+b''.join(
+                x.to_bytes(4,'big') for x in (kind,keypair,i,step))
+            return hashlib.shake_256(public+addr+data).digest(n)
+        value = digest(5,0,secret)
+        for step in range(digit):
+            value = digest(0,step,value)
+        expected.extend(value)
+    with patch.object(env.packed_lanes,'apply',permute_lane):
+        actual = signature_bytes(env,c.BVV(public),c.BVV(secret),c.BVV(native),[c.BVV(v,32) for v in digits])
+    require(actual.concrete and actual.concrete_value.to_bytes(len(expected),'big')==expected,
+            'ordered WOTS endpoints disagree with hashlib')
+
+
 def batch_wots_recovery(snapshot,width):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
@@ -931,13 +958,14 @@ def batch_wots_recovery(snapshot,width):
     check_chain_loop(image,width,imports)
     for kind in ('header','short','pair','secrets'):
         check_packed_hash(project,image,imports,width,kind)
-    check_wots_driver(ImageEnv(snapshot,image,width))
+    signer_env = ImageEnv(snapshot,image,width)
+    check_wots_driver(signer_env)
+    check_wots_signature_vector(signer_env)
 
 
 def batch_mutation_cases(snapshot,width):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
-    from cache_chain_loop import verify as check_chain_loop
     from tree_hash import verify as check_shake_pair
     from cache_xmss_recover import verify as check_xmss
     from cache_wots_sign import verify as check_wots_driver
@@ -1007,7 +1035,7 @@ def batch_mutation_cases(snapshot,width):
         advance, = [k for k,w in enumerate(chain_words) if w==0x110006d6]
         mutant = replace_word(image,chain_pc+4*advance,chain_words[advance]+0x400)
         try:
-            check_chain_loop(mutant,width,imports)
+            check_wots_driver(ImageEnv(snapshot,mutant,width))
         except ValueError as exc:
             if 'chain loop exit differs' not in str(exc):
                 raise

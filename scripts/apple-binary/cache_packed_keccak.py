@@ -96,8 +96,22 @@ class LaneBindings:
     """Let-bind the certified circuit at each actual lane input until public return."""
     def __init__(self,image,entry):
         require(verify(image)==entry,'packed permutation certificate belongs to another entry')
+        self.image,self.entry = image,entry
+        self.frames = {}
         self.inputs = {}
         self.definitions = {}
+
+    def frame(self,stack,state):
+        layout = stack,state
+        if layout not in self.frames:
+            floor = stack
+            def observe(at):
+                nonlocal floor
+                floor = min(floor,at)
+            require(verify(self.image,stack=stack,state=state,observe_sp=observe)==self.entry,
+                    'incorrect relocated packed permutation entry')
+            self.frames[layout] = floor
+        return self.frames[layout]
 
     def apply(self,source):
         import claripy as c
@@ -134,13 +148,17 @@ class LaneBindings:
             if (actual.variables & names) or refs:
                 # Normalize the byte projections before instantiation, while the
                 # 24-round subterms are still shared let variables.
-                lhs = expand(c.simplify(actual))
-                rhs = expand(c.simplify(expected))
+                lhs,rhs = c.simplify(actual),c.simplify(expected)
+                # Equal expressions stay equal under simultaneous substitution of
+                # the certified circuits. A full WOTS layer has up to 1005 rounds.
+                if lhs is rhs:
+                    return
+                lhs,rhs = expand(lhs),expand(rhs)
                 require(lhs is rhs,'different instantiated Keccak expressions at public return')
         return check
 
 
-def verify(image):
+def verify(image,*,stack=0x70000000,state=0x71000000,observe_sp=None):
     pc,words = image.function(b'4sha37permute')
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
     decoder.detail = True
@@ -162,7 +180,8 @@ def verify(image):
             require(not i.writeback,'unsupported packed Keccak writeback')
     algebra = Words()
     initial,expected = algebra.schedule()
-    sp,state = 0x70000000,0x71000000
+    sp = stack
+    require(0<=state and state+1600<=2**64 and state%8==0 and stack%16==0,'invalid packed permutation layout')
     mem = {state+64*i+8*j:initial[j][i] for i in range(25) for j in range(8)}
     r = {'x'+str(i):algebra.atom('x',i) for i in range(31)}
     r.update({'x0':state,'sp':sp})
@@ -209,6 +228,11 @@ def verify(image):
             x = r[name(args[1])]+(1 if op=='add' else -1)*args[2].imm
             require(isinstance(x,int) and 0<=x<2**64,'packed permutation address wrap')
             r[name(args[0])] = x
+            if name(args[0])=='sp':
+                require(x<=sp and x%16==0 and (state+1600<=x or sp<=state),
+                        'packed permutation frame overlaps its lanes')
+                if observe_sp is not None:
+                    observe_sp(x)
             if op=='subs':
                 flag = x!=0
         elif op in ('ldr','ldur','str','stp','ldp','ld1r'):

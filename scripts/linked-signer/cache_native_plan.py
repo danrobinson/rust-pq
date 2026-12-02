@@ -160,7 +160,7 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             tree = c.LShR(tree,hp)
         allocations = {p:(end-p,4 if p==indices else 8) for p,end in spans}
         returned = signature_return(env,resumed,pc,len(ws),allocations,signature,capacity,parts,saved,output,resume)
-        caller.finish(env,returned,signature,capacity,parts,k*(a+1) if shake else 0)
+        caller.finish(env,returned,signature,capacity,parts,k*(a+1) if shake else 0,hp)
     spans = []
     def guard(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
