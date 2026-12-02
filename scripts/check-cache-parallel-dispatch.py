@@ -519,7 +519,7 @@ def audit():
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleSourcePlan", [
-        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return", "AppleAllocator.LayerCalls.of_scatter", "AppleAllocator.wots_scatter_readback",
+        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return", "AppleAllocator.LayerCalls.of_scatter", "AppleAllocator.wots_scatter_readback", "AppleAllocator.packed_wots_batch",
             "CachePoolHeap.Replay.instruction_witness")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCompletedLayers", [

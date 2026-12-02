@@ -127,15 +127,27 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted a shortened Keccak permutation')
+    from cache_chain_loop import verify as check_chain_loop
     from cache_packed_hash import verify as check_packed_hash
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
     from cache_wots_sign import verify as check_wots_driver
     for width in (16,24,32):
-        for kind in ('short','pair','secrets'):
+        check_chain_loop(image,width,imports)
+        for kind in ('header','short','pair','secrets'):
             check_packed_hash(project,image,imports,width,kind)
         check_wots_driver(project,image,width)
         if width==16:
+            chain_pc,chain_words = image.function(b'4simd6chainsKj10_EB8_',b'5cache9shake_ops')
+            advance, = [k for k,w in enumerate(chain_words) if w==0x110006d6]
+            mutant = replace_word(chain_pc+4*advance,chain_words[advance]+0x400)
+            try:
+                check_chain_loop(mutant,width,imports)
+            except ValueError as exc:
+                if 'chain loop exit differs' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted a skipped WOTS hash round')
             signer,_ = image.function(b'4simd9wots_signKj10_EB8_',b'5cache9shake_ops')
             first_store = signer+114*4
             mutant = replace_word(first_store,word(image,first_store)^1)

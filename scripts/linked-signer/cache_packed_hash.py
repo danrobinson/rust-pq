@@ -9,7 +9,7 @@ from wots_chains import matrix,padded
 
 
 def verify(project,image,imports,n,kind):
-    stem = {'short':'5short','pair':'4pair','secrets':'7secrets'}[kind]
+    stem = {'short':'5short','pair':'4pair','secrets':'7secrets','header':'6header'}[kind]
     def function(tag):
         pc,ws = image.function(f'4simd{tag}Kj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
         return pc,pc+4*len(ws)
@@ -29,7 +29,7 @@ def verify(project,image,imports,n,kind):
     def seed_args(data,at):
         return [v.reversed for v in data.chop(64)] if n==16 else [at]
     args = [out,*seed_args(seed,pk)]
-    args += [*seed_args(secret,sk),addr,ids] if kind=='secrets' else [addr,left]
+    args += [*seed_args(secret,sk),addr,ids] if kind=='secrets' else [addr,2*n+32 if kind=='header' else left]
     if kind=='pair':
         args.append(right)
     for k,arg in enumerate(args):
@@ -51,7 +51,8 @@ def verify(project,image,imports,n,kind):
             typ,w2,w3 = c.BVV(5,32),ident[31:0],c.BVV(0,32)
             parts = [secret]
         else:
-            parts = [c.BVS('child',n*8) for _ in range(2 if kind=='pair' else 1)]
+            parts = ([c.BVV(0,n*8)] if kind=='header' else
+                     [c.BVS('child',n*8) for _ in range(2 if kind=='pair' else 1)])
             for at,data in zip((left,right),parts):
                 store(at+n*j,data)
         full = c.Concat(layer,c.BVV(0,32),tree,typ,kp,w2,w3)
@@ -68,7 +69,7 @@ def verify(project,image,imports,n,kind):
         size_read = getattr(t.inspect,kind_access+'_length')
         if size_read is None:
             size_read = getattr(t.inspect,kind_access+'_expr').size()//8
-        ranges = [(integer(t.regs.sp),sp),(out,out+8*n)]
+        ranges = [(integer(t.regs.sp),sp),(out,out+(1600 if kind=='header' else 8*n))]
         if kind_access=='mem_read':
             ranges.extend(((const,const+size),(addr,addr+(28 if kind=='secrets' else 256))))
             if n!=16:
@@ -122,8 +123,9 @@ def verify(project,image,imports,n,kind):
         if imports.get(s.addr)=='_memcpy':
             s.regs.x0 = dst
         s.regs.pc = resume
-    require(called and s.addr==ret and not s.solver.constraints,'incomplete packed hash return')
-    prove(s,c.And(load(out,8*n)==c.Concat(*(v.get_bytes(0,n) for v in outputs)),s.regs.sp==sp,
+    require(called==(kind!='header') and s.addr==ret and not s.solver.constraints,'incomplete packed hash return')
+    expected = matrix(inputs) if kind=='header' else c.Concat(*(v.get_bytes(0,n) for v in outputs))
+    prove(s,c.And(load(out,expected.size()//8)==expected,s.regs.sp==sp,
                   *(getattr(s.regs,r)==v for r,v in regs),
                   *(getattr(s.regs,f'q{i}')[63:0]==v for i,v in enumerate(vec,8))),
           'incorrect packed hash output or ABI')

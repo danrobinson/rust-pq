@@ -1,5 +1,6 @@
 import Parallel.CacheAppleSignatureBuffer
 import Spec.Correctness
+import Cachepath.WotsLanes
 
 namespace CacheopsRust.cache.parallelSign.AppleAllocator
 open Spec
@@ -78,5 +79,33 @@ theorem ScatteredWots.correct (hv : p.Valid) (call : ScatteredWots p m sk pk a r
     result=wotsSign p m sk pk a := by
   obtain ⟨order,s,initial,value,perm,valid,size,chains,stores,rfl⟩ := call
   exact wots_scatter_readback p hv m sk pk a order perm s valid size initial value chains stores
+
+/-- A packed invocation finishes at the first round in which every lane is
+    exhausted. Its digest already has the right value when a lane goes idle,
+    including the repeated chain IDs in a short final batch. -/
+theorem packed_wots_batch (p : Params) (valid : p.Valid) (msg sk pk : Bytes) (a : Adrs)
+    (ids : Fin 8 → Nat) (bounds : ∀ i, ids i<p.len) :
+    let ds := wotsDigits p msg
+    let seed := fun i => PRF p pk sk {wotsSkAdrs a with word2:=ids i}
+    let step := fun i t => WotsLanes.rounds p pk {a with word2:=ids i} 0 ds[ids i]! (seed i) t
+    ∃ k≤15, (∀ i, step i k = (ds[ids i]!,
+      chain p (seed i) 0 ds[ids i]! pk {a with word2:=ids i})) ∧
+      ∀ t<k, ∃ i, (step i t).1<ds[ids i]! := by
+  intro ds seed step
+  have small (i : Fin 8) : ds[ids i]!≤15 := by
+    have h := wotsDigits_lt p msg (ids i) (bounds i)
+    change ds[ids i]! < p.w at h
+    rw [Params.w,valid.lgw_eq] at h
+    omega
+  obtain ⟨k,hk,done,earlier⟩ := WotsLanes.loop_termination (fun _ : Fin 8 => 0)
+    (fun i => ds[ids i]!) (fun i => ⟨Nat.zero_le _,small i⟩)
+  refine ⟨k,hk,?_,?_⟩
+  · intro i
+    have h := done i
+    simp only [Nat.sub_zero,Nat.zero_add] at h
+    simp only [step,WotsLanes.tracked_lane _ _ _ _ _ (Nat.zero_le _),Nat.sub_zero,Nat.zero_add,h]
+  · intro t ht
+    obtain ⟨i,hi⟩ := earlier t ht
+    exact ⟨i,by simpa [step,WotsLanes.tracked_lane] using hi⟩
 
 end CacheopsRust.cache.parallelSign.AppleAllocator
