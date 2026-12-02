@@ -782,6 +782,50 @@ def batch_xmss_recovery(snapshot,width):
         check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
 
 
+def check_shake_fors_root_vector(env,imports):
+    from functools import lru_cache
+    from cache_fors_recover import PARAM,DIGITS,SIG,verify as recover
+    from cache_packed_keccak import permute_lane
+    from wots_chains import SEED,ADDRESS,RESULT,c,put,wrbytes
+    n,height,count = 16,6,33
+    pc,_ = env.fun(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+    s = env.blank(pc)
+    seed = bytes(range(n))
+    tree,keypair = 0x1209345678,5
+    def digest(kind,level,index,data):
+        address = tree.to_bytes(16,'big')+b''.join(x.to_bytes(4,'big') for x in (kind,keypair,level,index))
+        return hashlib.shake_256(seed+address+data).digest(n)
+    signature = hashlib.shake_256(b'FORS recovery test').digest(n*(height+1)*count)
+    for j,v in enumerate((PARAM,DIGITS,count,SIG,len(signature),SEED,ADDRESS)):
+        setattr(s.regs,f'x{j}',v)
+    s.regs.x8 = RESULT
+    put(s,PARAM+28,height,4)
+    wrbytes(s,SEED,c.BVV(seed))
+    for offset,value,width in ((0,tree,8),(8,0,4),(12,3,4),(16,keypair,4),(20,0,8)):
+        put(s,ADDRESS+offset,value,width)
+    roots = []
+    for i in range(count):
+        digit = (17*i+3) % (1<<height)
+        put(s,DIGITS+4*i,digit,4)
+        index = (i<<height)+digit
+        for level in range(height+1):
+            offset = (i*(height+1)+level)*n
+            block = signature[offset:offset+n]
+            wrbytes(s,SIG+offset,c.BVV(block))
+            if level:
+                block = block+node if index%2 else node+block
+                index //= 2
+            node = digest(3,level,index,block)
+        roots.append(node)
+    # Compute the checked circuit concretely for this vector. Each symbolic
+    # matrix case uses the same circuit with shared lane bindings.
+    from unittest.mock import patch
+    with patch.object(env.packed_lanes,'apply',lru_cache(maxsize=128)(permute_lane)):
+        _,actual = recover(env,imports,height,count,caller=s)
+    require(actual.concrete and actual.concrete_value.to_bytes(n,'big')==digest(4,0,0,b''.join(roots)),
+            'linked FORS recovery disagrees with hashlib')
+
+
 def batch_fors_recovery(snapshot,width):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
@@ -797,6 +841,18 @@ def batch_fors_recovery(snapshot,width):
     imports = import_stubs(image,snapshot)
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     producer = ImageEnv(snapshot,image,width)
+    if width==16:
+        check_shake_fors_root_vector(producer,imports)
+        pc,words = image.function(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+        site, = [i for i,w in enumerate(words) if w==0x0f006480]
+        mutant = replace_word(image,pc+4*site,0x0f0064a0)  # Replace the FORS_ROOTS domain with WOTS_PRF.
+        try:
+            check_fors_root(ImageEnv(snapshot,mutant,width),imports,6,33)
+        except ValueError as exc:
+            if 'FORS roots transcript' not in str(exc):
+                raise
+        else:
+            raise ValueError('accepted an incorrect FORS recovery domain')
     for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
         check_sha2_serial_fors(producer,height,count)
         check_shake_serial_fors(producer,height,count,zero)

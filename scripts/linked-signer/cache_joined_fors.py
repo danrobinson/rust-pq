@@ -124,11 +124,15 @@ def fors_appends(env,t,signer,length,alloc,shim,signature,capacity,randomizer_pt
             recovery.check(t,signature+n,width-n,ids)
             out = integer(t,t.regs.x8)
             require(original_sp<=out and out+n<=STACK,'joined FORS recovery output outside signer frame')
-            root = blob('joined_recovered_fors_root',n)
-            t.memory.store(out,root,size=n,endness='Iend_BE')
-            return_call(t)
             t.inspect.remove_breakpoint('mem_write',bp=write_guard)
             t.inspect.remove_breakpoint('mem_read',bp=read_guard)
+            if recovery.decoder is not None:
+                from cache_fors_recover import verify as recover
+                t,root = recover(env,{env.zero:'_bzero'},recovery.height,len(recovery.digits),caller=t)
+            else:
+                root = blob('joined_recovered_fors_root',n)
+                t.memory.store(out,root,size=n,endness='Iend_BE')
+                return_call(t)
             return t,root,ids
         if pc==recovery.decoder:
             require(ids is None and rows_read==len(samples),'misplaced joined FORS decoder')

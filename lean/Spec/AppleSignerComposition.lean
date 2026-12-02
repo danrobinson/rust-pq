@@ -1,4 +1,5 @@
 import Spec.AppleShakeDigest
+import Spec.Correctness
 import Slhdsa.Proofs.Ht
 
 /-! Pointwise composition of the successful SHAKE signer call equations. The
@@ -191,6 +192,64 @@ def forsRoots (p : Params) (ds : List Nat) (sig pk : Bytes) (a : Adrs) : Bytes :
     climb p node ds[i]! n path p.a pk a
   T p pk { a.setTypeAndClear FORS_ROOTS with keypair := a.keypair } roots
 
+/-- The packed recovery uses the global tree index to choose child order
+    and to form the address. The scalar specification uses the digit for order. -/
+structure ForsClimb (p : Params) (pk sig : Bytes) (a : Adrs) (tree digit : Nat) where
+  value : Nat → Bytes
+  leaf : value 0 = F p pk {a with word2 := 0, word3 := tree*2^p.a+digit}
+    (block p sig (tree*(p.a+1)))
+  next : ∀ j < p.a,
+    let index := tree*2^p.a+digit
+    let auth := (sig.drop ((tree*(p.a+1)+1)*p.n)).take (p.a*p.n)
+    let sibling := block p auth j
+    value (j+1) = H p pk {a with word2 := j+1, word3 := index/2^(j+1)}
+      (if index/2^j%2=0 then value j ++ sibling else sibling ++ value j)
+
+theorem ForsClimb.eq_spec {p pk sig a tree digit} (v : ForsClimb p pk sig a tree digit) :
+    let index := tree*2^p.a+digit
+    let leaf := F p pk {a with word2 := 0, word3 := index} (block p sig (tree*(p.a+1)))
+    let auth := (sig.drop ((tree*(p.a+1)+1)*p.n)).take (p.a*p.n)
+    v.value p.a = climb p leaf digit index auth p.a pk a := by
+  intro index leaf auth
+  have run (j : Nat) (hj : j ≤ p.a) :
+      (List.range j).foldl (parent p pk auth digit a) (leaf,index) =
+        (v.value j,index/2^j) := by
+    induction j with
+    | zero => simp [leaf, index, v.leaf]
+    | succ j ih =>
+      have live : j < p.a := by omega
+      have hbit : index / 2^j % 2 = digit / 2^j % 2 := by
+        obtain ⟨split,even⟩ := Spec.div_split tree digit j p.a live
+        simp [index,split,Nat.add_mod,even]
+      have half : index / 2^(j+1) = index / 2^j / 2 := by rw [Nat.pow_succ,Nat.div_div_eq_div_mul]
+      rw [List.range_succ,List.foldl_append,ih (by omega)]
+      simp only [List.foldl_cons,List.foldl_nil,parent]
+      have step := v.next j live
+      change v.value (j+1) = H p pk {a with word2 := j+1, word3 := index/2^(j+1)}
+        (if index/2^j%2=0 then v.value j ++ block p auth j else block p auth j ++ v.value j) at step
+      rw [hbit,half] at step
+      rw [half]
+      split <;> rename_i bit
+      · simp only [bit,ite_true] at step
+        rw [step]
+      · have oddHalf (t : Nat) (odd : t%2≠0) : (t-1)/2=t/2 := by omega
+        have odd := oddHalf (index/2^j) (by rwa [hbit])
+        simp only [bit,ite_false] at step
+        rw [odd,step]
+  exact (congrArg Prod.fst (run p.a (by omega))).symm
+
+theorem forsRoots_of_calls {p pk sig a ds} (roots : Nat → Bytes)
+    (completed : ∀ i < p.k, ∃ row : ForsClimb p pk sig a i ds[i]!, roots i = row.value p.a)
+    (root : Bytes) (finish : root = T p pk
+      {a.setTypeAndClear FORS_ROOTS with keypair := a.keypair} ((List.range p.k).flatMap roots)) :
+    root = forsRoots p ds sig pk a := by
+  rw [finish,forsRoots]
+  congr 1
+  apply List.flatMap_congr
+  intro i hi
+  obtain ⟨row,last⟩ := completed i (List.mem_range.mp hi)
+  exact last.trans row.eq_spec
+
 def sponge (scratch : Scratch) (data : Bytes) (n : Nat) :=
   Digest.finish scratch (data.foldl Keccak.feed Keccak.initial) n
 
@@ -360,6 +419,7 @@ theorem trace_iff {p msg sk random out} (h : p ∈ parameterSets) :
     · simp [dg, Hmsg, (supported h).1, sponge_eq _ _ _ (supported h).2.2, pkSeed]
     · rw [layers_eq calls]; rfl
 
+#print axioms forsRoots_of_calls
 #print axioms ForsNodeSteps.eq_spec
 #print axioms forsRows_of_calls
 #print axioms trace_iff

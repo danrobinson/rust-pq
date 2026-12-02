@@ -3,7 +3,7 @@ from wots_batch import READBUF
 from wots_chains import agrees,angr,blob,c,integer,load,require,return_call,unsigned
 
 
-def finish(env,t,sponge,dst,result,cursor):
+def finish(env,t,sponge,dst,result,cursor,*,permutation=None):
     start,end = env.fun(b'6Sponge6finish',b'6slhdsa8shake256')
     single = env.fun(b'4sha36single',b'8shake256')[0]
     n = result.size()//8
@@ -59,7 +59,12 @@ def finish(env,t,sponge,dst,result,cursor):
             # The machine permutation theorem identifies these 200 result bytes.
             # Split off the prefix so the signer can use arbitrary digest bytes
             # without re-expanding 24 Keccak rounds at every downstream branch.
-            output = c.Concat(result,blob('remaining_permutation_bytes',200-n))
+            if permutation is None:
+                output = c.Concat(result,blob('remaining_permutation_bytes',200-n))
+            else:
+                require(permutation.size()==1600,'incomplete final SHAKE permutation')
+                agrees(t,permutation.get_bytes(0,n),result,'incorrect final SHAKE prefix')
+                output = permutation
             t.memory.store(sponge,output,endness='Iend_BE',inspect=False)
             permuted = True
             return_call(t)

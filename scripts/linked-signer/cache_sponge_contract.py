@@ -35,6 +35,12 @@ def sponge_primitives(image):
     return certificate(*decode_single(image),single=True)
 
 
+@lru_cache(maxsize=1)
+def certified_single(image):
+    proof = 'import Spec.AppleShakeDigest\n'+sponge_primitives(image)
+    audit(proof,'LinkedArmSingle.permutation_eq')
+
+
 @lru_cache(maxsize=4)
 def certify_digest(image,randomizer_fields,digest_fields):
     """Use only the field identities established at the live native absorb calls."""
