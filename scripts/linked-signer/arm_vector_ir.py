@@ -50,9 +50,9 @@ class UnsignedLaneShift:
         result = []
         for word, count in zip(value.chop(self.width), shifts.chop(self.width)):
             count = c.simplify(count[7:0])
-            require(count.concrete, "expected static USHL count")
-            delta = (count.concrete_value ^ 128) - 128
-            result.append(word << delta if delta >= 0 else c.LShR(word, -delta))
+            left = count.zero_extend(self.width - 8)
+            right = (-count).zero_extend(self.width - 8)
+            result.append(c.If(count[7:7] == 0, word << left, c.LShR(word, right)))
         return c.Concat(*result)
 
 

@@ -158,6 +158,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_wots_sign import verify as check_wots_driver
     from fors_inputs import check_decoder
     from cache_fors_recover import verify as check_fors_root
+    from cache_fors_producers import check as check_fors_producer
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -181,6 +182,21 @@ example (s : State) (start : s.pc={drop}) :
     reserve, = [addr for name,addr in image.symbols if b'7reserve21do_reserve_and_handle' in name
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
+        producer = ImageEnv(snapshot,image,width)
+        if width==16:
+            pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
+            slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
+            # XOR the sibling indices with zero instead of one.
+            mutant = replace_word(pc+4*slot,0x4ea01c00)
+            try:
+                check_fors_producer(ImageEnv(snapshot,mutant,width),zero,6,33,'group_level')
+            except ValueError as exc:
+                if 'FORS child index' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted the selected FORS node as its own sibling')
+        for mode in ('secret','node'):
+            check_fors_producer(producer,zero,6,33,mode)
         check_compatibility(ImageEnv(snapshot,image,width))
         for shake in (False,True):
             check_job_collect(ImageEnv(snapshot,image,width),shake)
@@ -200,6 +216,9 @@ example (s : State) (start : s.pc={drop}) :
             check_xmss(project,image,width,height)
             check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
         for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
+            for first in range(0,count,8):
+                for mode in ('group_secret','group_level'):
+                    check_fors_producer(producer,zero,height,count,mode,first)
             check_decoder(ImageEnv(snapshot,image,width),height,count)
             check_fors_root(ImageEnv(snapshot,image,width),imports,height,count)
             check_sha2_fors(ImageEnv(snapshot,image,width),imports,height,count)
