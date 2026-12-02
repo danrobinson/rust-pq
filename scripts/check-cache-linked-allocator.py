@@ -548,6 +548,23 @@ def batch_sha2_compression(snapshot,width):
             check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
 
 
+def check_repeated_sha_operands():
+    from segmented import Compression
+    from wots_chains import blob,require
+    sha = Compression(16,None)
+    x,y = blob('operand_x',1),blob('operand_y',1)
+    a = (x+y).zero_extend(120)
+    b = ((x^y)+((x&y)<<1)).zero_extend(120)
+    state = blob('operand_state',16)
+    for form in (a,b):
+        sha.op('H',form,state,state)
+    for native,reference in ((a,b),(b,a)):
+        with sha.reference_batch():
+            expected = sha.op('H',reference,state,state)
+        require(sha.op('H',native,state,state) is expected,'lost equal SHA operands across batches')
+        require(sha.op('H',native^1,state,state) is not expected,'merged unequal SHA operands')
+
+
 def check_repeated_fors_leaf(env):
     from cache_sha2_fors_gen import verify
     from wots_chains import KEY,RESULT,blob,c,wrbytes
@@ -580,6 +597,7 @@ def batch_tree_nodes(snapshot,width):
     imports = import_stubs(image,snapshot)
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     producer = ImageEnv(snapshot,image,width)
+    check_repeated_sha_operands()
     check_repeated_fors_leaf(producer)
     check_shake_pk(producer)
     check_shake_xmss_leaf_vector(producer)

@@ -52,31 +52,31 @@ def verify(env,path,k,*,caller=None):
         env.sha_endpoint_compressor = Compression(16,None)
     sha = env.sha_endpoint_compressor
     prefixes,tails,expected = [],[],[]
-    for i in range(k):
-        buf,tail_size = dst+i*total,total-22-count*n
-        if caller is None:
-            prefix,tail = blob('preserved_prefix',22),blob('preserved_padding',tail_size)
-            wrbytes(s,buf,prefix)
-            wrbytes(s,buf+22+count*n,tail)
-        else:
-            prefix,tail = load(s,buf,22),load(s,buf+22+count*n,tail_size)
-        prefixes.append(prefix)
-        tails.append(tail)
-        kp = native.get_bytes(16,4).reversed if k==1 else first+i
-        for chain in range(count):
-            v = secret
-            for t in range(16):
-                adr = c.Concat(layer[7:0],tree,c.BVV(5 if t==0 else 0,8),kp,c.BVV(chain,32),c.BVV(max(0,t-1),32))
-                msg = c.Concat(adr,v)
-                used = 22+n
-                pad = b'\x80'+bytes(61-used)+((64+used)*8).to_bytes(2,'big')
-                v = c.Concat(*sha.block(initial,c.Concat(msg,c.BVV(pad)))).get_bytes(0,n)
-            expected.append(v)
+    with sha.reference_batch():
+        for i in range(k):
+            buf,tail_size = dst+i*total,total-22-count*n
+            if caller is None:
+                prefix,tail = blob('preserved_prefix',22),blob('preserved_padding',tail_size)
+                wrbytes(s,buf,prefix)
+                wrbytes(s,buf+22+count*n,tail)
+            else:
+                prefix,tail = load(s,buf,22),load(s,buf+22+count*n,tail_size)
+            prefixes.append(prefix)
+            tails.append(tail)
+            kp = native.get_bytes(16,4).reversed if k==1 else first+i
+            for chain in range(count):
+                v = secret
+                for t in range(16):
+                    adr = c.Concat(layer[7:0],tree,c.BVV(5 if t==0 else 0,8),kp,c.BVV(chain,32),c.BVV(max(0,t-1),32))
+                    msg = c.Concat(adr,v)
+                    used = 22+n
+                    pad = b'\x80'+bytes(61-used)+((64+used)*8).to_bytes(2,'big')
+                    v = c.Concat(*sha.block(initial,c.Concat(msg,c.BVV(pad)))).get_bytes(0,n)
+                expected.append(v)
     for pc,words in funcs.items():
         if pc not in env.sha_endpoint_hooks:
-            sha.hooks(env.project,path,pc,words)
+            sha.hooks(env.project,path,pc,words,reindex=False)
             env.sha_endpoint_hooks.add(pc)
-    sha.index_applications()
     abi = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     def guard(st,event):

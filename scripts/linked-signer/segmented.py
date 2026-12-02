@@ -61,6 +61,7 @@ class Compression(SeedCompression):
     def __init__(self, n, seed):
         self.applications = seed.applications if seed is not None else {}
         self.reference_keys = None
+        self.replay_keys = None
         self.bits = bits = 32 if n == 16 else 64
         src = (
             Path(__file__).resolve().parents[2] / f"lean/Spec/Sha{bits * 8}.lean"
@@ -127,7 +128,8 @@ class Compression(SeedCompression):
         key = (opcode, *(c.simplify(v) for v in values))
         if self.reference_keys is not None:
             self.reference_keys.add(key)
-        if getattr(self, "index", None) is not None and key not in self.applications:
+        known = self.applications if self.replay_keys is None else self.replay_keys
+        if getattr(self, "index", None) is not None and key not in known:
             # Different instruction order can commute lane additions. Reuse an
             # abstract instruction result only after proving all operands equal.
             for previous in self.index.get(
@@ -135,6 +137,11 @@ class Compression(SeedCompression):
             ):
                 mismatch = c.Or(*(a != b for a, b in zip(key[1:], previous[1:])))
                 if not c.Solver().satisfiable(extra_constraints=[mismatch]):
+                    # The native form may have been interned by an earlier batch.
+                    # Its old binding still denotes that operation. Return the current
+                    # reference binding after proving the two inputs coincide.
+                    if self.replay_keys is not None:
+                        return self.applications[previous]
                     self.applications[key] = self.applications[previous]
                     break
         return super().op(opcode, *values)
@@ -153,6 +160,7 @@ class Compression(SeedCompression):
 
     def index_applications(self, keys=None):
         self.index = {}
+        self.replay_keys = keys
         for previous in self.applications if keys is None else keys:
             self.index.setdefault(
                 (previous[0], tuple(v.variables for v in previous[1:])), []
