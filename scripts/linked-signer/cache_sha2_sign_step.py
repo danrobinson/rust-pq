@@ -1,9 +1,9 @@
 """Replay fused WOTS signing kernel dispatch, refill, and full-batch back edges."""
 from cache_tail_live import trace_reads,check_backedge
-from wots_chains import STACK,RETURN,agrees,blob,c,integer,load,put,require,wrbytes
+from wots_chains import agrees,blob,c,integer,load,put,require,wrbytes
 
 
-def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec):
+def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec,stack,resume):
     n = env.n
     mixed,_ = env.fun(f'20step4_distinct_headsKj{n:x}_EB6_'.encode(),b'8arm_wide')
     shared,_ = env.fun(f'17run_shared4_stepsKj{n:x}_EB6_'.encode(),b'8arm_wide')
@@ -58,7 +58,7 @@ def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec):
     for v in remaining[1:]:
         minimum = c.If(c.ULT(v,minimum),v,minimum)
     origin = s.copy()
-    reads = trace_reads(s)
+    reads = trace_reads(s,stack)
     domain = tuple(s.solver.constraints)
     todo,stopped = [(s,0)],[]
     while todo:
@@ -82,7 +82,7 @@ def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec):
         agrees(t,t.regs.x0,state,'signing kernel seed state')
         def frame(reg,size):
             p = integer(t,getattr(t.regs,reg))
-            require(sp<=p and p+size<=STACK,'fused signing input outside frame')
+            require(sp<=p and p+size<=stack,'fused signing input outside frame')
             return p
         tab = frame('x1',192 if distinct else 48)
         hdr = frame('x2',64 if distinct else 16)
@@ -135,7 +135,7 @@ def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec):
         todo,ends = [(t,0)],[]
         while todo:
             st,i = todo.pop()
-            if st.addr in (hot,tail,RETURN):
+            if st.addr in (hot,tail,resume):
                 st.globals['trace_tail'] = False
                 ends.append(st)
                 continue
@@ -166,9 +166,9 @@ def verify(env,s,pc,words,ids,digits,secret,state,heads,regs,vec):
             agrees(st,c.If(c.ULT(count-cursor,done),count-cursor,c.BVV(done,64)),taken,'signing refill count')
             observed = [(j,k) for j,off,sz in st.globals['writes'] for k in range(off,off+sz)]
             require(sorted(observed)==writes,'missing or repeated signature output byte')
-            require(st.addr==(hot if len(active)==4 else tail if active else RETURN),'wrong signing continuation')
+            require(st.addr==(hot if len(active)==4 else tail if active else resume),'wrong signing continuation')
             if not active:
-                agrees(st,st.regs.sp,STACK,'completed signing stack')
+                agrees(st,st.regs.sp,stack,'completed signing stack')
                 for j,v in enumerate(regs,18):
                     agrees(st,getattr(st.regs,f'x{j}'),v,'completed signing register')
                 for j,v in enumerate(vec,8):

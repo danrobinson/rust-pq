@@ -1,9 +1,9 @@
 """Prove the inline one-to-three-lane SHA-2 fused signing tails."""
 from cache_tail_live import trace_reads,check_backedge
-from wots_chains import STACK,RETURN,agrees,blob,c,integer,load,put,require,wrbytes
+from wots_chains import agrees,blob,c,integer,load,put,require,wrbytes
 
 
-def verify(env,pc,words,links,heads,secret,initial,address,sha,regs,vec):
+def verify(env,pc,words,links,heads,secret,initial,address,sha,regs,vec,stack,resume):
     n = env.n
     count = 2*n+3
     layer,tree,kp = address
@@ -55,14 +55,14 @@ def verify(env,pc,words,links,heads,secret,initial,address,sha,regs,vec):
             s.globals['writes'] = ()
             s.globals['refills'] = 0
             origin = s.copy()
-            incoming = trace_reads(s)
+            incoming = trace_reads(s,stack)
             full = c.Solver()
             full.add(tuple(s.solver.constraints))
             require(full.satisfiable(),'unreachable symbolic signing tail case')
             todo,ends = [(s,0)],[]
             while todo:
                 t,i = todo.pop()
-                if i and t.addr in (tail,RETURN):
+                if i and t.addr in (tail,resume):
                     t.globals['trace_tail'] = False
                     ends.append(t)
                     continue
@@ -77,9 +77,9 @@ def verify(env,pc,words,links,heads,secret,initial,address,sha,regs,vec):
                 writes = sorted((j,k) for j,off,size in t.globals['writes'] for k in range(off,off+size))
                 require(writes==[(j,k) for j in range(lanes) if j not in active for k in range(n)],
                         'missing or repeated signing tail output')
-                require((t.addr==RETURN)==(not active),'wrong signing tail termination')
-                if t.addr==RETURN:
-                    agrees(t,t.regs.sp,STACK,'signing tail returned stack')
+                require((t.addr==resume)==(not active),'wrong signing tail termination')
+                if t.addr==resume:
+                    agrees(t,t.regs.sp,stack,'signing tail returned stack')
                     for j,v in enumerate(regs,18):
                         agrees(t,getattr(t.regs,f'x{j}'),v,'signing tail returned register')
                     for j,v in enumerate(vec,8):

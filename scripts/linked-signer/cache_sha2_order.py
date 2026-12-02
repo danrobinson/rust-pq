@@ -2,16 +2,15 @@
 from wots_chains import KEY,RESULT,RETURN,STACK,c,angr,put,load,agrees,integer,require
 
 
-def verify(env,recover):
+def verify(env,recover,*,stack=STACK,src=KEY):
     n = env.n
     stem = b'15sort_descending' if recover else f'15wots_sign_fusedKj{n:x}_EB6_'.encode()
     pc,_ = env.fun(stem,b'8arm_wide')
-    sp = STACK-(176 if recover else 112+(944 if n==16 else 976))
+    sp = stack-(176 if recover else 112+(944 if n==16 else 976))
     hist = sp+(0 if recover else 192 if n==16 else 224)
     cursor = hist+16
     out = RESULT if recover else cursor+128
     count,prefix,scatter,exit_at = (13,21,88,100) if recover else (18,26,88,100)
-    src = KEY
     length = c.BVS('chain_count',7).zero_extend(57) if recover else c.BVV(2*n+3,64)
     initial = [c.BVS('bucket_count',7).zero_extend(57) for _ in range(16)]
     for phase in ('entry','count','prefix','scatter'):
@@ -27,8 +26,7 @@ def verify(env,recover):
             def check(st,j,v):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'SHA-2 order register x'+str(j))
             counts = [v[7:0] for v in initial]
-            if phase!='entry':
-                s.regs.sp = sp
+            s.regs.sp = stack if phase=='entry' else sp
             saved = {j:getattr(s.regs,f'x{j}') for j in (20,19,29,30)}
             if recover and phase!='entry':
                 for j,off in ((20,144),(19,152),(29,160),(30,168)):
@@ -69,7 +67,7 @@ def verify(env,recover):
                 k = getattr(st.inspect,ev+'_length')
                 if isinstance(addr,int) or addr.concrete:
                     p = integer(st,addr)
-                    require(sp<=p and p+k<=STACK,'descending sort frame extent')
+                    require(sp<=p and p+k<=stack,'descending sort frame extent')
                     if not recover and phase=='prefix' and ev=='mem_write':
                         require(cursor<=p and p+k<=out+67,'signing sort overwrote preserved frame')
                     if phase=='count' and ev=='mem_write':
@@ -172,6 +170,6 @@ def verify(env,recover):
             t, = nx.flat_successors
         require(t.addr==RETURN and not t.solver.constraints,'restricted descending sort return')
         agrees(t,t.regs.x0,total,'returned positive chain count')
-        agrees(t,t.regs.sp,STACK,'descending sort returned stack')
+        agrees(t,t.regs.sp,stack,'descending sort returned stack')
         for j,v in saved.items():
             agrees(t,getattr(t.regs,f'x{j}'),v,'descending sort result ABI')

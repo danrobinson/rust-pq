@@ -2,18 +2,29 @@
 from segmented import Compression
 from sha256_seed import vector,add4
 from wots_batch import READBUF
-from wots_chains import KEY,STACK,agrees,angr,blob,c,integer,load,put,require,wrbytes
+from wots_chains import KEY,RETURN,STACK,agrees,angr,blob,c,integer,load,put,require,wrbytes
 
 
-def verify(env,path):
+def verify(env,path,*,layout=None):
     n = env.n
-    count = 2*n+3
     pc,words = env.image.function(f'15wots_sign_fusedKj{n:x}_EB6_'.encode(),b'8arm_wide')
     mixed,_ = env.fun(f'20step4_distinct_headsKj{n:x}_EB6_'.encode(),b'8arm_wide')
-    state,sk,addr,digits,sig = [KEY+0x180000+i*65536 for i in range(5)]
+    if layout is None:
+        state,sk,addr,digits,sig = [KEY+0x180000+i*65536 for i in range(5)]
+        stack,resume = STACK,RETURN
+    else:
+        stack,state,sk,addr,digits,sig,resume = layout
+    from sha2_tree_hash import round_hooks
     sha = Compression(16,None)
-    sha.hooks(env.project,path,pc,words)
+    with round_hooks(env,pc,words,(sha,)):
+        return check_layout(env,sha,pc,words,mixed,stack,resume,state,sk,addr,digits,sig)
+
+
+def check_layout(env,sha,pc,words,mixed,stack,resume,state,sk,addr,digits,sig):
+    n = env.n
+    count = 2*n+3
     s = env.blank(pc)
+    s.regs.sp,s.regs.lr = stack,resume
     regs = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     vec = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     for j,v in enumerate((state,sk,addr,digits,count,sig,n*count)):
@@ -76,7 +87,7 @@ def verify(env,path):
         at = integer(st,p)
         if st.globals.get('sign_step') is not None and ev=='mem_write':
             require(at+k<=order or at>=order+67,'signer overwrote sorted order')
-        ranges = [(integer(st,st.regs.sp),STACK)]
+        ranges = [(integer(st,st.regs.sp),stack)]
         if ev=='mem_read':
             ranges.extend(((state,state+32),(addr,addr+28),(const,const+extent),(sk,sk+n)))
         require(any(a<=at and at+k<=b for a,b in ranges),'signing gather escaped live objects')
@@ -121,7 +132,7 @@ def verify(env,path):
     require(not full.satisfiable(extra_constraints=[~c.And(*s.solver.constraints)]),'restricted signing gather')
     agrees(s,s.regs.x0,state,'four PRFs seed state')
     head,headers,lo,hi = [integer(s,getattr(s.regs,f'x{j}')) for j in range(1,5)]
-    require(all(sp<=p and p+k<=STACK for p,k in ((head,192),(headers,64),(lo,64),(hi,64))),
+    require(all(sp<=p and p+k<=stack for p,k in ((head,192),(headers,64),(lo,64),(hi,64))),
             'four PRF arguments outside frame')
     prefix = c.Concat(layer[7:0],tree,c.BVV(5,8),kp,c.BVV(0,16))
     m = vector(prefix.chop(32))
@@ -147,6 +158,7 @@ def verify(env,path):
     hash_head = (m,sha.op('H',a,e,wk),sha.op('H2',e,a,wk))
     from cache_sha2_sign_step import verify as verify_step
     heads = {0:hash_head,5:expected_head}
-    links = verify_step(env,entry,pc,words,ids,ds,secret,state,heads,regs,vec)
+    links = verify_step(env,entry,pc,words,ids,ds,secret,state,heads,regs,vec,stack,resume)
     from cache_sha2_sign_tail import verify as verify_tail
-    verify_tail(env,pc,words,links,heads,secret,initial,(layer,tree,kp),sha,regs,vec)
+    verify_tail(env,pc,words,links,heads,secret,initial,(layer,tree,kp),sha,regs,vec,stack,resume)
+    return sp
