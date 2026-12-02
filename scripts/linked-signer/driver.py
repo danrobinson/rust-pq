@@ -84,6 +84,13 @@ def store_blocks(state,at,value):
         wrbytes(state,at+off,value.get_bytes(off,width))
 
 
+def retire_frame(state,bottom,top):
+    # Separate cells keep a retired stack allocation inside angr's page geometry
+    # when the caller later merges the two authentication-path branches.
+    for off,width in page_chunks(bottom,top-bottom):
+        state.memory.store(bottom+off,blob('retired_frame',width),inspect=False)
+
+
 def chunks(name, size):
     return [(i, blob(name, min(size - i, 128))) for i in range(0, size, 128)]
 

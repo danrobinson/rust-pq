@@ -1,4 +1,5 @@
 """Follow the recovered FORS root through the per-layer WOTS signature append."""
+from driver import retire_frame
 from cache_serial_wots import Wots
 from cache_wots_sign import signature_bytes,verify as verify_driver
 from wots_digits_native import replay_digits
@@ -66,7 +67,7 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
                 if layout not in env.wots_driver_layouts:
                     env.wots_driver_layouts[layout] = verify_driver(env,layout)
                 bottom = env.wots_driver_layouts[layout]
-                t.memory.store(bottom,c.BVS('retired_sign_frame',8*(layout[0]-bottom)),inspect=False)
+                retire_frame(t,bottom,layout[0])
                 digit_words = [load(t,digits+4*j,4).reversed for j in range(wots.count)]
                 signature_value = signature_bytes(env,load(t,seed,n),load(t,sk,n),address,digit_words)
             signed = wots.sign_message(t,root,sk,seed,address,dest,width,signature=signature_value)

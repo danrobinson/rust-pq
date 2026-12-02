@@ -33,6 +33,8 @@ from driver import (
 
 
 def check_digit_sum(value,digits):
+    if c.is_true(c.simplify(value==sum(digits))):
+        return
     def terms(expr):
         if expr.op == "__add__":
             return [term for arg in expr.args for term in terms(arg)]

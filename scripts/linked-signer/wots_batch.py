@@ -57,6 +57,8 @@ HEAP, DIGITS, SIG, READBUF, WRITEBUF = (
 
 class Batch:
     lanes = 2
+    stack_top,return_pc,result_ptr = STACK,RETURN,RESULT
+    seed_ptr,address_ptr,digits_ptr,signature_ptr = SEED,ADDRESS,DIGITS,SIG
 
     def __init__(self, env, kind, path):
         self.e, self.n, self.kind = env, env.n, kind
@@ -100,7 +102,7 @@ class Batch:
         )
         self.initialize_state()
 
-    def initialize_state(self):
+    def initialize_state(self,bind_permutation=None):
         env,kind = self.e,self.kind
         self.seed, self.sk = blob("pk_seed", self.n), blob("sk_seed", self.n)
         self.layer, self.tree, self.kp = (
@@ -110,6 +112,7 @@ class Batch:
         )
         self.state = env.blank(self.body[0])
         s = self.state
+        s.regs.sp,s.regs.x30 = self.stack_top,self.return_pc
         self.abi = {i: getattr(s.regs, f"x{i}") for i in range(18, 31)}
         self.simd = {i: getattr(s.regs, f"q{i}")[63:0] for i in range(8, 16)}
         self.end = [blob("endpoint", self.n) for _ in range(self.chain_count + 1)]
@@ -143,8 +146,9 @@ class Batch:
             pos = 0
 
             def permute():
-                next = blob("T_permuted_state", 200)
-                self.single.append((c.Concat(*state), next))
+                before = c.Concat(*state)
+                next = bind_permutation(before) if bind_permutation else blob("T_permuted_state", 200)
+                self.single.append((before, next))
                 return next.chop(64)
 
             for field in fields:
@@ -158,8 +162,9 @@ class Batch:
             state[16] = state[16] ^ c.BVV(bytes(7) + b"\x80")
             self.root = permute()[0 : self.n // 8]
             self.root = c.Concat(*self.root)
-        wrbytes(s, SEED, self.seed)
-        wrbytes(s, KEY, self.sk)
+        wrbytes(s, self.seed_ptr, self.seed)
+        if kind!="recover":
+            wrbytes(s, KEY, self.sk)
         for off, size, v in [
             (0, 8, self.tree),
             (8, 4, self.layer),
@@ -168,17 +173,17 @@ class Batch:
             (20, 4, blob("previous_word2", 4)),
             (24, 4, blob("previous_word3", 4)),
         ]:
-            put(s, ADDRESS + off, v, size)
+            put(s, self.address_ptr + off, v, size)
         siglen = c.BVS("full_input_signature_slice_length", 63).zero_extend(1)
         s.add_constraints(c.UGE(siglen, self.n * self.chain_count))
         args = {
-            "keygen": [KEY, SEED, ADDRESS],
-            "sign": [KEY, SEED, ADDRESS, DIGITS, self.chain_count],
-            "recover": [SIG, siglen, SEED, ADDRESS, DIGITS, self.chain_count],
+            "keygen": [KEY, self.seed_ptr, self.address_ptr],
+            "sign": [KEY, self.seed_ptr, self.address_ptr, self.digits_ptr, self.chain_count],
+            "recover": [self.signature_ptr, siglen, self.seed_ptr, self.address_ptr, self.digits_ptr, self.chain_count],
         }
         for i, v in enumerate(args[kind]):
             setattr(s.regs, f"x{i}", v)
-        s.regs.x8 = RESULT
+        s.regs.x8 = self.result_ptr
         for k in ("read", "write"):
             s.inspect.b(
                 "mem_" + k,
@@ -213,18 +218,19 @@ class Batch:
                     )
             lo, length = self.e.const
             ranges = [
-                (STACK - 16384, STACK),
-                (RESULT, RESULT + (24 if self.kind == "sign" else self.n)),
+                (self.stack_top - 16384, self.stack_top),
+                (self.result_ptr, self.result_ptr + (24 if self.kind == "sign" else self.n)),
                 (READBUF, READBUF + 64),
                 (WRITEBUF, WRITEBUF + 64),
             ]
             if self.allocated:
                 ranges.append((HEAP, HEAP + self.chain_count * self.n))
             if kind == "read":
+                if self.kind != "recover":
+                    ranges.append((KEY, KEY + self.n))
                 ranges += [
-                    (KEY, KEY + self.n),
-                    (SEED, SEED + self.n),
-                    (ADDRESS, ADDRESS + 28),
+                    (self.seed_ptr, self.seed_ptr + self.n),
+                    (self.address_ptr, self.address_ptr + 28),
                     (lo, lo + length),
                 ]
             require(
@@ -240,10 +246,10 @@ class Batch:
                 if expr.variables != idx.variables:
                     continue
                 for base, scale, data, delta in [
-                    (DIGITS, 4, self.ds[k].reversed, 0)
-                ] + [(SIG, self.n, self.sig[k], j) for j in range(0, self.n, 8)]:
+                    (self.digits_ptr, 4, self.ds[k].reversed, 0)
+                ] + [(self.signature_ptr, self.n, self.sig[k], j) for j in range(0, self.n, 8)]:
                     if delta + size > data.size() // 8 or (
-                        base == SIG and self.kind != "recover"
+                        base == self.signature_ptr and self.kind != "recover"
                     ):
                         continue
                     if not c.is_true(c.simplify(expr == base + scale * idx + delta)):
@@ -317,13 +323,13 @@ class Batch:
         def buf(i, count):
             addr = integer(s, x[i])
             require(
-                integer(s, s.regs.sp) <= addr <= STACK - count, "callee stack buffer"
+                integer(s, s.regs.sp) <= addr <= self.stack_top - count, "callee stack buffer"
             )
             return addr
 
         if name == "order":
             require(self.kind != "keygen" and not self.order_seen, "extra chain order")
-            reg(0, DIGITS)
+            reg(0, self.digits_ptr)
             reg(1, self.chain_count)
             p = buf(8, 67 * 8)
             for i, v in enumerate(self.ids):
@@ -407,8 +413,8 @@ class Batch:
                 else min(self.at + 1, self.chain_count - 1),
             ]
             ids = [c.BVV(k, 64) if self.kind == "keygen" else self.ids[k] for k in ks]
-            reg(1, SEED)
-            reg(2, ADDRESS)
+            reg(1, self.seed_ptr)
+            reg(2, self.address_ptr)
             reg(3, ids[0])
             reg(4, ids[1])
             inp = (
@@ -430,11 +436,11 @@ class Batch:
             if self.kind != "keygen":
                 for k in ks:
                     for j in range(4):
-                        require((DIGITS, k, j) in self.read_log, "missing WOTS digit")
+                        require((self.digits_ptr, k, j) in self.read_log, "missing WOTS digit")
                     if self.kind == "recover":
                         for j in range(self.n):
                             require(
-                                (SIG, k, j) in self.read_log,
+                                (self.signature_ptr, k, j) in self.read_log,
                                 "missing signature input byte",
                             )
             outs = [
@@ -467,7 +473,7 @@ class Batch:
         s = self.state
         initial = tuple(s.solver.constraints)
         for step in range(5000):
-            if s.addr == RETURN:
+            if s.addr == self.return_pc:
                 if self.kind == "sign":
                     self.flush()
                     require(self.at == self.chain_count, "incomplete signature")
@@ -475,14 +481,14 @@ class Batch:
                     for j, v in enumerate(
                         [self.n * self.chain_count, HEAP, self.n * self.chain_count]
                     ):
-                        agrees(s, unsigned(s, RESULT + j * 8), v, "signature Vec")
+                        agrees(s, unsigned(s, self.result_ptr + j * 8), v, "signature Vec")
                 else:
                     require(
                         self.finished and self.single_at == len(self.single),
                         "missing public key permutation",
                     )
-                    agrees(s, load(s, RESULT, self.n), self.root, "returned key")
-                agrees(s, s.regs.sp, STACK, "return SP")
+                    agrees(s, load(s, self.result_ptr, self.n), self.root, "returned key")
+                agrees(s, s.regs.sp, self.stack_top, "return SP")
                 for j, v in self.abi.items():
                     agrees(s, getattr(s.regs, f"x{j}"), v, "preserved register")
                 for j, v in self.simd.items():

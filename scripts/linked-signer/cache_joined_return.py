@@ -1,7 +1,7 @@
 """Replay cached siblings and normal cleanup of the parallel signature."""
 from cache_callback_join import next_instruction
 from wots_batch import READBUF
-from wots_chains import STACK,agrees,angr,blob,c,integer,load,require,return_call,unsigned
+from wots_chains import STACK,agrees,angr,c,integer,load,require,return_call,unsigned
 
 
 def cached_auth(env,t,signer,length,base,leaf,hp,dest,temp):
@@ -9,15 +9,27 @@ def cached_auth(env,t,signer,length,base,leaf,hp,dest,temp):
     frame = integer(t,t.regs.sp)
     siblings = []
     for level in range(hp):
-        offset = (2<<hp)-(2<<(hp-level))+(c.LShR(leaf,level)^1).zero_extend(32)
-        siblings.append((base+n*offset,blob('joined_cache_sibling',n)))
+        row = (2<<hp)-(2<<(hp-level))
+        sibling = c.LShR(leaf,level)^1
+        count = 1<<(hp-level)
+        agrees(t,c.ULT(sibling,count),True,'cached sibling outside its tree level')
+        ptr = c.simplify(base+n*(row+sibling.zero_extend(32)))
+        if ptr.concrete:
+            value = load(t,ptr,n)
+        else:
+            # The address checked at the native load selects one row of this
+            # very allocation. The checked bound makes the default unreachable.
+            nodes = {i:load(t,base+n*(row+i),n) for i in range(count)}
+            value = c.ite_dict(sibling,nodes,nodes[0])
+        siblings.append((ptr,value))
     free = env.fun(b'___rust_dealloc',b'___rustc')[0]
     copied = set()
     released = False
     def access(st,event):
         addr = getattr(st.inspect,event+'_address')
         size = integer(st,getattr(st.inspect,event+'_length'))
-        if event=='mem_read' and not isinstance(addr,int) and addr.symbolic:
+        if event=='mem_read' and (not isinstance(addr,int) and addr.symbolic or
+                                  base<=integer(st,addr)<base+n*((2<<hp)-1)):
             for expected,value in siblings:
                 delta = c.simplify(addr-expected)
                 if delta.concrete or st.solver.unique(delta):

@@ -93,6 +93,26 @@ theorem ForsRecovery.correct {p sig md pk a out} (run : ForsRecovery p sig md pk
   obtain ⟨value,leaves,parents,compressed⟩ := run
   exact observed_fors_root p pk sig md a value out leaves parents compressed
 
+/-- Start hashing the observed signature element at its message digit. The
+    native recovery summary selects exactly the remaining numbered rounds. -/
+def recoveryPrefix (p : Params) (pk : Bytes) (a : Adrs) (sig : Bytes) (digit : Nat) : Nat → Bytes
+  | 0 => sig
+  | step+1 =>
+    let prior := recoveryPrefix p pk a sig digit step
+    if digit≤step then F p pk {a with word3:=step} prior else prior
+
+theorem recoveryPrefix_eq (p : Params) (pk : Bytes) (a : Adrs) (sig : Bytes) (digit steps : Nat) :
+    recoveryPrefix p pk a sig digit steps = chain p sig digit (steps-digit) pk a := by
+  induction steps with
+  | zero => simp [recoveryPrefix,chain]
+  | succ step ih =>
+    by_cases live : digit≤step
+    · have size : step+1-digit = (step-digit)+1 := by omega
+      simp only [recoveryPrefix,ih,ite_eq_left live,size,chain,List.range_succ,List.foldl_append,
+        List.foldl_cons,List.foldl_nil,Nat.add_sub_of_le live]
+    · simp [recoveryPrefix,ih,live,show step-digit=0 by omega,
+        show step+1-digit=0 by omega]
+
 /-- The WOTS digest consumes the recovered endpoints in chain-ID order. -/
 def XmssRecovery (p : Params) (idx : Nat) (sig msg pk : Bytes) (a : Adrs) (out : Bytes) : Prop :=
   let wa := {a.setTypeAndClear WOTS_HASH with keypair:=idx}

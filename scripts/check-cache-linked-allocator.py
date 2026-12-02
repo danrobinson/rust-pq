@@ -795,6 +795,58 @@ def batch_signer_geometry(snapshot,width):
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
 
 
+def check_xmss_root_vector(env):
+    from cache_xmss_recover import verify as recover
+    from cache_packed_keccak import permute_lane
+    from wots_chains import c
+    n,hp = env.n,3
+    body = env.fun(f'5cache9shake_ops16xmss_pk_from_sigKj{n:x}_EB6_'.encode(),b'6slhdsa')[0]
+    s = env.blank(body)
+    sp,sig,msg,pk,out,heap,ret = [0x70000000+i*0x10000 for i in range(7)]
+    idx,layer,tree = 5,2,0x0102030405060708
+    seed,message = bytes(range(n)),bytes(reversed(range(n)))
+    count = 2*n+3
+    signature = hashlib.shake_256(b'XMSS recovery test').digest((count+hp)*n)
+    for ptr,data in ((sp,layer.to_bytes(4,'little')),(sig,signature),(pk,seed),(msg,message)):
+        s.memory.store(ptr,c.BVV(data),endness='Iend_BE')
+    s.regs.sp,s.regs.x30 = sp,ret
+    for j,v in enumerate((out,hp,idx,sig,len(signature),msg,pk,tree)):
+        setattr(s.regs,f'x{j}',v)
+    _,root = recover(env,hp,caller=s,digit_heap=heap)
+
+    def digest(kind,keypair,word2,word3,data):
+        address = layer.to_bytes(4,'big')+tree.to_bytes(12,'big')+b''.join(
+            x.to_bytes(4,'big') for x in (kind,keypair,word2,word3))
+        return hashlib.shake_256(seed+address+data).digest(n)
+    digits = [part for byte in message for part in (byte>>4,byte&15)]
+    checksum = sum(15-part for part in digits)
+    digits.extend((checksum>>8,(checksum>>4)&15,checksum&15))
+    ends = bytearray()
+    for i,digit in enumerate(digits):
+        node = signature[n*i:n*(i+1)]
+        for step in range(digit,15):
+            node = digest(0,idx,i,step,node)
+        ends.extend(node)
+    node = digest(1,idx,0,0,ends)
+    for h in range(hp):
+        sibling = signature[n*(count+h):n*(count+h+1)]
+        node = digest(2,0,h+1,idx>>(h+1),sibling+node if (idx>>h)&1 else node+sibling)
+
+    from functools import lru_cache
+    defs = env.packed_lanes.definitions
+    @lru_cache(maxsize=None)
+    def evaluate(name):
+        _,source = defs[name]
+        value = expand(source)
+        require(value.concrete,'unresolved input to concrete XMSS permutation')
+        return permute_lane(value)
+    def expand(expr):
+        return c.replace_dict(expr,{defs[v][0].hash():evaluate(v) for v in expr.variables})
+    actual = expand(root)
+    require(actual.concrete and actual.concrete_value==int.from_bytes(node,'big'),
+            'native XMSS recovery disagrees with hashlib')
+
+
 def batch_xmss_recovery(snapshot,width):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
@@ -805,10 +857,11 @@ def batch_xmss_recovery(snapshot,width):
     project = project_for(image)
     imports = import_stubs(image,snapshot)
     producer = ImageEnv(snapshot,image,width)
+    check_xmss_root_vector(producer)
     for height in ((4,8) if width==32 else (3,9)):
         for shake in (False,True):
             check_serial_xmss(producer,height,shake)
-        check_xmss(project,image,width,height)
+        check_xmss(producer,height)
         check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
 
 
@@ -1025,7 +1078,7 @@ def batch_mutation_cases(snapshot,width):
         parity, = [k for k,w in enumerate(xmss_words) if w & 0xfff8001f == 0x37000019]
         mutant = replace_word(image,xmss_pc+4*parity,xmss_words[parity]^(1<<24))
         try:
-            check_xmss(project_for(mutant),mutant,width,3)
+            check_xmss(ImageEnv(snapshot,mutant,width),3)
         except ValueError as exc:
             if 'incorrect XMSS parent hash address or child order' not in str(exc):
                 raise

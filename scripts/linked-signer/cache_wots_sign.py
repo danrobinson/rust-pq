@@ -2,7 +2,7 @@
 import angr
 import claripy as c
 from cell_drop import prove
-from driver import clobber_scratch
+from driver import clobber_scratch,retire_frame
 from image import require
 
 
@@ -90,7 +90,7 @@ def verify(env,layout=None):
     ordered = allocated = False
     step_end = None
     phases = []
-    chain_frames = {}
+    chain_frames = env.wots_chain_frames
     domain = tuple(s.solver.constraints)
     abi = [(f'x{i}',getattr(s.regs,f'x{i}')) for i in range(18,31)]
     preserved = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
@@ -169,7 +169,7 @@ def verify(env,layout=None):
             require(prove_order(env,env.path,entry,stack=number(s,s.regs.sp),
                                 digits=ds,result=p,resume=resume)==67,'incomplete WOTS ordering')
             # The order helper owns its frame and zeroes the complete 67-word table.
-            store(s,number(s,s.regs.sp)-176,c.BVS('retired_order_frame',176*8))
+            retire_frame(s,number(s,s.regs.sp)-176,number(s,s.regs.sp))
             store(s,p,c.BVV(0,67*64))
             for k,v in enumerate(ids):
                 store(s,p+8*k,v)
@@ -239,7 +239,7 @@ def verify(env,layout=None):
                 chain_frames[chain_layout] = verify_chains(image,n,imports,layout=chain_layout,env=env)
             floor = chain_frames[chain_layout]
             observe_sp(floor)
-            store(s,floor,c.BVS('retired_chain_frame',8*(chain_layout[0]-floor)))
+            retire_frame(s,floor,chain_layout[0])
             values = []
             for lane,k in enumerate(active):
                 values.append(chain_endpoint(env,public,native,ids[k][31:0],digits[k],sec.get_bytes(lane*n,n)))

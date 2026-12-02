@@ -65,6 +65,11 @@ def auth_recovery(env,t,signer,code,shake,j,root,seed,address,params,layer,signe
             agrees(t,load(t,msg,n),root,'joined XMSS recovery lost its incoming root')
             ptr = integer(t,out)
             require(frame<=ptr and ptr+n<=STACK,'joined XMSS recovery output outside signer frame')
+            if shake:
+                from cache_xmss_recover import verify as recover
+                for event,bp in guards:
+                    t.inspect.remove_breakpoint(event,bp=bp)
+                return recover(env,hp,caller=t,digit_heap=temp)
             next_root = blob('joined_recovered_xmss_root',n)
             t.memory.store(ptr,next_root,size=n,endness='Iend_BE')
             return_call(t)
