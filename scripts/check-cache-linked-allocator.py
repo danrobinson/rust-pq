@@ -164,6 +164,8 @@ example (s : State) (start : s.pc={drop}) :
     from cache_shake_parents import verify as check_shake_parents
     from cache_shake_pk import verify as check_shake_pk
     from cache_sha2_subtree import verify as check_sha2_subtree
+    from cache_sha2_fors_gen import verify as check_sha2_fors_gen
+    from cache_sha2_parents import verify as check_sha2_parents
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -192,8 +194,12 @@ example (s : State) (start : s.pc={drop}) :
         for power in range(8 if width==32 else 9):
             check_shake_parents(producer,1<<power,zero)
         for height in range(8):
+            check_sha2_fors_gen(ImageEnv(snapshot,image,width),snapshot,1<<height)
             for paired in ((True,) if width==16 else (True,False)):
                 check_sha2_subtree(producer,height,zero,paired)
+        for cap in (16,128):
+            for power in range(cap.bit_length()-1):
+                check_sha2_parents(ImageEnv(snapshot,image,width),snapshot,1<<power,cap)
         for xmss in (False,True):
             check_sha2_node(producer,xmss)
         for height in range(9 if width==32 else 10):
