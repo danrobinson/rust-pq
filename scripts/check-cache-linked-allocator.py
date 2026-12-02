@@ -159,6 +159,8 @@ example (s : State) (start : s.pc={drop}) :
     from fors_inputs import check_decoder
     from cache_fors_recover import verify as check_fors_root
     from cache_fors_producers import check as check_fors_producer
+    from cache_sha2_node import verify as check_sha2_node
+    from cache_shake_node import verify as check_shake_node
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -183,6 +185,10 @@ example (s : State) (start : s.pc={drop}) :
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
         producer = ImageEnv(snapshot,image,width)
+        for xmss in (False,True):
+            check_sha2_node(producer,xmss)
+        for height in range(9 if width==32 else 10):
+            check_shake_node(producer,height)
         if width==16:
             pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
             slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
