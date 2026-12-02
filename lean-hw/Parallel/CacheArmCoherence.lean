@@ -192,6 +192,70 @@ def Numbering.ticketHistory (legal : Legal g) (offset : Nat) (bound : offset + k
     rw [fromRead,ns.slice_source g legal offset bound j (active j),eq]
   increment i := by simp [add,BitVec.toNat_add,Nat.add_mod_mod]
 
+/-- In the coherent sequence, writes by the same helper appear in
+    instruction order even when unrelated helpers interleave. -/
+theorem Numbering.local_position (legal : Legal g) (i j : Fin (n+1)) (before : i < j)
+    (same : g.thread (ns.event g i) = g.thread (ns.event g j)) :
+    g.position (ns.event g i) < g.position (ns.event g j) := by
+  have co := (ns.before i j).mp before
+  apply lt_of_le_of_ne (le_of_not_gt (fun later => legal.ww _ _ same.symm later co))
+  intro eq
+  exact (ne_of_lt before) (ns.index.injective (Subtype.ext
+    (g.uniquePosition (ns.index i).property (ns.index j).property same eq)))
+
+structure TicketIndices (returned : Fin k → Nat) (jobs workers : Nat) : Prop where
+  bound : k ≤ jobs + workers
+  numbered : ∀ i, returned i = i.val
+
+/-- A destination in the row selected by a fetch cannot occur in a row
+    selected by any other fetch, including one issued by the same worker. -/
+theorem TicketIndices.cell_exclusive {returned : Fin k → Nat}
+    (tickets : TicketIndices returned jobs workers) (rows : List (List Nat)) (unique : rows.flatten.Nodup)
+    {i j : Fin k} (left : rows[returned i]? = some xs) (right : rows[returned j]? = some ys)
+    (first : slot ∈ xs) (second : slot ∈ ys) : i = j := by
+  rw [tickets.numbered] at left right
+  obtain ⟨hi,hx⟩ := List.getElem?_eq_some_iff.mp left
+  obtain ⟨hj,hy⟩ := List.getElem?_eq_some_iff.mp right
+  subst xs
+  subst ys
+  have across := List.pairwise_iff_getElem.mp (List.pairwise_flatten.mp unique).2
+  rcases lt_trichotomy i.val j.val with before | eq | after
+  · exact False.elim (across _ _ hi hj before slot first slot second rfl)
+  · exact Fin.ext eq
+  · exact False.elim (across _ _ hj hi after slot second slot first rfl)
+
+/-- The old word observed by each linked LDADD is its queue index within
+    this dispatch. Older owners of the address may precede the reset.
+    The number of actual fetches is bounded by finite worker returns. -/
+theorem Numbering.ticket_indices (legal : Legal g) (offset : Nat) (bound : offset + k ≤ n)
+    (value : E → BitVec width) (reset : value (ns.atOffset g offset bound 0) = 0)
+    (active : ∀ i : Fin k, g.lse (ns.atOffset g offset bound i.succ))
+    (add : ∀ i : Fin k, let w := ns.atOffset g offset bound i.succ
+      value w = value (g.source (g.half w)) + 1)
+    (actor : Fin k → Fin workers)
+    (thread : ∀ i j, actor i = actor j →
+      g.thread (ns.atOffset g offset bound i.succ) = g.thread (ns.atOffset g offset bound j.succ))
+    (exhaust : ∀ i j, let w := ns.atOffset g offset bound i.succ
+      jobs ≤ (value (g.source (g.half w))).toNat → actor i = actor j →
+      ¬ g.position w < g.position (ns.atOffset g offset bound j.succ))
+    (capacity : jobs + workers < 2^width) :
+    TicketIndices (fun i : Fin k => (value (g.source (g.half (ns.atOffset g offset bound i.succ)))).toNat) jobs workers := by
+  let old := fun i : Fin k => value (g.source (g.half (ns.atOffset g offset bound i.succ)))
+  let h := ns.ticketHistory g legal offset bound active value old reset (fun _ => rfl) add
+  have calls : ClaimOrder.Invocations h jobs workers := by
+    refine ⟨actor,?_⟩
+    intro i j done earlier same
+    apply exhaust i j done same
+    apply ns.local_position g legal _ _ _ (thread i j same)
+    change offset + (i.val+1) < offset + (j.val+1)
+    omega
+  have room := ClaimOrder.count_le h calls capacity
+  refine ⟨room,?_⟩
+  intro i
+  have small : i.val < 2^width := lt_of_lt_of_le i.isLt (le_trans room capacity.le)
+  change h.returned i = i.val
+  exact (ClaimOrder.ticket h i).trans (Nat.mod_eq_of_lt small)
+
 /-- Construct the completion chain in the RC11 event view of the same
     finite run. Only the decoded instruction pairs and their actual read
     sources are supplied, with no epoch-local modification-order premise. -/

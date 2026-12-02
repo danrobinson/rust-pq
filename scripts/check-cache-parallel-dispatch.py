@@ -586,7 +586,7 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmCoherence", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("number", "Numbering.rules", "Numbering.lse_source",
-            "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.retirement")
+            "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.ticket_indices", "TicketIndices.cell_exclusive", "Numbering.retirement")
     ])
     facade["audit_theorems"]("Parallel.CacheArmSingleHelper", [
         f"ParallelCached.ArmWorkerPath.{name}" for name in ("single_history", "JoinedSlice.no_marks", "JoinedSlice.epoch_memory")

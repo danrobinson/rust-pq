@@ -5,17 +5,6 @@ open ParallelPool.Borrow
 
 variable {E A : Type} (g : Execution E A) {a : A} {n : Nat} (ns : Numbering g a n)
 
-/-- In the coherent sequence, writes by the same helper appear in
-    instruction order even when unrelated helpers interleave. -/
-theorem Numbering.local_position (legal : Legal g) (i j : Fin (n+1)) (before : i < j)
-    (same : g.thread (ns.event g i) = g.thread (ns.event g j)) :
-    g.position (ns.event g i) < g.position (ns.event g j) := by
-  have co := (ns.before i j).mp before
-  apply lt_of_le_of_ne (le_of_not_gt (fun later => legal.ww _ _ same.symm later co))
-  intro eq
-  exact (ne_of_lt before) (ns.index.injective (Subtype.ext
-    (g.uniquePosition (ns.index i).property (ns.index j).property same eq)))
-
 def updates (op : Fin k → Modification) (j : Nat) (le : j ≤ k) : List Modification :=
   match j with
   | 0 => []
