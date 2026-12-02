@@ -168,6 +168,8 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_parents import verify as check_sha2_parents
     from cache_sha2_lane_block import verify as check_sha2_lane_block
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    from cache_keygen import verify as check_keygen
+    from cache_serial_signer import verify as check_serial_signer
     from cache_serial_xmss import verify as check_serial_xmss
     from cache_native_plan import verify as check_native_plan
     from cache_sha2_fors_sign import verify as check_sha2_serial_fors
@@ -250,9 +252,11 @@ example (s : State) (start : s.pc={drop}) :
                          32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
             check_public_entry(ImageEnv(snapshot,image,width),geometry)
             h,d,hp,a,k = geometry
+            check_keygen(producer,d,hp)
             m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
             for shake in (False,True):
                 for hit in (False,True):
+                    check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                     for cold in (False,True):
                         check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold)
                 check_public_digest(ImageEnv(snapshot,image,width),shake,m)

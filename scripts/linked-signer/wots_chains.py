@@ -104,22 +104,30 @@ class ImageEnv:
         s.regs.sp, s.regs.lr = STACK, RETURN
         return s
 
-    def library(self, s):
+    def library(self, s, max_size=8192):
         dst, src, size = (integer(s, getattr(s.regs, "x" + str(j))) for j in range(3))
         memcopy = self.stubs[s.addr] == "memcpy"
         read = size if memcopy else 16
         require(
-            0 < size <= 8192 and (src + read <= dst or dst + size <= src),
+            0 < size <= max_size and (src + read <= dst or dst + size <= src),
             "invalid overlap or library length",
         )
-        data = load(s, src, read)
-        if not memcopy:
+        if memcopy:
+            # Keep each symbolic memory object within one backing page. A single
+            # large Concat can span multiple angr pages at different offsets.
+            offset = 0
+            while offset < size:
+                width = min(size-offset, 128, 4096-(src+offset)%4096, 4096-(dst+offset)%4096)
+                wrbytes(s, dst+offset, load(s, src+offset, width))
+                offset += width
+        else:
+            data = load(s, src, read)
             data = (
                 c.Concat(*([data] * ((size + 15) // 16))).get_bytes(0, size)
                 if size > 16
                 else data.get_bytes(0, size)
             )
-        wrbytes(s, dst, data)
+            wrbytes(s, dst, data)
         return_call(s, dst if memcopy else None)
 
 
