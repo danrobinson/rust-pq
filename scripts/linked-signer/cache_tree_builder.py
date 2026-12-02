@@ -10,7 +10,7 @@ def cases(hp):
     return [0,*sorted(chunks)]
 
 
-def verify(env,hp,shake,chunk,zero):
+def verify(env,hp,shake,chunk,zero,*,caller=None,allocation=None):
     n = env.n
     leaves = 1<<hp
     nodes = 2*leaves-1
@@ -21,7 +21,8 @@ def verify(env,hp,shake,chunk,zero):
         agrees(st,st.regs.x8,available,'builder parallelism Once')
         st.regs.x8 = 0
     acq = words.index(0xf8bfc108)
-    env.project.hook(entry+4*acq,once,length=4)
+    if caller is None:
+        env.project.hook(entry+4*acq,once,length=4)
     shim,alloc,calloc,free = [env.fun(name,b'___rustc')[0] for name in
                               (b'___rust_no_alloc_shim_is_unstable_v2',b'___rust_alloc',b'___rust_alloc_zeroed',b'___rust_dealloc')]
     execute = env.fun(b'21build_leaves_parallel'+f'Kj{n:x}_Es_0EB4_'.encode(),b'4pool7executeNCINvNtNtB4_5cache'+family)[0]
@@ -51,7 +52,15 @@ def verify(env,hp,shake,chunk,zero):
     num_chunks = (leaves+chunk-1)//chunk if chunk else 0
     threads = blob('available_threads',8)
     workers = c.If(c.ULT(threads,leaves//4),threads,c.BVV(leaves//4,64))
-    s = env.blank(entry)
+    s = env.blank(entry) if caller is None else caller
+    if caller is not None:
+        require(shake and hp<4 and chunk==0 and s.addr==entry and allocation is not None,
+                'unexpected live cache tree builder')
+        buf = allocation
+        sk,pk = [integer(s,getattr(s.regs,f'x{i}')) for i in (3,4)]
+        secret,seed,layer,tree = load(s,sk,n),load(s,pk,n),s.regs.w1,s.regs.x2
+        agrees(s,s.regs.x0,hp,'live cache tree height')
+        ctx = pk
     if hp>=4:
         if chunk:
             choices = [w for w in range(2,leaves//4+1) if max(4,leaves//(4*w))==chunk]
@@ -61,12 +70,15 @@ def verify(env,hp,shake,chunk,zero):
                 s.add_constraints(c.ULE(threads,max(choices)))
         else:
             s.add_constraints(c.ULT(threads,2))
-    put(s,available+8,threads,8)
-    for i,v in enumerate((hp,layer.zero_extend(32),tree,sk,pk)):
-        setattr(s.regs,f'x{i}',v)
-    s.regs.x8 = RESULT
-    wrbytes(s,pk,seed)
-    wrbytes(s,sk,secret)
+    if caller is None:
+        put(s,available+8,threads,8)
+        for i,v in enumerate((hp,layer.zero_extend(32),tree,sk,pk)):
+            setattr(s.regs,f'x{i}',v)
+        s.regs.x8 = RESULT
+        wrbytes(s,pk,seed)
+        wrbytes(s,sk,secret)
+    stack,resume,result = [integer(s,v) for v in (s.regs.sp,s.regs.lr,s.regs.x8)]
+    domain = tuple(s.solver.constraints)
     saved = [getattr(s.regs,f'x{i}') for i in range(18,31)]
     simd = [getattr(s.regs,f'd{i}') for i in range(8,16)]
     live = {}
@@ -75,13 +87,15 @@ def verify(env,hp,shake,chunk,zero):
         length = getattr(st.inspect,ev+'_length')
         if length is None:
             length = getattr(st.inspect,ev+'_expr').size()//8
-        spans = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+24),*((p,p+v) for p,v in live.items())]
+        spans = [(integer(st,st.regs.sp),stack),(result,result+24),*((p,p+v) for p,v in live.items())]
         if ev=='mem_read':
             cp,cs = env.const
             spans += [(cp,cp+cs),(pk,pk+n),(sk,sk+n),(available,available+16)]
         require(any(lo<=at and at+length<=hi for lo,hi in spans),'cache tree access outside live allocations')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:guard(st,e))
+    def watch(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:guard(t,e)))
+                for ev in ('mem_read','mem_write')]
+    guards = watch(s)
     def args(actual,expected):
         for arg,v in zip(actual,expected):
             if v is not None:
@@ -103,18 +117,22 @@ def verify(env,hp,shake,chunk,zero):
     for _ in range(28*leaves+400):
         at = s.addr
         x = [getattr(s.regs,f'x{i}') for i in range(9)]
-        if at==RETURN:
+        if at==resume:
             require(written==leaves and z==hp+1 and live=={buf:n*nodes},'incomplete cache tree')
             for i,v in enumerate((nodes,buf,nodes)):
-                agrees(s,unsigned(s,RESULT+i*8),v,'cache tree descriptor')
+                agrees(s,unsigned(s,result+i*8),v,'cache tree descriptor')
             for i,v in enumerate(backing):
                 agrees(s,load(s,buf+n*i,n),v,'cache tree returned node')
             for i,v in enumerate(saved,18):
                 agrees(s,getattr(s.regs,f'x{i}'),v,'cache tree ABI')
             for i,v in enumerate(simd,8):
                 agrees(s,getattr(s.regs,f'd{i}'),v,'cache tree SIMD ABI')
-            agrees(s,s.regs.sp,STACK,'cache tree SP')
-            return
+            agrees(s,s.regs.sp,stack,'cache tree SP')
+            require(not c.Solver().satisfiable(extra_constraints=[*domain,~c.And(*s.solver.constraints)]),
+                    'cache tree builder restricted its inputs')
+            for ev,bp in guards:
+                s.inspect.remove_breakpoint(ev,bp=bp)
+            return s,backing
         if at==checkpoint:
             # Normalize only after checking the actual division and max result.
             agrees(s,x[8],chunk,'builder worker partition')
@@ -180,9 +198,13 @@ def verify(env,hp,shake,chunk,zero):
             if shake:
                 args(x,[sk,pk,None,0,buf,leaves])
                 agrees(s,load(s,x[2],28),addr(),'cache SHAKE leaf address')
-                for i in range(leaves):
-                    wrbytes(s,buf+i*n,backing[i])
+                from cache_shake_leaves import fill_certified
+                for ev,bp in guards:
+                    s.inspect.remove_breakpoint(ev,bp=bp)
+                s,backing[:leaves] = fill_certified(env,s,leaves)
+                guards = watch(s)
                 written = leaves
+                continue
             else:
                 args(x,[sk])
                 check_ctx(x[1])
@@ -213,14 +235,21 @@ def verify(env,hp,shake,chunk,zero):
             require(written==leaves and z<=hp,'misplaced cache tree parent')
             count = leaves>>z
             prev,cur = 2*leaves-4*count,2*leaves-2*count
+            require(0<=prev and prev+2*count==cur and cur+count<=nodes,
+                    'dense child and parent slices escape the tree allocation')
             if shake:
                 args(x,[pk,None,z,0,buf+n*prev,2*count,buf+n*cur,count])
                 agrees(s,load(s,x[1],28),addr(),'cache SHAKE parent base address')
                 for i in range(2*count):
                     agrees(s,load(s,buf+n*(prev+i),n),backing[prev+i],'cache child value')
-                for i in range(count):
-                    wrbytes(s,buf+n*(cur+i),backing[cur+i])
+                from cache_shake_parents import verify as hash_parents
+                for ev,bp in guards:
+                    s.inspect.remove_breakpoint(ev,bp=bp)
+                s,parents = hash_parents(env,count,zero,caller=s)
+                backing[cur:cur+count] = parents.chop(n*8)
+                guards = watch(s)
                 z += 1
+                continue
             else:
                 check_ctx(x[0])
                 agrees(s,load(s,x[1],28),addr(2,h=z,idx=pos),'cache SHA-2 parent address')

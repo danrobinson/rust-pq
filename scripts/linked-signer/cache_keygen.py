@@ -3,7 +3,7 @@ from wots_chains import (KEY,RESULT,RETURN,STACK,agrees,angr,blob,c,integer,load
                          require,return_call,unsigned,wrbytes)
 
 
-def verify(env,d,hp):
+def verify(env,d,hp,*,generated=None):
     n = env.n
     pc,end = env.fun(b'17keygen_with_cache'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa5cache')
     builders = {env.fun(b'15build_xmss_tree'+env.suffix,part)[0]:i
@@ -16,14 +16,26 @@ def verify(env,d,hp):
     data,root = blob('three_seeds',3*n),blob('generated_root',n)
     size = (2<<hp)-1
     cap = c.BVS('node_capacity',63).zero_extend(1)
+    result = RESULT
+    if generated is not None:
+        require(hp<4,'live keygen requires a serial tree builder')
+        par,result,sk,nodes,data,digest_size,geometry = generated
+        require(geometry[1:3]==(d,hp),'keygen and signer parameter sets differ')
+        put(s,par+8,digest_size,8)
+        for i,component in enumerate(geometry):
+            put(s,par+16+4*i,component,4)
+        family = c.BVV(1,64)
+        widths = [c.BVV(w,64) for w in (n,3*n,4*n,2*n)]
+        cap = c.BVV(size,64)
     s.add_constraints(c.UGE(cap,size),c.ULE(cap,((1<<63)-1)//n))
-    for i,v in enumerate((family,par,seeds,widths[1],sk,widths[2],pk,widths[3],RESULT)):
+    for i,v in enumerate((family,par,seeds,widths[1],sk,widths[2],pk,widths[3],result)):
         setattr(s.regs,f'x{i}',v)
     put(s,par,widths[0],8)
     put(s,par+20,d,4)
     put(s,par+24,hp,4)
     wrbytes(s,seeds,data)
-    wrbytes(s,nodes+n*(size-1),root)
+    if generated is None:
+        wrbytes(s,nodes+n*(size-1),root)
     accepted = c.And(*(v==w for v,w in zip(widths,(n,3*n,4*n,2*n))))
     s.globals['built'] = False
     def guard(st,ev):
@@ -33,12 +45,14 @@ def verify(env,d,hp):
             length = getattr(st.inspect,ev+'_expr').size()//8
         spans = [(integer(st,st.regs.sp),STACK)]
         if st.globals['built']:
-            spans += [(sk,sk+4*n),(pk,pk+2*n),(RESULT,RESULT+72+n)]
+            spans += [(sk,sk+4*n),(pk,pk+2*n),(result,result+72+n)]
         if ev=='mem_read':
             spans += [(par,par+8),(par+20,par+28),(seeds,seeds+3*n),(nodes+n*(size-1),nodes+n*size)]
         require(any(lo<=at and at+length<=hi for lo,hi in spans),'keygen access escaped caller storage')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:guard(st,e))
+    def watch(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:guard(t,e)))
+                for ev in ('mem_read','mem_write')]
+    guards = watch(s)
     saved = [getattr(s.regs,f'x{i}') for i in range(18,31)]
     simd = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
     pending,finished = [(s,0)],[]
@@ -56,16 +70,23 @@ def verify(env,d,hp):
             agrees(st,load(st,sk,4*n),c.Concat(data,root),'generated secret key')
             agrees(st,load(st,pk,2*n),c.Concat(data.get_bytes(2*n,n),root),'generated public key')
             for i,v in enumerate((cap,nodes,size,0,8,0)):
-                agrees(st,unsigned(st,RESULT+8*i),v,'generated cache vector')
-            agrees(st,load(st,RESULT+48,n),data.get_bytes(2*n,n),'generated cache seed')
+                agrees(st,unsigned(st,result+8*i),v,'generated cache vector')
+            agrees(st,load(st,result+48,n),data.get_bytes(2*n,n),'generated cache seed')
             for delta,width,v in ((48,8,0),(56,4,hp),(60,4,d),(64,1,family[7:0])):
-                agrees(st,unsigned(st,RESULT+n+delta,width),v,'generated cache parameters')
+                agrees(st,unsigned(st,result+n+delta,width),v,'generated cache parameters')
             agrees(st,st.regs.sp,STACK,'keygen SP')
             for i,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{i}'),v,'keygen return ABI')
             for i,v in enumerate(simd,8):
                 agrees(st,getattr(st.regs,f'q{i}')[63:0],v,'keygen return SIMD ABI')
             finished.append(st)
+            if generated is not None:
+                for ev,bp in guards:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                require(not pending and len(finished)==1,'ambiguous successful key generation')
+                agrees(s,c.And(*st.solver.constraints),True,'key generation restricted the seeds')
+                st.solver.reload_solver(list(s.solver.constraints))
+                return st
         elif at in builders:
             require(not st.globals['built'],'duplicate tree build')
             agrees(st,accepted,True,'builder received invalid inputs')
@@ -74,10 +95,18 @@ def verify(env,d,hp):
                 agrees(st,getattr(st.regs,f'x{i}'),v,'keygen top-tree address')
             for i,start in ((3,0),(4,2*n)):
                 agrees(st,load(st,getattr(st.regs,f'x{i}'),n),data.get_bytes(start,n),'keygen tree seeds')
-            for i,v in enumerate((cap,nodes,size)):
-                put(st,st.regs.x8+8*i,v,8)
+            if generated is not None:
+                from cache_tree_builder import verify as build
+                for ev,bp in guards:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                st,tree = build(env,hp,True,0,env.zero,caller=st,allocation=nodes)
+                root = tree[-1]
+                guards = watch(st)
+            else:
+                for i,v in enumerate((cap,nodes,size)):
+                    put(st,st.regs.x8+8*i,v,8)
+                return_call(st)
             st.globals['built'] = True
-            return_call(st)
             pending.append((st,steps+1))
         else:
             require(pc<=at<end,f'unknown keygen callee {at:#x}')

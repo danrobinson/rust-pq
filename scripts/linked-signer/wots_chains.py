@@ -144,6 +144,13 @@ class ImageEnv:
         s.regs.sp, s.regs.lr = STACK, RETURN
         return s
 
+    def next_public_call(self,pc,returned):
+        state = self.blank(pc)
+        require(returned.addr==RETURN and returned.solver.satisfiable(),'unreachable public API handoff')
+        state.register_plugin('memory',returned.memory.copy({}))
+        state.solver.reload_solver(list(returned.solver.constraints))
+        return state
+
     def library(self, s, max_size=8192):
         dst, src, size = (integer(s, getattr(s.regs, "x" + str(j))) for j in range(3))
         memcopy = self.stubs[s.addr] == "memcpy"
