@@ -21,7 +21,7 @@ def updates (op : Fin k → Modification) (j : Nat) (le : j ≤ k) : List Modifi
   | 0 => []
   | x+1 => op ⟨x,by omega⟩ :: updates op x (by omega)
 
-private theorem update_origin (op : Fin k → Modification) (j : Nat) (le : j ≤ k)
+theorem update_origin (op : Fin k → Modification) (j : Nat) (le : j ≤ k)
     (mem : m ∈ updates op j le) : ∃ i : Fin k, i.val < j ∧ m = op i := by
   induction j with
   | zero => simp [updates] at mem
@@ -106,6 +106,41 @@ private theorem updates_suffix (op : Fin k → Modification) (j m : Nat) (jm : j
     obtain ⟨xs,eq⟩ := ih (by omega)
     exact ⟨_::xs,congrArg (_ :: ·) eq⟩
 
+/-- The reads-from rank of a guard is within its own reset interval,
+    independently of the count value and the identities of its helpers. -/
+theorem Numbering.guard_range (m : ArmReadback.Events E) (legal : ArmReadback.Legal m)
+    (order : ArmReadback.CounterOrderFacts m join) (sameCO : m.co = g.co)
+    (offset : Nat) (bound : offset+k ≤ n)
+    (src : Fin (n+1)) (reads : m.rf (ns.event g src) join)
+    (reset : m.write (ns.atOffset g offset bound 0))
+    (before : m.po (ns.atOffset g offset bound 0) join)
+    (loc : m.sameLoc (ns.atOffset g offset bound 0) join)
+    (owner : m.thread join = m.thread (ns.atOffset g offset bound 0))
+    (different : join ≠ ns.atOffset g offset bound 0)
+    (read : m.read join) (mem : m.mem join) (acq : m.acquire join)
+    (writesMem : ∀ i, m.mem (ns.event g i))
+    (ends : ∀ h : offset+k < n,
+      ArmReadback.ResetOrder m join (ns.event g ⟨offset+k+1,by omega⟩)) :
+    offset ≤ src.val ∧ src.val ≤ offset+k := by
+  have lower : offset ≤ src.val := by
+    apply Nat.le_of_not_gt
+    intro stale
+    apply ArmReadback.caller_fresh m legal reset before loc read owner different reads
+    rw [sameCO]
+    exact (ns.before src _).mp (by change src.val < offset + 0; omega)
+  have upper : src.val ≤ offset+k := by
+    apply Nat.le_of_not_gt
+    intro later
+    have hx := src.isLt
+    let next : Fin (n+1) := ⟨offset+k+1,by omega⟩
+    have deny := ArmReadback.guard_before_reset m legal order (ends (by omega)) reads mem acq (writesMem next) (writesMem src)
+    rcases Nat.eq_or_lt_of_le (show next.val ≤ src.val by dsimp [next]; omega) with eq|lt
+    · exact deny (.inl (congrArg (ns.event g) (Fin.ext eq.symm : src = next)))
+    · apply deny ∘ Or.inr
+      rw [sameCO]
+      exact (ns.before next src).mp lt
+  exact ⟨lower,upper⟩
+
 /-- Locate the guard load's *actual* source among all writes to the word.
     A low sample inside this invocation forces every issued helper to have
     decremented and selects the very last write, even across counter reuse. -/
@@ -126,23 +161,8 @@ theorem Numbering.guard_readback (m : ArmReadback.Events E) (legal : ArmReadback
     (ends : ∀ h : offset+k < n,
       ArmReadback.ResetOrder m join (ns.event g ⟨offset+k+1,by omega⟩)) :
     src.val = offset+k ∧ Trace workers [] (value (ns.event g src)).toNat (updates op k le_rfl) := by
-  have lower : offset ≤ src.val := by
-    apply Nat.le_of_not_gt
-    intro stale
-    apply ArmReadback.caller_fresh m legal reset before loc read owner different reads
-    rw [sameCO]
-    exact (ns.before src _).mp (by change src.val < offset + 0; omega)
-  have upper : src.val ≤ offset+k := by
-    apply Nat.le_of_not_gt
-    intro later
-    have hx := src.isLt
-    let next : Fin (n+1) := ⟨offset+k+1,by omega⟩
-    have deny := ArmReadback.guard_before_reset m legal order (ends (by omega)) reads mem acq (writesMem next) (writesMem src)
-    rcases Nat.eq_or_lt_of_le (show next.val ≤ src.val by dsimp [next]; omega) with eq|lt
-    · exact deny (.inl (congrArg (ns.event g) (Fin.ext eq.symm : src = next)))
-    · apply deny ∘ Or.inr
-      rw [sameCO]
-      exact (ns.before next src).mp lt
+  obtain ⟨lower,upper⟩ := ns.guard_range g m legal order sameCO offset bound src reads reset before loc owner
+    different read mem acq writesMem ends
   let j := src.val-offset
   have le : j ≤ k := by dsimp [j]; omega
   have source : ns.atOffset g offset bound ⟨j,by omega⟩ = ns.event g src :=

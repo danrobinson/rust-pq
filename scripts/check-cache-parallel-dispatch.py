@@ -469,7 +469,7 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheArmSlot", "Parallel.CacheArmDispatchStack", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+    facade["run"](["lake", "build", "Parallel.CacheArmEpochRouting", "Parallel.CacheArmDispatchStack", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
                    "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
@@ -567,6 +567,10 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmReadback", [
         f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmEpochRouting", [
+        f"ParallelCached.ArmCoherence.{name}" for name in ("EpochSlices.not_future", "EpochSlices.route",
+            "EpochSlices.terminal_slot", "NextJob.distinct_publication", "EpochSlices.route_from_graph")
     ])
     facade["audit_theorems"]("Parallel.CacheArmSlot", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("SlotRead.after_write", "SlotRead.before_clear",
