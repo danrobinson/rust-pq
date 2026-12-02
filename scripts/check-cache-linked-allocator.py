@@ -141,6 +141,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_context_frame import verify as check_context_frame
     from cache_public_digest import verify as check_public_digest
     from cache_sha2_digest_leaves import verify as check_digest_leaves
+    from cache_pool_dispatch import verify as check_pool_dispatch
     from cache_worker_ticket import verify as check_worker_tickets
     from cache_public_entry import verify as check_public_entry
     from cache_sha2_sign_gather import verify as check_sign_gather
@@ -158,6 +159,8 @@ example (s : State) (start : s.pc={drop}) :
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
         check_compatibility(ImageEnv(snapshot,image,width))
+        for shake in (False,True):
+            check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
         check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width])
         for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
