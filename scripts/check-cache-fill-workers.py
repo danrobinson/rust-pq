@@ -57,7 +57,21 @@ def bind_externals(externals, bindings):
     return definitions
 
 
-def readback_signatures(header, source_name, arguments):
+def signature_evidence(signature, computed, arguments):
+    """Keep one assembly proof for an observed return or a recorded machine execution."""
+    header, body = signature.split(" := by\n  intro cells", 1)
+    prefix, rest = header.split("(returned : ", 1)
+    returned, suffix = rest.split(")\n    (reads : ", 1)
+    record = ("CachePoolHeap.Replay.MachineFill.Recorded (" + computed + ") "
+              "pool (requestedWorkers reported sorted.length) xmss.val total.val h")
+    general = (prefix.replace("theorem returned_signature", "theorem execution_signature")
+               + "(evidence : " + returned + " ∨ Nonempty (" + record + "))\n    (reads : " + suffix)
+    normal = (header + " := by\n  exact execution_signature " + arguments +
+              " captured h (.inl returned) reads")
+    return general + " := by\n  intro cells" + body + "\n\n" + normal
+
+
+def readback_signatures(header, source_name, arguments, computed, policy=""):
     """Specialize the extracted signature to each checked physical readback semantics."""
     before, run = header.split("    (h : CachePoolHeap N) (returned : ", 1)
     callback, after = run.split("      (callback ", 1)[1].split(" CachePoolHeap.start h)", 1)
@@ -70,6 +84,12 @@ def readback_signatures(header, source_name, arguments):
                        + " pool (requestedWorkers reported sorted.length) xmss.val total.val h) :\n"
                        + "    let cells := h.cells\n    let P :=" + conclusion
                        + " := by\n  exact " + source_name + " " + arguments + " captured h raw.returned none")
+    results.append(before.replace("theorem " + source_name, "theorem recorded_signature")
+                   + "    (h : CachePoolHeap N) (record : CachePoolHeap.Replay.MachineFill.Recorded ("
+                   + computed + ") pool (requestedWorkers reported sorted.length) xmss.val total.val h) :\n"
+                   + "    let cells := h.cells\n    let P :=" + conclusion
+                   + " := by\n  exact execution_signature " + policy + " " + arguments
+                   + " captured h (.inr ⟨record⟩) none")
     return "\n\n".join(results)
 
 
@@ -172,7 +192,11 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
               "PERMPROOF": "permutes" if packed else "(by simp)"}
     for key, value in fields.items():
         signature = signature.replace("@" + key + "@", value)
-    code.append(signature)
+    arguments = ("p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
+                "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm")
+    def shake_traces(mode):
+        return f"sha2Plan.traces (shakePlan.ticket {mode} p digits.deref (active.val*p.hp.val) layers sk seed addr) sorted"
+    code.append(signature_evidence(signature, shake_traces(fields["MODE"]), fields["DISPATCHARGS"] + " " + arguments))
     native = (templates / "FillShakeSignature.lean.in").read_text().split(" := by\n  intro cells", 1)[0]
     native = native.replace("theorem returned_signature", "theorem target_signature")
     if not packed:
@@ -183,14 +207,13 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
                 " p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
                 "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm captured h returned reads")
 
-    code.append(readback_signatures(native, "target_signature",
-        "p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
-        "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm"))
+    code.append(readback_signatures(native, "target_signature", arguments,
+                                    shake_traces("nativeMode" if packed else "false"), policy))
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
         "complete_extraction", "opaque_counter_insufficient", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
         "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns",
-        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature", "machine_signature",
+        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature", "machine_signature", "recorded_signature",
     )]
     if packed:
         names.extend(f"WorkerSource.{stem}.Effects.{name}" for name in ("packed_level_ticket", "packed_small_ticket"))
@@ -230,9 +253,12 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
                 + "  let s := alloc.vec.Vec.deref jobs" + suffix)
     heap = (templates / "FillSha2Heap.lean.in").read_text()
     header = "theorem returned_signature" + heap.split("theorem returned_signature", 1)[1].split(" := by\n  intro cells", 1)[0]
-    byte_signature = readback_signatures(header, "returned_signature",
-        "p pn md digestSize sk seed hs addr tree leaf leafBound r top hit active levels topOk hitOk "
-        "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm")
+    arguments = ("p pn md digestSize sk seed hs addr tree leaf leafBound r top hit active levels topOk hitOk "
+                 "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm")
+    computed = "sha2Plan.traces (sha2Plan.ticket p layers sk seed addr stride xmss.val) sorted"
+    prefix, signature = heap.split("theorem returned_signature", 1)
+    heap = prefix + signature_evidence("theorem returned_signature" + signature, computed, arguments)
+    byte_signature = readback_signatures(header, "returned_signature", arguments, computed)
     code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
                  f"end {stem}", (templates / "FillRange.lean.in").read_text(),
                  *fill_effects(funs, stem, fetch, templates), f"namespace {stem}.Effects",
@@ -242,7 +268,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.opaque_counter_insufficient", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature", "Effects.machine_signature",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature", "Effects.machine_signature", "Effects.recorded_signature",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 

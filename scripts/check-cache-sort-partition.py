@@ -1672,8 +1672,9 @@ def main():
         targets = args.target or TARGETS
         rustc_options = ()
     check_source()
-    FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CacheClaimFrames', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
+    FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CacheClaimFrames', 'Parallel.CacheCopyProgram', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
                    'Parallel.CacheReadbackGeometry'], LEAN)
+    FACADE['audit_theorems']('Parallel.CacheCopyProgram', ['ParallelCached.CopyProgram.covers'])
     FACADE['audit_theorems']('Parallel.CacheClaimFrames', [
         'ParallelCached.ClaimOrder.Dispatch.' + name for name in ('machine', 'returned_queue', 'joined_count')
     ])
@@ -1911,8 +1912,11 @@ def main():
                                                         apple_runtime_sha3=apple_runtime_sha3)
                 print(f'{target}: native packed SHAKE headers, FORS node paths and mixed worker loop checked',
                       flush=True)
+            copy_checks = ["import Parallel.CacheCopyProgram", "open ParallelCached.CopyProgram"]
             for member,width in callbacks.items():
-                PUBLICATION_CALLBACK['check'](objdump,target,member,native_signer,width)
+                stores = PUBLICATION_CALLBACK['check'](objdump,target,member,native_signer,width)
+                copy_checks.extend(PUBLICATION_CALLBACK['coverage'](width, stores))
+            FACADE['run'](['lake','env','lean','--stdin'], LEAN, input='\n'.join(copy_checks), text=True)
             if args.stdlib_artifacts is None:
                 std_ir = PUBLICATION_BACKEND['extract'](sysroot, host, target, stdlib)
             else:

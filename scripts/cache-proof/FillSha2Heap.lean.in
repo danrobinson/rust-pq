@@ -665,13 +665,17 @@ theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN
   have len := sha2Plan.traces_length _ _ _ ready
   have bound : physical.length+limit<Usize.max := by
     simpa only [limit,←len] using bounded_counter physical bounded reported
-  obtain ⟨reach,stopped⟩ := queue_return captured.jobs layers captured.paths captured.trees p pn md sk seed hs addr stride active.val cut.val
+  have claims := queue_claims captured.jobs layers captured.paths captured.trees p pn md sk seed hs addr stride active.val cut.val
     digits.deref split strideEq (by simpa using count) (by simpa using decode)
     (by simpa only [xmssEq] using captured.pathAt) (by simpa only [xmssEq,totalEq] using captured.treeAt) sorted physical captured.queue
     (fun row mem => sha2Plan.sorted_ticket split owned.1 perm mem) (by simpa only [xmssEq] using ready)
-    pool limit live (cover.nodup_iff.mpr List.nodup_range) (lt_of_le_of_lt (Nat.add_le_add_left fits _) bound) h returned
-  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := by
-    exact cover
+  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := cover
+  have capacity := lt_of_le_of_lt (Nat.add_le_add_left fits physical.length) bound
+  have returned := evidence.elim id (fun raw => raw.elim fun execution =>
+    execution.returned ready (instructions_from_claim physical _ claims) capacity physicalCover)
+  obtain ⟨threads,steps,normal⟩ := returned.callbacks
+  obtain ⟨reach,stopped⟩ := CachePoolHeap.terminal_of_callbacks physical n live (cover.nodup_iff.mpr List.nodup_range) h threads
+    (joined_from_claim physical _ claims n (cover.nodup_iff.mpr List.nodup_range) capacity h threads normal steps) normal
   have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
   dsimp only [cells]
   rw [read]

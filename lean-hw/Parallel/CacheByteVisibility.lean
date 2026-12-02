@@ -13,8 +13,13 @@ structure ByteStore (N : Usize) where
   byte : Fin N.val
   value : Array U8 N
 
-def ByteStore.Occurred {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N} (s : ByteStore N) (fill : SourceFill jobs limit xmss fors out) (last : Nat) : Prop :=
-  s.tick<last ∧ s.slot<xmss+fors ∧ sourceOperation jobs fill.trace fill.admitted s.slot s.tick s.actor .write s.value
+def ByteStore.OccurredOn (s : ByteStore N) (jobs : TypedPlan N) (trace : Nat → OwnedState N)
+    (admitted : Nat → Nat → Prop) (slots last : Nat) : Prop :=
+  s.tick<last ∧ s.slot<slots ∧ sourceOperation jobs trace admitted s.slot s.tick s.actor .write s.value
+
+def ByteStore.Occurred {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N} (s : ByteStore N)
+    (fill : SourceFill jobs limit xmss fors out) (last : Nat) : Prop :=
+  s.OccurredOn jobs fill.trace fill.admitted (xmss+fors) last
 
 /-- A normal ordinary read can take an initial byte only in the absence
     of a prior happens-before store. A copied byte has a concrete address,
@@ -41,12 +46,12 @@ theorem ByteStore.copy_value {N : Usize} {jobs : TypedPlan N} {out : PhysicalRet
       simp_all [copiedPayload,OwnedCell.erase]
   exact copy step frame
 
-theorem SourceFill.terminal_range {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
+theorem SourceFill.terminal_slots_iff {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
     (fill : SourceFill jobs limit xmss fors out) (last : Nat)
     (done : (fill.trace last).frames=List.replicate (fill.dispatch.workers+1) .returned)
     (fits : jobs.length+(fill.dispatch.workers+1)<Usize.max)
-    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (i : Nat) (inside : i<xmss+fors) :
-    ∃ actor v,(fill.trace last).cells i=.complete actor v := by
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (i : Nat) :
+    (∃ v, (fill.trace last).erase.1.heap.cells i=some v) ↔ i<xmss+fors := by
   have owns := cover.nodup_iff.mpr List.nodup_range
   have initial : (fill.trace 0).erase=FillState.initial (fill.dispatch.workers+1) := by rw [fill.starts]; rfl
   have ret := fill.moves.erase.returned fill.run fill.instructions out.pool limit owns (fill.count ▸ fits)
@@ -55,7 +60,15 @@ theorem SourceFill.terminal_range {N : Usize} {jobs : TypedPlan N} {out : Physic
   rw [fill.count] at path
   have ran := normal_return jobs fill.run fill.instructions _ owns fits _ threads normal path
   have term := terminal_of_callbacks jobs _ (by omega) owns _ threads ran normal
-  obtain ⟨v,live⟩ := (terminal_slots jobs _ xmss fors (by omega) cover _ term.1 term.2 i).mpr inside
+  exact terminal_slots jobs _ xmss fors (by omega) cover _ term.1 term.2 i
+
+theorem SourceFill.terminal_range {N : Usize} {jobs : TypedPlan N} {out : PhysicalReturn N}
+    (fill : SourceFill jobs limit xmss fors out) (last : Nat)
+    (done : (fill.trace last).frames=List.replicate (fill.dispatch.workers+1) .returned)
+    (fits : jobs.length+(fill.dispatch.workers+1)<Usize.max)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (i : Nat) (inside : i<xmss+fors) :
+    ∃ actor v,(fill.trace last).cells i=.complete actor v := by
+  obtain ⟨v,live⟩ := (fill.terminal_slots_iff last done fits cover i).mpr inside
   change ((fill.trace last).cells i).erase.published=some v at live
   cases h : (fill.trace last).cells i <;> simp_all [OwnedCell.erase,ParallelOnceRead.Uncontended.published]
 

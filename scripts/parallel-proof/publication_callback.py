@@ -29,6 +29,7 @@ class Payload:
             self.data.update((address+i,b) for i,b in enumerate(value.to_bytes(self.pointer,self.order)))
         self.original = dict(self.data)
         self.written = set()
+        self.payload_stores = []
 
     def read_field(self,address,size):
         if address < ARG:
@@ -49,6 +50,11 @@ class Payload:
         locations = set(range(address,address+size))
         if not allowed or len(value)!=size or locations & self.written:
             raise ValueError('callback wrote outside its capture, option tag or payload')
+        if self.dst <= address <= self.dst+self.count-size:
+            start = address-self.dst
+            if tuple(value) != self.input[start:start+size]:
+                raise ValueError('native payload store changed the source byte at its destination offset')
+            self.payload_stores.append(range(start, start+size))
         self.written.update(locations)
         self.data.update(zip(range(address,address+size),value))
 
@@ -119,3 +125,12 @@ def check(objdump,target,symbol,obj,width):
         if machine.link!='return' or any(machine.regs[reg]!=value for reg,value in machine.saved.items()):
             raise ValueError('PowerPC64 callback did not preserve its caller state')
     machine.check_payload()
+    return machine.payload_stores
+
+
+def coverage(width, stores):
+    def check_program(rows, result):
+        # Explicit Fin bounds make an out-of-range offset fail elaboration.
+        body = ','.join('[' + ','.join(f'⟨{lane},by decide⟩' for lane in row) + ']' for row in rows)
+        return f'example : check (width:={width}) [{body}] = {result} := by decide'
+    return [check_program(stores, 'true'), check_program(stores[:-1], 'false')]

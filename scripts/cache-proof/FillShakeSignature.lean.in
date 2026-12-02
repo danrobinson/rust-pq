@@ -84,12 +84,16 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
     active cut split stride strideEq @DISPATCHARGS@ captured.trees captured.paths captured.jobs layers (by simpa only [xmssEq] using captured.pathAt)
     (by simpa only [xmssEq,totalEq] using captured.treeAt) sorted physical captured.queue
     (fun (w,job) mem => shakePlan.sorted_ticket p active _ cut width owned.1 perm w job mem) ready
+  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := by
+    simpa only [xmssEq,totalEq,Nat.add_comm 1 p.a.val] using cover
+  have capacity := lt_of_le_of_lt (Nat.add_le_add_left fits physical.length) bound
+  have returned := evidence.elim id (fun raw => raw.elim fun execution =>
+    execution.returned ready (WorkerSource.cache.sha2_ops.sign_parallel.Effects.instructions_from_claim physical _ claims)
+      capacity physicalCover)
   obtain ⟨threads,steps,normal⟩ := returned.callbacks
   have owns := cover.nodup_iff.mpr List.nodup_range
   have history := joined_from_claim physical _ claims n owns (lt_of_le_of_lt (Nat.add_le_add_left fits _) bound) h threads normal steps
   obtain ⟨reach,stopped⟩ := CachePoolHeap.terminal_of_callbacks physical n live owns h threads history normal
-  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := by
-    simpa only [xmssEq,totalEq,Nat.add_comm 1 p.a.val] using cover
   have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
   dsimp only [cells]
   rw [read]
