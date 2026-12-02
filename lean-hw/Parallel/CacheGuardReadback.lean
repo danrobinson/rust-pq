@@ -26,50 +26,42 @@ private theorem tick_length {a b : OwnedState N} (step : OwnedTick jobs actor ev
 /-- The callback-side observations associated with one concrete worker
     block log and caller block log. Return is a decoded control-flow
     event at the sampled guard exit. -/
-structure GuardFrames (records : (e : Nat) → Worker.DispatchRecord e) (e : Nat) (trace : Nat → OwnedState N) where
+structure ReturnLog (records : (e : Nat) → Worker.DispatchRecord e) (e : Nat) (frames : Nat → List α) (finished : α) where
   caller : Caller.BlockLog
   entryPC : Nat
   graph : List Caller.Edge
   path : caller.Follows graph entryPC
   labels : labelsExact graph=true
-  onCall : ∀ u dest, caller.decode graph entryPC u=some (.call,dest) → (trace u).frames[0]?=some .returned
+  onCall : ∀ u dest, caller.decode graph entryPC u=some (.call,dest) → (frames u)[0]?=some finished
   onOk : ∀ u w dest, (records e).blocks.decode (records e).graph u=some (w,.ok,dest) →
-    (trace u).frames[w.val+1]?=some .returned
+    (frames u)[w.val+1]?=some finished
   normal : ((caller.decode graph entryPC).state entryPC (records e).time).2=.returned
   exit : (records e).exitPC=(records e).retPC
   notUnwinding : (records e).unwinding=false
 
-theorem GuardFrames.retired {records : (e : Nat) → Worker.DispatchRecord e} {trace : Nat → OwnedState N}
-    (guard : GuardFrames records e trace) (coherent : Coherent (fun j => (records j).epoch))
-    (count : (trace 0).frames.length=(records e).workers+1) (moves : OwnedMoves jobs trace admitted) :
-    (trace (records e).time).frames=List.replicate ((records e).workers+1) .returned := by
+abbrev GuardFrames (records : (e : Nat) → Worker.DispatchRecord e) (e : Nat) (trace : Nat → OwnedState N) :=
+  ReturnLog records e (fun t => (trace t).frames) .returned
+
+theorem ReturnLog.retired {frames : Nat → List α} {records : (e : Nat) → Worker.DispatchRecord e}
+    (guard : ReturnLog records e frames finished) (coherent : Coherent (fun j => (records j).epoch))
+    (size : ∀ t, (frames t).length = (records e).workers+1)
+    (persist : ∀ (i t : Nat), (frames t)[i]? = some finished → (frames (t+1))[i]? = some finished) :
+    frames (records e).time = List.replicate ((records e).workers+1) finished := by
   let r := records e
   let worker := r.blocks.decode r.graph
   have path := r.blocks.decoded_path r.path r.labels
   have clock := worker.clock path
   obtain ⟨writes,available,zero⟩ := clock.finite_exit (e:=e) coherent r.checked r.time rfl (r.success guard.exit guard.notUnwinding)
-  have persist (i t : Nat) (prior : (trace t).frames[i]?=some .returned) :
-      (trace (t+1)).frames[i]?=some .returned := by
-    rcases moves t with same|⟨_,_,_,step⟩
-    · rwa [same]
-    · exact step.preserves_frame prior
   have caller := (guard.caller.decode guard.graph guard.entryPC).clock guard.entryPC guard.graph
     (fun _ _ _ => guard.caller.decoded_path guard.path guard.labels) guard.onCall
   have callerDone := caller.normal_returned (persist 0) r.time guard.normal
   have ok (u) (w : Fin r.workers)
       (step : Worker.SnapshotStep r.graph (worker.snapshot u) w .ok (worker.snapshot (u+1))) :
-      (trace u).frames[w.val+1]?=some .returned := by
+      (frames u)[w.val+1]?=some finished := by
     obtain ⟨dest,took⟩ := worker.callback_edge path r.checked (.inr rfl) step
     exact guard.onOk u w dest took
   have helpers := clock.zero_guard_returned r.checked writes ok (fun w => persist (w.val+1))
     r.time r.epoch.counter (coherent_counter_bounds _ coherent e).1 available zero
-  have size (t : Nat) : (trace t).frames.length=r.workers+1 := by
-    induction t with
-    | zero => exact count
-    | succ t ih =>
-      rcases moves t with same|⟨_,_,_,step⟩
-      · rwa [same]
-      · exact (tick_length step).trans ih
   apply List.eq_replicate_iff.mpr
   refine ⟨size _,?_⟩
   intro f mem
@@ -79,7 +71,26 @@ theorem GuardFrames.retired {records : (e : Nat) → Worker.DispatchRecord e} {t
   | succ i =>
     have within := (List.getElem?_eq_some_iff.mp atIndex).1
     rw [size] at within
-    exact Option.some.inj (atIndex.symm.trans (helpers ⟨i,by omega⟩))
+    exact Option.some.inj (atIndex.symm.trans (helpers ⟨i,by dsimp [r]; omega⟩))
+
+theorem GuardFrames.retired {records : (e : Nat) → Worker.DispatchRecord e} {trace : Nat → OwnedState N}
+    (guard : GuardFrames records e trace) (coherent : Coherent (fun j => (records j).epoch))
+    (count : (trace 0).frames.length=(records e).workers+1) (moves : OwnedMoves jobs trace admitted) :
+    (trace (records e).time).frames=List.replicate ((records e).workers+1) .returned := by
+  let r := records e
+  have persist (i t : Nat) (prior : (trace t).frames[i]?=some .returned) :
+      (trace (t+1)).frames[i]?=some .returned := by
+    rcases moves t with same|⟨_,_,_,step⟩
+    · rwa [same]
+    · exact step.preserves_frame prior
+  have size (t : Nat) : (trace t).frames.length=r.workers+1 := by
+    induction t with
+    | zero => exact count
+    | succ t ih =>
+      rcases moves t with same|⟨_,_,_,step⟩
+      · rwa [same]
+      · exact (tick_length step).trans ih
+  exact ReturnLog.retired guard coherent size persist
 
 theorem stable_retired {trace : Nat → OwnedState N} (moves : OwnedMoves jobs trace admitted)
     (done : (trace last).frames=List.replicate n .returned) :

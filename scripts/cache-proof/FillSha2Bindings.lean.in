@@ -2,8 +2,9 @@ import Shakebatch.LinuxRound
 import Cachepath.AppleHybrid
 import Kxdispatch.Availability
 import Parallel.CacheSha2Writes
+import Parallel.CacheAbsentPublication
 import Parallel.CacheCopyBytes
-import Parallel.CacheMessagePrefix
+import Parallel.CacheMessageEntry
 
 open Aeneas Aeneas.Std Result ControlFlow CacheopsRust
 namespace WorkerSource

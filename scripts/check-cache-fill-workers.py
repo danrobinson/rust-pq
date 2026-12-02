@@ -90,7 +90,48 @@ def readback_signatures(header, source_name, arguments, computed, policy=""):
                    + "    let cells := h.cells\n    let P :=" + conclusion
                    + " := by\n  exact execution_signature " + policy + " " + arguments
                    + " captured h (.inr ⟨record⟩) none")
+    results.append(before.replace("theorem " + source_name, "theorem observed_signature")
+                   + "    (record : CachePoolHeap.Replay.MachineFill.Execution ("
+                   + computed + ") pool (requestedWorkers reported sorted.length) xmss.val total.val) :\n"
+                   + "    let cells := record.heap.cells\n    let P :=" + conclusion
+                   + " := by\n  exact recorded_signature " + arguments
+                   + " captured record.heap ⟨record,rfl⟩")
+    results.append(public_observed_signature(results[-1], arguments, sha2=source_name == "returned_signature"))
     return "\n\n".join(results)
+
+
+def public_observed_signature(observed, arguments, *, sha2):
+    """Apply the public cache lookup to the same prepared operands as the assembly proof."""
+    header, conclusion = observed.split("    let cells :=", 1)
+    start, preparation = header.split("    (md : Slice U8)", 1)
+    levels = "    (levels :" + preparation.split("    (levels :", 1)[1].split("    (topOk :", 1)[0]
+    dispatch = "    (reported :" + preparation.split("    (reported :", 1)[1]
+    sorting, observation = dispatch.split(" (perm : sorted.Perm weighted.val)", 1)
+    _, observation = observation.split("    (record :", 1)
+    dispatch = (sorting + "\n    (ordered : ParallelCached.SortDriver.Execution (fun a b => decide (b.1.val<a.1.val)) weighted.val sorted)\n"
+                + "    (record :" + observation)
+    public = (Path(__file__).parent / "cache-proof/FillPublicCall.lean.in").read_text()
+    public = public.replace("@FAMILY@", ".Sha2" if sha2 else ".Shake")
+    public = public.replace("@SEED@", ".sha2 seed" if sha2 else ".shake seed")
+    seed = "(seed : CacheopsRust.hash.Seed N)" if sha2 else "(seed : Array U8 N)"
+    bounds = "    let xmssRoom" if sha2 else "    let forsRoom"
+    code = bounds + conclusion.split(bounds, 1)[1].split("      ⦃ out =>", 1)[0]
+    code = code.replace(" top hit layers", " c.top_tree.deref hit layers")
+    args = arguments.replace("digestSize", "ready.digestSize").replace(" hs ", " ready.seed ")
+    args = args.replace("leafBound", "ready.leafBound").replace(" top ", " c.top_tree.deref ")
+    args = args.replace("topOk hitOk", "ready.topTree ready.hitTree")
+    return (start.replace("theorem observed_signature", "theorem public_observed_signature")
+            + f"    (md : Slice U8) (sk : Array U8 N) {seed} (addr : CacheopsRust.address.Adrs)\n"
+            + "    (tree : U64) (leaf : U32) (r : Array U8 N) (hit : Option (Nodes N)) (active : Usize)\n"
+            + public + levels + dispatch + "    let cells := record.heap.cells\n" + code
+            + "      ⦃ out => some (bytes out.val)=Spec.slhSign (CacheopsRust.Public.familyParams p c.family)\n"
+            + "        (bytes msg.val) (bytes ctx.val) (bytes key.val) (bytes rnd.val) ⦄ := by\n"
+            + "  obtain ⟨ready,answer⟩ := MessageFields.for_cache_entry _ p pn c msg ctx key rnd size room goodKey valid hit entered\n"
+            + "  have perm := ordered.perm\n"
+            + "  let captured := captureSorted sourceJob weighted sorted perm xmss total (N:=N)\n"
+            + "  have assembly := observed_signature " + args + " captured record\n"
+            + "  apply WP.spec_mono assembly\n  intro out result\n"
+            + "  exact answer _ (family.symm ▸ result.2)")
 
 
 def shake_publications(funs, types, externals, fetch, templates, target, feature_source):
@@ -129,7 +170,7 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
     code.append(re.search(r"inductive " + re.escape(stem) + r"\.Job where.*?(?=\n/--)", types, re.S)[0])
     code.extend(re.findall(r"^def " + re.escape(stem) + r"\.fill_worker(?:_loop\d+)*(?:\.body)?\s.*?(?=\n/--)",
                            funs, re.M | re.S))
-    code.extend(fill_effects(funs, stem, fetch, templates))
+    code.extend(fill_effects(funs, stem, fetch, templates, physical=True))
     code.append(f"namespace {stem}.Effects")
     if packed:
         for kind, auth, loop, primitive, values, message in (
@@ -211,9 +252,9 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
                                     shake_traces("nativeMode" if packed else "false"), policy))
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
-        "complete_extraction", "opaque_counter_insufficient", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
+        "complete_extraction", "opaque_counter_insufficient", "opaque_return_readback", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
         "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns",
-        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature", "machine_signature", "recorded_signature",
+        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature", "machine_signature", "recorded_signature", "observed_signature", "public_observed_signature",
     )]
     if packed:
         names.extend(f"WorkerSource.{stem}.Effects.{name}" for name in ("packed_level_ticket", "packed_small_ticket"))
@@ -261,14 +302,14 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     byte_signature = readback_signatures(header, "returned_signature", arguments, computed)
     code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
                  f"end {stem}", (templates / "FillRange.lean.in").read_text(),
-                 *fill_effects(funs, stem, fetch, templates), f"namespace {stem}.Effects",
+                 *fill_effects(funs, stem, fetch, templates, physical=True), f"namespace {stem}.Effects",
                  heap, byte_signature, f"end {stem}.Effects"])
     shake_code, shake_names = shake_publications(funs, types, externals, fetch, templates, target, feature_source)
     code.extend([*shake_code, "end WorkerSource"])
     names = [f"WorkerSource.{stem}.{name}" for name in (
-        "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.opaque_counter_insufficient", "Effects.fors_heap_fips",
+        "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.opaque_counter_insufficient", "Effects.opaque_return_readback", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature", "Effects.machine_signature", "Effects.recorded_signature",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature", "Effects.machine_signature", "Effects.recorded_signature", "Effects.observed_signature", "Effects.public_observed_signature",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 
@@ -312,7 +353,7 @@ def range_sequence(name, params, body, loop_params, cell, templates):
     return [code, proof, packed]
 
 
-def fill_effects(funs, stem, fetch, templates):
+def fill_effects(funs, stem, fetch, templates, *, physical=False):
     """Parameterize only the shared operations and loop driver, checking the complete specialization."""
     cell = "std.sync.once_lock.OnceLock"
     counter_pattern = r"core\.sync\.atomic\.Atomic Std\.Usize \(core\.sync\.atomic\.private\.Align\d+\s+Std\.Usize\)"
@@ -352,6 +393,11 @@ def fill_effects(funs, stem, fetch, templates):
         proofs += (templates / "FillScheduledFors.lean.in").read_text()
     code.append(proofs.replace("@PARAMS@", runtime).replace("@WITHOUT_COUNTER@", runtime.replace("(next : CounterRef H)", ""))
                 .replace("@ARGS@", args))
+    if physical:
+        heap_args = runtime.replace("(next : CounterRef H)", "").replace("Ref H", "Ref (CachePoolHeap N)")
+        counterexample = (templates / "FillAbsentPublication.lean.in").read_text()
+        code.append(counterexample.replace("@HEAP_ARGS@", heap_args).replace("@ARGS@", args)
+                    .replace("@FOREST_SEED@", "(.sha2 seed)" if sha2 else "(.shake pk_seed)"))
     return [*code, *ranges, f"end {stem}.Effects"]
 
 
@@ -576,6 +622,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", action="append", choices=targets)
     args = parser.parse_args()
+    bindings = (Path(__file__).parent / "cache-proof/FillSha2Bindings.lean.in").read_text()
+    modules = re.findall(r"^import ([\w.]+)$", bindings, re.M)
+    facade["run"](["lake", "build", *modules], tools["LEAN"])
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         crate = tools["copy_rust_crate"](root)

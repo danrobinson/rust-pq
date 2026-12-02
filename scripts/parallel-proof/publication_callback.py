@@ -54,7 +54,7 @@ class Payload:
             start = address-self.dst
             if tuple(value) != self.input[start:start+size]:
                 raise ValueError('native payload store changed the source byte at its destination offset')
-            self.payload_stores.append(range(start, start+size))
+            self.payload_stores.append([(start+i, self.input.index(byte)) for i, byte in enumerate(value)])
         self.written.update(locations)
         self.data.update(zip(range(address,address+size),value))
 
@@ -130,7 +130,13 @@ def check(objdump,target,symbol,obj,width):
 
 def coverage(width, stores):
     def check_program(rows, result):
-        # Explicit Fin bounds make an out-of-range offset fail elaboration.
-        body = ','.join('[' + ','.join(f'⟨{lane},by decide⟩' for lane in row) + ']' for row in rows)
-        return f'example : check (width:={width}) [{body}] = {result} := by decide'
-    return [check_program(stores, 'true'), check_program(stores[:-1], 'false')]
+        # Explicit bounds make an out-of-range operand fail elaboration.
+        def pair(dest, src):
+            return f'(⟨{dest},by decide⟩,⟨{src},by decide⟩)'
+        body = ','.join('[' + ','.join(pair(*p) for p in row) + ']' for row in rows)
+        return f'example : checkOperands (width:={width}) [{body}] = {result} := by decide'
+
+    wrong = [list(row) for row in stores]
+    dest, src = wrong[0][0]
+    wrong[0][0] = (dest, (src+1) % width)
+    return [check_program(stores, 'true'), check_program(stores[:-1], 'false'), check_program(wrong, 'false')]

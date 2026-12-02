@@ -1,0 +1,13 @@
+open CacheopsRust.cache.parallelSign slhdsa.ParallelCachedRead in
+/-- An opaque counter binding can let the extracted worker return normally
+    while the caller's first FORS read on that same heap takes the panic arm. -/
+theorem opaque_return_readback @HEAP_ARGS@
+    (pn : slhdsa.PN (toSlhParams p) N) (md : Slice U8) (r : Array U8 N)
+    (base count : Usize) (size : count.val=p.k.val*(1+p.a.val)) :
+    ∃ (next : CounterRef (CachePoolHeap N)) (after : CachePoolHeap N),
+      Step CachePoolHeap.start [program.fill_worker concurrentFillOps @ARGS@] after [pure ()] ∧
+      forestRoot @FOREST_SEED@ p md fors_adrs r (tableView after.cells base.val count.val (by scalar_tac)) =
+        fail .panic := by
+  let next : CounterRef (CachePoolHeap N) := ⟨fun _ => jobs.len,fun _ h => h⟩
+  exact ⟨next,CachePoolHeap.start,scheduled_exhaustion @ARGS@ CachePoolHeap.start [] [] (by simp [next]),
+    forest_unpublished _ p pn md fors_adrs r base.val count size⟩

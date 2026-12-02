@@ -1,5 +1,6 @@
 import Parallel.CacheMachineFill
-import Parallel.CacheCopyProgram
+import Parallel.CacheCopyOperands
+import Parallel.CacheLiveArrays
 
 open Aeneas Aeneas.Std ParallelOnceRead
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
@@ -218,41 +219,81 @@ private theorem ProgramTick.prefix {out : PhysicalReturn N}
         exact store_present out v _ member
     · exact store_preserves out v lanes (prior i n (by simpa [Function.update,same] using before) h k member)
 
+/-- Execute the destination address and input register byte independently. -/
+def operandStore (out : PhysicalReturn N) (xmss slot : Nat) (v : Array U8 N)
+    (mem : Copies) (p : Fin N.val × Fin N.val) : Copies :=
+  Function.update mem (out.payloadByte xmss slot p.1.val) (some v.val[p.2.val]?)
+
+inductive OperandTick (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
+    (ops : Nat → Operands N.val) : Nat → State N → Copies → (Nat → Nat) →
+      State N → Copies → (Nat → Nat) → Prop where
+  | store (s : State N) (mem : Copies) (pc : Nat → Nat)
+      (instruction : (ops slot)[pc slot]? = some row)
+      (source : s.frames[a]? = some (.write ((slot,v)::tail))) (inside : slot<xmss+fors)
+      (owner : s.cells slot = .running a v) :
+    OperandTick jobs out xmss fors ops a s mem pc s (row.foldl (operandStore out xmss slot v) mem)
+      (Function.update pc slot (pc slot+1))
+  | machine (step : Step jobs a s nextState) (mem : Copies) (pc : Nat → Nat)
+      (finished : ∀ i<xmss+fors, ∀ actor v, s.cells i = .running actor v →
+        nextState.cells i = .written actor v → pc i = (ops i).length) :
+    OperandTick jobs out xmss fors ops a s mem pc nextState mem pc
+
+theorem OperandTick.project {out : PhysicalReturn N}
+    (tick : OperandTick jobs out xmss fors ops a s mem pc post afterMem nextPC)
+    (checked : ∀ i<xmss+fors, checkOperands (ops i) = true) :
+    ProgramTick jobs out xmss fors (fun i => destinations (ops i)) a s mem pc post afterMem nextPC := by
+  cases tick with
+  | machine step mem pc finished =>
+    exact .machine step mem pc (by simpa [destinations] using finished)
+  | @store slot row a v tail s mem pc instruction source inside owner =>
+    have same := (operands_sound (checked slot inside)).2 row (List.mem_of_getElem? instruction)
+    have eq (xs : List (Fin N.val × Fin N.val)) (h : ∀ p ∈ xs, p.1 = p.2) (m : Copies) :
+        xs.foldl (operandStore out xmss slot v) m =
+          (xs.map Prod.fst).foldl (laneStore out xmss slot v) m := by
+      induction xs generalizing m with
+      | nil => rfl
+      | cons p xs ih =>
+        have first := h p List.mem_cons_self
+        have rest := ih (fun q mem => h q (List.mem_cons_of_mem _ mem)) (operandStore out xmss slot v m p)
+        simpa [operandStore,laneStore,first] using rest
+    rw [eq row (fun p mem => same p.1 p.2 mem)]
+    exact .store s mem pc (by simp [destinations,List.getElem?_map,instruction]) source inside owner
+
 structure ProgramClock (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
     (trace : Nat → State N) (image : Nat → Copies) (admitted : Nat → Nat → Prop) where
-  program : Nat → Program N.val
-  checked : ∀ i<xmss+fors, check (program i) = true
+  operands : Nat → Operands N.val
+  checked : ∀ i<xmss+fors, checkOperands (operands i) = true
   cursor : Nat → Nat → Nat
   entry : cursor 0 = fun _ => 0
   fresh : image 0 = fun _ => none
   moves : ∀ t, (trace (t+1) = trace t ∧ image (t+1) = image t ∧ cursor (t+1) = cursor t) ∨
-    ∃ a, admitted t a ∧ ProgramTick jobs out xmss fors program a
+    ∃ a, admitted t a ∧ OperandTick jobs out xmss fors operands a
       (trace t) (image t) (cursor t) (trace (t+1)) (image (t+1)) (cursor (t+1))
 
 theorem ProgramClock.bytes (clock : ProgramClock jobs out xmss fors trace image admitted) :
     ByteClock jobs out xmss fors trace image admitted := by
-  have covered (t : Nat) : Prefix out xmss clock.program (image t) (clock.cursor t) := by
+  have covered (t : Nat) : Prefix out xmss (fun i => destinations (clock.operands i)) (image t) (clock.cursor t) := by
     induction t with
     | zero => simp [Prefix, clock.entry]
     | succ t ih =>
       rcases clock.moves t with ⟨_,mem,pc⟩ | ⟨_,_,step⟩
       · rwa [mem,pc]
-      · exact step.prefix ih
+      · exact (step.project clock.checked).prefix ih
   refine ⟨clock.fresh, ?_⟩
   intro t
   rcases clock.moves t with ⟨s,mem,_⟩ | ⟨a,allowed,took⟩
   · exact .inl ⟨s,mem⟩
   · have lift {s post : State _} {mem afterMem pc nextPC}
-        (tick : ProgramTick jobs out xmss fors clock.program a s mem pc post afterMem nextPC)
-        (prior : Prefix out xmss clock.program mem pc) : ByteTick jobs out xmss fors a s mem post afterMem := by
+        (tick : ProgramTick jobs out xmss fors (fun i => destinations (clock.operands i)) a s mem pc post afterMem nextPC)
+        (prior : Prefix out xmss (fun i => destinations (clock.operands i)) mem pc) : ByteTick jobs out xmss fors a s mem post afterMem := by
       cases tick with
       | store s mem pc instruction source inside owner => exact .store s mem _ source inside owner
       | machine step mem pc finished =>
         apply ByteTick.machine step mem
         intro i inside actor v running written k
-        obtain ⟨n,h,member⟩ := covers _ (clock.checked i inside) k
+        obtain ⟨n,h,member⟩ := covers _ (operands_sound (clock.checked i inside)).1 k
         exact prior i n ((finished i inside actor v running written) ▸ h) h k member
-    exact .inr ⟨a,allowed,lift took (covered t)⟩
+    exact .inr ⟨a,allowed,lift (took.project clock.checked) (covered t)⟩
 
 /-- Only allocated cells have physical flag addresses. -/
 structure FlagReads (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
@@ -284,33 +325,144 @@ private def FlagReads.observation {trace : Nat → FillState N}
   have hi := inside i v live
   exact (flags.loaded i hi).trans (by simpa [load,hi] using observed.observedFlag i v live)
 
+private theorem replace_live {i : Nat} {left right : List (Local N)} {old update : Local N}
+    (live : old ≠ .returned) (prior : (left ++ old::right)[i]? = some .returned) :
+    (left ++ update::right)[i]? = some .returned := by
+  by_cases early : i<left.length
+  · rw [List.getElem?_append_left early] at prior ⊢
+    exact prior
+  · have late : left.length ≤ i := by omega
+    rw [List.getElem?_append_right late] at prior ⊢
+    cases pos : i-left.length with
+    | zero => simp [pos,live] at prior
+    | succ j => simpa [pos] using prior
+
+private theorem Step.persistent {i : Nat} {s post : State N} (step : Step jobs a s post)
+    (done : s.frames[i]? = some .returned) : post.frames[i]? = some .returned := by
+  cases step with
+  | reserve | lose => exact done
+  | fetch | inRange | exhaust | backedge | cell => exact replace_live (by intro eq; cases eq) done
+
+open ParallelPool.Borrow ParallelPool.Lease
+
+/-- A claimed epoch supplies the helper and caller return edges of the actual
+    pool log. Synchronous dispatch supplies the single caller return. -/
+
+inductive Exit (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit : Nat) (trace : Nat → State N) :
+    PostJoin.Dispatch → Nat → Type where
+  | direct (fallback : pool.claimed=false ∨ limit≤1 ∨ pool.spawned=0)
+      (caller : (trace last).frames[0]? = some .returned) : Exit pool limit trace .direct last
+  | claimed (records : (e : Nat) → Worker.DispatchRecord e) (e : Nat)
+      (acquired : pool.claimed=true) (positive : 0<(records e).workers)
+      (helpers : (records e).workers=min (limit-1) pool.spawned)
+      (object : Nat → Object) (cell : CellLog (fun j => (records j).epoch))
+      (guard : ReturnLog records e (fun t => (trace t).frames) .returned) :
+    Exit pool limit trace (.claimed (fun j => (records j).epoch) e) (records e).time
+
+theorem Exit.count (exit : Exit pool limit trace dispatch last) :
+    slhdsa.ParallelKeygenHost.participants pool limit = dispatch.workers+1 := by
+  cases exit with
+  | direct fallback caller =>
+    unfold slhdsa.ParallelKeygenHost.participants
+    split <;> rcases fallback with h|h|h <;> simp_all [PostJoin.Dispatch.workers]
+  | claimed _ _ claimed _ helpers _ _ _ =>
+    simp only [slhdsa.ParallelKeygenHost.participants,claimed,ite_true,PostJoin.Dispatch.workers,Worker.DispatchRecord.epoch]
+    omega
+
+theorem Exit.retired {trace : Nat → State N} (exit : Exit pool limit trace dispatch last)
+    (moves : Moves jobs trace admitted) (starts : trace 0 = initial (dispatch.workers+1))
+    (coherent : dispatch.Coherence) :
+    (trace last).frames = List.replicate (dispatch.workers+1) .returned := by
+  have size (t : Nat) : (trace t).frames.length = dispatch.workers+1 := by
+    induction t with
+    | zero => simp [starts,initial]
+    | succ t ih =>
+      rcases moves t with same | ⟨_,_,one⟩
+      · rwa [same]
+      · have equal {a : Nat} {s post : State N} (step : Step jobs a s post) :
+            post.frames.length = s.frames.length := by cases step <;> simp
+        exact (equal one).trans ih
+  cases exit with
+  | direct _ caller =>
+    apply List.eq_replicate_iff.mpr
+    refine ⟨size _,?_⟩
+    intro f mem
+    obtain ⟨i,found⟩ := List.mem_iff_getElem?.mp mem
+    have within := (List.getElem?_eq_some_iff.mp found).1
+    rw [size] at within
+    change i < 1 at within
+    obtain rfl : i = 0 := by omega
+    exact Option.some.inj (found.symm.trans caller)
+  | claimed records e _ _ _ _ _ guard =>
+    apply guard.retired coherent size
+    intro i t done
+    rcases moves t with same | ⟨_,_,one⟩
+    · rwa [same]
+    · exact one.persistent done
+
+theorem Exit.source_return {trace : Nat → State N} (exit : Exit pool limit trace dispatch last)
+    (moves : Moves jobs trace admitted) (starts : trace 0 = initial (dispatch.workers+1))
+    (coherent : dispatch.Coherence) (run : Writes N → Worker N) (instructions : EachInstruction jobs run)
+    (owns : (jobs.flatten.map Prod.fst).Nodup) (capacity : jobs.length+(dispatch.workers+1)<Usize.max) :
+    ParallelWorkerPool.Returned pool limit (run []) start ((trace last).view jobs).erase.1.heap := by
+  let clock := fun t => ((trace t).view jobs).erase
+  let src := fun t => (clock t).project run
+  have machine := (moves.owned starts).erase
+  have first : clock 0=FillState.initial (dispatch.workers+1) := by
+    simp [clock,starts,initial,State.view,OwnedState.erase,FillState.initial,Local.view,OwnedCell.erase]
+  have finished := exit.retired moves starts coherent
+  have done : (clock last).2=List.replicate (dispatch.workers+1) .returned := by
+    simp [clock,State.view,OwnedState.erase,finished,Local.view]
+  have count := exit.count
+  cases exit with
+  | direct =>
+    exact machine.returned run instructions pool limit owns (count ▸ capacity) clock admitted
+      (count ▸ first) _ (count ▸ done)
+  | claimed records e acquired positive helpers object cell guard =>
+    obtain ⟨entry,edges⟩ := machine.project run instructions _ owns capacity clock admitted first
+    have atIndex (u i : Nat) (ret : (trace u).frames[i]? = some .returned) :
+        (src u).2[i]?=some (pure ()) := by
+      simp [src,clock,FillState.project,State.view,OwnedState.erase,List.getElem?_map,ret,Local.view,codeFor]
+    exact callback_guard_return (run []) pool limit _ records coherent e acquired positive helpers object src
+      entry (fun t => (edges t).imp id AdmittedMove.move) cell
+      (fun u w dest took => atIndex u _ (guard.onOk u w dest took)) guard.caller guard.entryPC guard.graph
+      guard.path guard.labels (fun u dest took => atIndex u _ (guard.onCall u dest took)) guard.normal rfl
+      guard.exit guard.notUnwinding
+
 /-- Machine observations for the queue actually prepared by the signer.
     The worker semantics, queue capacity and coverage are supplied by the
     extracted signer proof when the observations are consumed. -/
-structure Recorded (computed : Result (TypedPlan N))
-    (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit xmss fors : Nat) (heap : CachePoolHeap N) where
+structure Execution (computed : Result (TypedPlan N))
+    (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit xmss fors : Nat) where
   jobs : TypedPlan N
   queue : computed = Result.ok jobs
   out : PhysicalReturn N
   samePool : out.pool = pool
-  resultHeap : out.readHeap xmss fors = heap
-  geometry : ArrayGeometry xmss fors out
+  allocations : CapturedArrays xmss fors out
   dispatch : PostJoin.Dispatch
   coherent : dispatch.Coherence
-  count : slhdsa.ParallelKeygenHost.participants out.pool limit = dispatch.workers+1
   trace : Nat → State N
   admitted : Nat → Nat → Prop
   image : Nat → Copies
   program : ProgramClock jobs out xmss fors trace image admitted
   starts : trace 0 = initial (dispatch.workers+1)
   last : Nat
-  done : (trace last).frames = List.replicate (dispatch.workers+1) .returned
-  counter : ∃ u ≥ last, out.counter = (trace u).counter.val
+  exit : Exit out.pool limit trace dispatch last
   flags : FlagReads jobs out xmss fors dispatch (fun t => ((trace t).view jobs).erase) admitted last
   initialBytes : Nat → Option U8
   observed : ∀ i<xmss+fors, ∀ k : Fin N.val, ∃ u ≥ last,
     let addr := out.payloadByte xmss i k.val
     (out.payloadAt xmss i (out.layoutAt xmss i).payload).val[k.val]? = (image u addr).getD (initialBytes addr)
+
+/-- The Rust caller reads only the cell arrays. The proof retains the ticket
+    counter from the worker machine as logical state at the observed exit. -/
+def Execution.heap {computed : Result (TypedPlan N)} (r : Execution computed pool limit xmss fors) : CachePoolHeap N :=
+  ⟨(r.trace r.last).counter.val,(r.out.readHeap xmss fors).cells⟩
+
+structure Recorded (computed : Result (TypedPlan N))
+    (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit xmss fors : Nat) (heap : CachePoolHeap N)
+    extends Execution computed pool limit xmss fors where
+  resultHeap : toExecution.heap = heap
 
 theorem Recorded.returned {jobs : TypedPlan N} {run : Writes N → Worker N} (raw : Recorded computed pool limit xmss fors heap)
     (ready : computed = Result.ok jobs) (steps : EachInstruction jobs run)
@@ -319,34 +471,41 @@ theorem Recorded.returned {jobs : TypedPlan N} {run : Writes N → Worker N} (ra
     ParallelWorkerPool.Returned pool limit (run []) start heap := by
   have eq : jobs = raw.jobs := by simpa using ready.symm.trans raw.queue
   subst jobs
-  have count := raw.count
+  have count := raw.exit.count
   rw [raw.samePool] at count
   rw [count] at capacity
   let clock := raw.program.bytes
-  obtain ⟨sample,later,counter⟩ := raw.counter
-  rw [(clock.after_join raw.done later).2.1] at counter
+  have done := raw.exit.retired clock.machine raw.starts raw.coherent
   have observed : ObservedBytes raw.out xmss fors raw.initialBytes (raw.image raw.last) := by
     intro i hi k
     obtain ⟨u,after,load⟩ := raw.observed i hi k
-    simpa only [(clock.after_join raw.done after).2.2] using load
+    simpa only [(clock.after_join done after).2.2] using load
   let moves := clock.machine
-  let fill := moves.sourceFill run steps raw.geometry raw.dispatch raw.coherent raw.count raw.trace raw.admitted
-    raw.starts raw.last raw.done
+  let fill := moves.sourceFill run steps raw.allocations.geometry raw.dispatch raw.coherent raw.exit.count raw.trace raw.admitted
+    raw.starts raw.last done
   have stopped : (fill.trace raw.last).frames = List.replicate (raw.dispatch.workers+1) .returned := by
     change (raw.trace raw.last).frames.map _ = _
-    simp [raw.done,Local.view]
+    simp [done,Local.view]
   let projected := fun t => (fill.trace t).erase
   have initial : projected 0 = FillState.initial (raw.dispatch.workers+1) := by change (fill.trace 0).erase = _; rw [fill.starts]; rfl
   have inside (i : Nat) (v : Array U8 N) (live : (projected raw.last).1.heap.cells i=some v) :
       i<xmss+fors := (fill.terminal_slots_iff raw.last stopped capacity cover i).mp ⟨v,live⟩
   let obs := raw.flags.observation fill.moves.erase initial inside
-  have result := fill.moves.erase.physical_return run steps raw.out limit xmss fors raw.geometry
-    raw.dispatch raw.coherent raw.count cover capacity projected raw.admitted initial raw.last stopped counter obs (by
+  let physical := {raw.out with counter := (raw.trace raw.last).counter.val}
+  have geom := raw.allocations.geometry
+  have geometry : ArrayGeometry xmss fors physical := ⟨geom.xmssValid,geom.forsValid,geom.arraysDisjoint⟩
+  have result := fill.moves.erase.physical_return run steps physical limit xmss fors geometry
+    raw.dispatch raw.coherent raw.exit.count cover capacity projected raw.admitted initial raw.last stopped rfl obs (by
       intro i hi hb k hk
       obtain ⟨actor,v,complete⟩ := fill.terminal_range _ stopped capacity cover i hi
       have read := clock.visible (ordered := fun s => FillOrder raw.jobs raw.dispatch projected raw.admitted raw.last
-        (.writePayload s.slot) (.readPayload i)) raw.geometry raw.starts observed complete hi ⟨k,hk⟩
-      exact fill.byte_sources raw.last stopped capacity cover i hi hb ⟨k,hk⟩ (read.data_at raw.geometry hi hk))
-  simpa only [raw.samePool,raw.resultHeap] using result.1
+        (.writePayload s.slot) (.readPayload i)) raw.allocations.geometry raw.starts observed complete hi ⟨k,hk⟩
+      exact fill.byte_sources raw.last stopped capacity cover i hi hb ⟨k,hk⟩ (read.data_at raw.allocations.geometry hi hk))
+  have joined := raw.exit.source_return moves raw.starts raw.coherent run steps (cover.nodup_iff.mpr List.nodup_range) capacity
+  have ret : ParallelWorkerPool.Returned raw.out.pool limit (run []) start raw.toExecution.heap := by
+    change ParallelWorkerPool.Returned raw.out.pool limit (run []) start (physical.readHeap xmss fors)
+    rw [result.2]
+    exact joined
+  simpa only [raw.samePool,raw.resultHeap] using ret
 
 end CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill

@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheCopyBytes"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -511,13 +511,14 @@ def audit():
         "ParallelPool.Lease.Worker.WorkerClock.finite_exit",
         "ParallelPool.Lease.Worker.DispatchRecord.success",
     ])
+    facade["audit_theorems"]("Parallel.CacheAbsentPublication", ["slhdsa.ParallelCachedRead.forest_unpublished"])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
     ])
     facade["audit_theorems"]("Parallel.CacheCopyBytes", [
         f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in (
-            "ByteClock.machine", "ByteClock.agrees", "ByteClock.after_join", "ByteClock.visible", "ProgramClock.bytes",
-            "Recorded.returned",
+            "ByteClock.machine", "ByteClock.agrees", "ByteClock.after_join", "ByteClock.visible", "OperandTick.project", "ProgramClock.bytes",
+            "Exit.count", "Exit.retired", "Exit.source_return", "Recorded.returned",
         )
     ])
     facade["audit_theorems"]("Parallel.CacheMachineFill", [
@@ -527,7 +528,7 @@ def audit():
         )
     ])
     facade["audit_theorems"]("Parallel.CacheGuardReadback", [
-        f"{module}.{name}" for name in ("GuardFrames.retired", "GuardFrames.sourceFill",
+        f"{module}.{name}" for name in ("ReturnLog.retired", "GuardFrames.retired", "GuardFrames.sourceFill",
             "GuardFrames.physical_return", "directSourceFill", "direct_physical_return")
     ])
     facade["audit_theorems"]("Parallel.CacheByteVisibility", [

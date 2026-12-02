@@ -104,7 +104,9 @@ def allocation_proof(ir, target, name, payload_size):
     align, stride = divmod(int(abi[1]), 1 << 32)
     if not align or align % width or not stride or stride % align:
         raise ValueError(f"{target} {name}: invalid cell alignment or stride")
-    return f"""example (base count : Nat) (aligned : base % {align}=0)
+    return f"""example : checkCellABI (Layout.mk {flag} {width} {payload} {size}) {stride} {size} {align} = true := by decide
+example : checkCellABI (Layout.mk {flag} {width} {payload} {size}) 0 {size} {align} = false := by decide
+example (base count : Nat) (aligned : base % {align}=0)
         (allocated : base+count*{stride}≤Aeneas.Std.Usize.max+1) :
         (CellArray.mk base {stride} (Layout.mk {flag} {width} {payload} {size})).Valid count {size} := by
       refine ⟨rfl, ?_, ?_, ?_, allocated, ?_, ?_, ?_⟩
@@ -203,8 +205,8 @@ def main():
         ]
     )
     module = "Parallel.OnceRead"
-    facade["run"](["lake", "build", "Parallel.CachePhysicalRuntime"], LEAN)
-    examples = ["import Parallel.CachePhysicalRuntime", "open ParallelOnceRead CacheopsRust.cache.parallelSign"]
+    facade["run"](["lake", "build", "Parallel.CacheLiveArrays"], LEAN)
+    examples = ["import Parallel.CacheLiveArrays", "open ParallelOnceRead CacheopsRust.cache.parallelSign"]
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp, "once.rs")
         definitions = ["use std::sync::OnceLock;"]
@@ -254,13 +256,15 @@ def main():
     facade["run"](
         ["lake", "env", "lean", "--stdin"], LEAN, input="\n".join(examples), text=True
     )
+    facade["audit_theorems"]("Parallel.CacheLiveArrays", [f"CacheopsRust.cache.parallelSign.{name}" for name in
+        ("Allocations.disjoint", "VectorAllocation.valid", "CapturedArrays.geometry")])
     facade["audit_theorems"](
         module,
         [f"ParallelOnceRead.{n}" for n in ("get_empty", "get_complete", "other_state")],
     )
     print(
         f"Checked {len(TARGETS) * len(TYPES)} hosted OnceLock allocation, getter and constructor layouts, "
-        f"and {3 * len(TARGETS)} negative controls."
+        f"with {len(TARGETS) * len(TYPES)} rejected zero strides and {3 * len(TARGETS)} getter/constructor mutations."
     )
 
 
