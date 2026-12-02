@@ -4,13 +4,14 @@ from wots_chains import STACK,agrees,angr,c,integer
 
 def trace_reads(s):
     incoming = set()
-    s.globals['trace_tail'] = True
+    token = object()
+    s.globals['trace_tail'] = token
     s.globals['defined'] = frozenset()
     for space in ('reg','mem'):
         for direction in ('read','write'):
             event = space+'_'+direction
             def trace(st,e=event,space=space,direction=direction):
-                if not st.globals['trace_tail']:
+                if st.globals['trace_tail'] is not token:
                     return
                 pos = getattr(st.inspect,e+('_offset' if space=='reg' else '_address'))
                 if not isinstance(pos,int) and pos.symbolic:

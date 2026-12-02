@@ -178,6 +178,16 @@ example (s : State) (start : s.pc={drop}) :
             check_packed_hash(project,image,imports,width,kind)
         check_wots_driver(project,image,width)
         if width==16:
+            sign_pc,sign_words = image.function(b'15wots_sign_fusedKj10_EB6_',b'8arm_wide')
+            tag, = [i for i,w in enumerate(sign_words) if w==0x4f0024a3]
+            mutant = replace_word(sign_pc+4*tag,sign_words[tag]^(1<<5))
+            try:
+                check_sign_gather(ImageEnv(snapshot,mutant,width),snapshot)
+            except ValueError as exc:
+                if 'native signing PRF address' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted a substituted fused signing PRF address type')
             fors_pc,fors_words = image.function(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
             # The first lane shifts its global leaf index to obtain the parent index.
             shift = 383

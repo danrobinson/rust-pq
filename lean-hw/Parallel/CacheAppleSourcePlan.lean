@@ -1,6 +1,5 @@
 import Parallel.CacheAppleCompletedLayers
-import Parallel.CacheAppleRecovery
-import Parallel.CacheAppleWotsScatter
+import Parallel.CacheAppleWideWots
 
 open Aeneas Aeneas.Std Result
 namespace CacheopsRust.cache.parallelSign
@@ -197,6 +196,22 @@ def LayerCalls.of_recovery {signs : Spec.Bytes → Spec.Bytes → Spec.Bytes →
       unfold RootHandoff at step ⊢
       by_cases live : j<active
       · simpa [live] using (show XmssRecovery p _ _ _ _ _ _ from by simpa [live] using step).correct
+      · simpa [live] using step }
+
+/-- Specialize the chained caller to the SHA-2 fused signing and recovery schedules. -/
+def LayerCalls.of_wide (hv : p.Valid)
+    (calls : LayerCalls p input sk pk active out (WideSign p) (ForsRecovery p) (WideXmss p)) :
+    LayerCalls p input sk pk active out := by
+  apply LayerCalls.of_scatter hv
+  apply LayerCalls.of_recovery
+  exact { calls with
+    signs := fun j hj => (calls.signs j hj).scatter hv
+    nextRoot := by
+      intro j hj
+      have step := calls.nextRoot j hj
+      unfold RootHandoff at step ⊢
+      by_cases live : j<active
+      · simpa [live] using (show WideXmss p _ _ _ _ _ _ from by simpa [live] using step).recovery hv
       · simpa [live] using step }
 
 /-- Beginning with the source planner and the actual message trace removes

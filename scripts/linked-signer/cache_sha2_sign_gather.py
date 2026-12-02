@@ -14,6 +14,8 @@ def verify(env,path):
     sha = Compression(16,None)
     sha.hooks(env.project,path,pc,words)
     s = env.blank(pc)
+    regs = [getattr(s.regs,f'x{j}') for j in range(18,31)]
+    vec = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     for j,v in enumerate((state,sk,addr,digits,count,sig,n*count)):
         setattr(s.regs,f'x{j}',v)
     initial = [blob('seed_state',4) for _ in range(8)]
@@ -34,6 +36,37 @@ def verify(env,path):
         if k is None:
             k = getattr(st.inspect,ev+'_expr').size()//8
         if not isinstance(p,int) and p.symbolic:
+            step = st.globals.get('sign_step')
+            if step is not None:
+                cursor,future,new_digits,results,finished,active_ids = step
+                if ev=='mem_write':
+                    j, = [j for j,idx in enumerate(active_ids) if idx.variables==p.variables]
+                    base = sig+active_ids[j]*n
+                    delta = integer(st,p-base)
+                    require(0<=delta and delta+k<=n,'fused endpoint outside its signature row')
+                    agrees(st,finished[j],True,'fused signer completed a live chain')
+                    value = st.inspect.mem_write_expr
+                    if st.inspect.mem_write_endness=='Iend_LE':
+                        value = value.reversed
+                    agrees(st,value,results[j].get_bytes(delta,k),'fused signing output byte')
+                    st.globals['writes'] += ((j,delta,k),)
+                    st.inspect.mem_write_address = READBUF
+                    return
+                if p.variables==cursor.variables:
+                    i = st.globals['refills']
+                    require(k==1 and i<len(future),'signing refill beyond the batch')
+                    agrees(st,p,order+cursor+i,'signing queue address')
+                    agrees(st,c.ULT(cursor+i,count),True,'read beyond signing order')
+                    st.memory.store(READBUF,future[i][7:0],inspect=False)
+                    st.inspect.mem_read_address = READBUF
+                    st.globals['refills'] += 1
+                    return
+                j, = [j for j,idx in enumerate(future) if idx.variables==p.variables]
+                require(k==4,'incorrect signing refill digit extent')
+                agrees(st,p,digits+4*future[j],'signing refill digit address')
+                st.memory.store(READBUF,new_digits[j],endness='Iend_LE',inspect=False)
+                st.inspect.mem_read_address = READBUF
+                return
             require(ev=='mem_read' and k==4,'unexpected indexed signing gather')
             j, = [j for j,idx in enumerate(ids) if idx.variables==p.variables]
             agrees(st,p,digits+4*ids[j],'signing gather digit address')
@@ -41,6 +74,8 @@ def verify(env,path):
             st.inspect.mem_read_address = READBUF
             return
         at = integer(st,p)
+        if st.globals.get('sign_step') is not None and ev=='mem_write':
+            require(at+k<=order or at>=order+67,'signer overwrote sorted order')
         ranges = [(integer(st,st.regs.sp),STACK)]
         if ev=='mem_read':
             ranges.extend(((state,state+32),(addr,addr+28),(const,const+extent),(sk,sk+n)))
@@ -48,7 +83,11 @@ def verify(env,path):
     for ev in ('mem_read','mem_write'):
         s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
     domain = tuple(s.solver.constraints)
+    hot = pc+4*(290 if n==32 else 292)
+    entry = None
     for _ in range(300):
+        if s.addr==hot:
+            entry = s.copy()
         if s.addr==mixed:
             break
         if s.addr==pc+18*4:
@@ -63,6 +102,10 @@ def verify(env,path):
             agrees(s,load(s,hist-24,8).reversed,state,'saved signing seed state')
             for j in set(range(31))-{1,2,3,18,23,29,30}:
                 setattr(s.regs,f'x{j}',blob('sort_scratch',8))
+            for j in range(1,32):
+                old = getattr(s.regs,f'q{j}')
+                setattr(s.regs,f'q{j}',c.Concat(blob('sort_vector_high',8),old[63:0])
+                        if 10<=j<16 else blob('sort_vector_scratch',16))
             s.regs.x15,s.regs.q0 = count,0
             s.memory.store(hist,blob('sort_memory',144+67),endness='Iend_BE',inspect=False)
             for j,idx in enumerate(ids):
@@ -96,3 +139,14 @@ def verify(env,path):
         agrees(s,buf,c.Concat(*(w.reversed for w in secret.chop(32))),'native signing PRF key')
         agrees(s,load(s,fp-0xd8+4*j,4).reversed,1+ds[j],'initial signing remaining work')
         agrees(s,load(s,fp-0xc4+j,1),1,'initial signing PRF flag')
+
+    require(entry is not None,'missing recurrent signing dispatch')
+    prefix = c.Concat(layer[7:0],tree,c.BVV(0,8),kp,c.BVV(0,16))
+    m = vector(prefix.chop(32))
+    wk = add4(m,vector(sha.k[:4]))
+    hash_head = (m,sha.op('H',a,e,wk),sha.op('H2',e,a,wk))
+    from cache_sha2_sign_step import verify as verify_step
+    heads = {0:hash_head,5:expected_head}
+    links = verify_step(env,entry,pc,words,ids,ds,secret,state,heads,regs,vec)
+    from cache_sha2_sign_tail import verify as verify_tail
+    verify_tail(env,pc,words,links,heads,secret,initial,(layer,tree,kp),sha,regs,vec)

@@ -58,10 +58,11 @@ def verify(env,recover):
                     setx(j,v)
             seal = {j:getattr(s.regs,f'x{j}') for j in ((0,1,2) if recover else (1,2,3))}
             if not recover and phase!='entry':
-                seal.update({j:getattr(s.regs,f'x{j}') for j in (23,29,30)})
+                seal.update({j:getattr(s.regs,f'x{j}') for j in (18,23,29,30)})
                 if phase=='scatter':
                     s.regs.x15 = length
                     s.regs.q0 = 0
+            simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(10,16)]
             totals = [getattr(s.regs,r) for r in ('x12','x11')]
             def access(st,ev):
                 addr = getattr(st.inspect,ev+'_address')
@@ -104,6 +105,9 @@ def verify(env,recover):
                         for j,off in ((20,144),(19,152),(29,160),(30,168)):
                             agrees(t,t.memory.load(sp+off,8,endness='Iend_LE',inspect=False),saved[j],
                                    'descending sort saved register spill')
+                    if not recover:
+                        for j,v in enumerate(simd,10):
+                            agrees(t,getattr(t.regs,f'q{j}')[63:0],v,'signing sort preserved SIMD')
                     for j,v in seal.items():
                         check(t,j,v)
                     if phase in ('entry','count'):
