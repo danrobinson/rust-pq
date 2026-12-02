@@ -66,7 +66,7 @@ def verify(env,d,hp,shake,*,build_rows=False,generated=None):
     drop_loop(env,head,exit_pc,free)
     par,key,old,new = [KEY+0xb00000+j*65536 for j in range(4)]
     count,nodes = 1<<hp,(2<<hp)-1
-    require(not build_rows or (shake and hp<4),'eager row composition requires the serial SHAKE builder')
+    require(not build_rows or hp<4,'eager row composition requires the serial tree builder')
     oldlen,oldcap,limit = [blob(label,8) for label in ('old_len','old_capacity','mru_capacity')]
     if build_rows:
         oldlen = oldcap = c.BVV(0,64)
@@ -88,11 +88,16 @@ def verify(env,d,hp,shake,*,build_rows=False,generated=None):
         generation,par,cache,key,top,new = generated
         s = env.next_public_call(pc,generation)
         seeds = load(s,key,4*n)
+        pk = generation.globals['generated_public_key_address']
+        public_key = load(s,pk,2*n)
+        agrees(s,public_key,seeds.get_bytes(2*n,2*n),'generated public key differs from the signing key')
         old,limit = unsigned(s,cache+32),unsigned(s,cache+48+n)
         for off,v in ((8,top),(16,nodes),(24,0),(40,0)):
             agrees(s,unsigned(s,cache+off),v,'unexpected initial generated cache')
         top_nodes = tuple(load(s,top+n*i,n) for i in range(nodes))
         agrees(s,top_nodes[-1],seeds.get_bytes(3*n,n),'generated key and top tree roots differ')
+        preserved = [(addr,load(s,addr,size)) for addr,size in
+                     ((cache,24),(cache+48,n),(cache+56+n,9),(par,36))]
         agrees(s,unsigned(s,par+20,4),d,'eager layer count')
         agrees(s,unsigned(s,par+24,4),hp,'eager tree height')
     for i,v in enumerate((cache,par,key,4*n)):
@@ -130,7 +135,7 @@ def verify(env,d,hp,shake,*,build_rows=False,generated=None):
         allocations = [(new,32*count),*((ptr,nodes*n) for ptr in ptrs)]
         borrows = [(par,36),(key,4*n),(cache,n+72)]
         if generated is not None:
-            borrows.append((top,nodes*n))
+            borrows.extend(((top,nodes*n),(pk,2*n)))
         borrows.extend((base,size) for base,size,_ in env.image.sections.values())
         for i,(ptr,size) in enumerate(allocations):
             require(0<ptr and ptr+size<=2**64 and
@@ -196,7 +201,7 @@ def verify(env,d,hp,shake,*,build_rows=False,generated=None):
                 from cache_tree_builder import verify as build
                 for ev,bp in st.globals['eager_guards']:
                     st.inspect.remove_breakpoint(ev,bp=bp)
-                st,row = build(env,hp,True,0,env.zero,caller=st,allocation=ptrs[i])
+                st,row = build(env,hp,shake,0,env.zero,caller=st,allocation=ptrs[i])
                 st.globals['eager_rows'] += (tuple(row),)
                 st.globals['eager_guards'] = watch(st)
             else:
@@ -233,6 +238,11 @@ def verify(env,d,hp,shake,*,build_rows=False,generated=None):
         require(len(ends)==1,'ambiguous eager cache from generated key')
         end_state = ends[0]
         agrees(end_state,load(end_state,key,4*n),seeds,'eager precomputation changed the signing key')
+        agrees(end_state,load(end_state,pk,2*n),public_key,'eager precomputation changed the public key')
+        end_state.globals['generated_public_key_address'] = pk
+        for addr,original in preserved:
+            agrees(end_state,load(end_state,addr,original.size()//8),original,
+                   'eager precomputation changed the parameters or top cache descriptor')
         for i,v in enumerate(top_nodes):
             agrees(end_state,load(end_state,top+n*i,n),v,'eager precomputation changed the top tree')
         end_state.solver.reload_solver(list(s.solver.constraints))
