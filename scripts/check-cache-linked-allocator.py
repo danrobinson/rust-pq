@@ -28,6 +28,8 @@ from cell_allocator import bounds_at_calls, check_call, project_for
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
+    from cache_publication import verify as check_publication
+    check_publication(image,snapshot,ROOT)
 
     def replace_word(pc, replacement):
         text, _, offset = image.sections[b'__text']
@@ -132,18 +134,70 @@ example (s : State) (start : s.pc={drop}) :
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
     from cache_wots_sign import verify as check_wots_driver
+    from fors_inputs import check_decoder
+    from cache_fors_recover import verify as check_fors_root
+    from cache_sha2_order import verify as check_sha2_order
+    from cache_sha2_weights import verify as check_sha2_weights
+    from cache_wots_rounds import verify as check_wots_rounds
+    from cache_sha2_xmss import verify as check_sha2_xmss
+    from cache_sha2_fors import verify as check_sha2_fors
+    from cache_fors_leaf import verify as check_fors_leaf
+    from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
     from cache_wots_recover import Recovery
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     from cache_xmss_recover import verify as check_xmss
     for width in (16,24,32):
         for height in ((4,8) if width==32 else (3,9)):
             check_xmss(project,image,width,height)
+            check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
+        for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
+            check_decoder(ImageEnv(snapshot,image,width),height,count)
+            check_fors_root(ImageEnv(snapshot,image,width),imports,height,count)
+            check_sha2_fors(ImageEnv(snapshot,image,width),imports,height,count)
+            check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count)
+            check_fors_hash(ImageEnv(snapshot,image,width),snapshot,count)
+            if width==16:
+                for level in range(height):
+                    check_fors_leaf(ImageEnv(snapshot,image,width),snapshot,height,count,level)
+        if width>16:
+            for lanes in (2,4):
+                check_fors_hash(ImageEnv(snapshot,image,width),snapshot,0,lanes)
+        check_wots_compress(ImageEnv(snapshot,image,width),snapshot)
+        check_sha2_order(ImageEnv(snapshot,image,width),False)
+        if width==16:
+            check_sha2_order(ImageEnv(snapshot,image,width),True)
+        check_sha2_weights(ImageEnv(snapshot,image,width))
+        check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,1,mixed=True)
+        for rounds in range(16):
+            check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,rounds)
         Recovery(ImageEnv(snapshot,image,width),zero).run()
         check_chain_loop(image,width,imports)
         for kind in ('header','short','pair','secrets'):
             check_packed_hash(project,image,imports,width,kind)
         check_wots_driver(project,image,width)
         if width==16:
+            fors_pc,fors_words = image.function(b'4simd16fors_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+            # The first lane shifts its global leaf index to obtain the parent index.
+            shift = 383
+            require(fors_words[shift]==0x53017ea8,'unexpected FORS parent-index shift')
+            mutant = replace_word(fors_pc+4*shift,fors_words[shift]+0x10000)
+            try:
+                check_fors_root(ImageEnv(snapshot,mutant,width),imports,6,33)
+            except ValueError as exc:
+                if 'eight FORS leaf or parent inputs' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted incorrect FORS parent index')
+            sha_pc,sha_words = image.function(b'4xmss16xmss_pk_from_sigKj10_EB4_',b'6slhdsa')
+            parity, = [k for k,w in enumerate(sha_words) if w & 0xfff8001f == 0x37000017]
+            mutant = replace_word(sha_pc+4*parity,sha_words[parity]^(1<<24))
+            try:
+                check_sha2_xmss(ImageEnv(snapshot,mutant,width),imports,3)
+            except ValueError as exc:
+                if 'SHA-2 XMSS sibling order' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted reversed SHA-2 XMSS sibling selection')
             recovery_pc,recovery_words = image.function(b'4simd16wots_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
             # Change the WOTS_PK type constant in the serialized sponge prefix.
             type_at = 207
@@ -363,7 +417,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleSourcePlan','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleSourcePlan','Parallel.CacheAppleCellInit','Parallel.CacheCopyRegisters'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

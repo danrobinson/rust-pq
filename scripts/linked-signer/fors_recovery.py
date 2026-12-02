@@ -52,6 +52,7 @@ class RecoverySlice:
                         'FORS recovery preparation accesses outside the caller frame')
                 setattr(st.inspect,ev+'_address',c.BVV(scratch+delta.concrete_value,64))
             s.inspect.b(event,when=angr.BP_BEFORE,action=frame)
+        digits,count = c.BVS('decoded_fors_indices',64),c.BVS('decoded_fors_count',64)
         pending = [(s,0)]
         outcomes = set()
         while pending:
@@ -67,6 +68,8 @@ class RecoverySlice:
                 require(root.concrete and root.concrete_value+self.width<=fp_offset+16,
                         'FORS root result escaped the frame')
                 self.root_slots.add(root.concrete_value)
+                if self.shake:
+                    prove(t,c.And(t.regs.x1==digits,t.regs.x2==count),'FORS recovery lost decoded index slice')
                 prove(t,c.And(getattr(t.regs,self.ptr)==ptr+self.width,
                               getattr(t.regs,self.length)==length-self.width,c.UGE(length,self.width)),
                       'FORS recovery did not receive the committed signature suffix')
@@ -77,7 +80,8 @@ class RecoverySlice:
             if pc in self.decode:
                 ret = c.simplify(t.regs.x8-sp)
                 require(ret.concrete and ret.concrete_value+24<=fp_offset+16,'invalid base_2b return slot')
-                t.memory.store(scratch+ret.concrete_value,c.BVS('decoded_digits_vec',192),inspect=False)
+                t.memory.store(scratch+ret.concrete_value,c.Concat(count,digits,c.BVS('decoded_capacity',64)),
+                               endness='Iend_LE',inspect=False)
                 volatile_return(t,pc+4)
                 pending.append((t,steps+1))
             else:

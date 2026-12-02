@@ -9,8 +9,10 @@ STACK = 0x10000
 CAS, SWAP = '__aarch64_cas4_acq', '__aarch64_swp4_rel'
 
 
-def decode(objdump, obj, symbol):
-    text = subprocess.check_output([objdump, f'--disassemble-symbols={symbol}', '--no-symbolize-operands',
+def decode(objdump, obj, symbol, bounds=None):
+    selection = [f'--disassemble-symbols={symbol}'] if bounds is None else [
+        '-d',f'--start-address={bounds[0]}',f'--stop-address={bounds[1]}']
+    text = subprocess.check_output([objdump, *selection, '--no-symbolize-operands',
                                     '--no-show-raw-insn', '--reloc', obj], text=True)
     code = {}
     for addr, op, operands in re.findall(r'(?m)^\s*([0-9a-f]+):[ \t]+([a-z][a-z.\d]*)([^\n]*)$', text):

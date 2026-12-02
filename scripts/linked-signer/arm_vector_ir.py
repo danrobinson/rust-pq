@@ -33,7 +33,7 @@ class ReverseBytes:
         return c.Concat(*(word.reversed for word in value.chop(self.width)))
 
 
-for width in (32, 64):
+for width in (16, 32, 64):
     irop.operations.setdefault(f"Iop_Reverse8sIn{width}_x{128//width}", ReverseBytes(width))
 
 
@@ -78,3 +78,15 @@ class NarrowUnsigned:
 for width in (16, 32, 64):
     name = f"Iop_NarrowUn{width}to{width // 2}x{128 // width}"
     irop.operations.setdefault(name, NarrowUnsigned(width))
+
+
+class SwapHalfwords:
+    """REV32 .8H exchanges the two halfwords in each 32-bit group."""
+    _float = False
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong halfword reversal width")
+        return c.Concat(*(c.Concat(word[15:0], word[31:16]) for word in value.chop(32)))
+
+
+irop.operations.setdefault("Iop_Reverse16sIn32_x4", SwapHalfwords())

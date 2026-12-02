@@ -296,6 +296,8 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     table_init,table_size,height_facts,layer_head,advance = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops,frame,transitions[sub-4][1])
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
     seed_origin = check_wots_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,width,layer_head,advance,recovery)
+    from fors_inputs import verify as check_fors_inputs
+    check_fors_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,recovery,seed_origin)
     check_cached_root(project,code,edges,predecessors,start,frame,fp_offset,diverging,width,table_init,layer_head,advance,layer_loops[1],next(iter(recovery.root_slots)))
     check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,start,frame,layer_head,advance,
                           layer_loops[2:],transitions,active_origins,recovery,header,seed_origin)
