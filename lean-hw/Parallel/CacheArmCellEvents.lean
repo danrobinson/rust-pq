@@ -80,8 +80,7 @@ def CellEvents.captured {N : Usize} {log : Nat → Issued N} {jobs : TypedPlan N
       obtain ⟨j,hj,same,_⟩ := change
       exact False.elim (g.flag_ne_payload hi hj k.isLt (flag_width g j) (by simpa [PhysicalReturn.flagAddress] using same))
     | payload a slot site word v lane issued address emitted =>
-      obtain ⟨_,live,_,_⟩ := c.store t a slot site word v issued
-      obtain ⟨data,row,idx,member⟩ := emitted.lane (c.accepted live)
+      obtain ⟨data,row,idx,member⟩ := emitted.lane (c.accepted slot)
       have store : c.program.StoreAt t slot lane := ⟨by simp [Classified.program,cursor,issued],row,idx,member⟩
       obtain ⟨_,_,_,_,off,len,took,range,lo,bound⟩ := c.issued_store lane store
       rw [issued] at took

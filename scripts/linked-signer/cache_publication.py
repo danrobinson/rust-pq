@@ -8,7 +8,7 @@ from pathlib import Path
 from image import require
 
 
-def callback_words(image, entry, width, sites):
+def normal_words(image, entry):
     """Read the contiguous callback path directly from the linked text section."""
     end = image.starts[image.starts.index(entry)+1]
     words = []
@@ -17,6 +17,12 @@ def callback_words(image, entry, width, sites):
         if words[-1] == 0xd65f03c0:
             break
     require(words and words[-1] == 0xd65f03c0, 'missing callback return')
+
+    return words
+
+
+def callback_words(image, entry, width, sites):
+    words = normal_words(image,entry)
 
     def body(code):
         return f'(⟨{entry},{code}⟩ : CallbackWords)'
@@ -36,6 +42,23 @@ def callback_words(image, entry, width, sites):
     shifted = [((pc+4,part),word) for (pc,part),word in rows]
     checked.append(f'example : ({body(words)}.decode {width}).map Prod.snd ≠ some {shifted} := by decide')
     return checked
+
+
+def method_check(image, route_pc, table, rebases, member):
+    words = normal_words(image,member)
+    dispatch = [(pc,int.from_bytes(image.read(b'__text',pc,4),'little'))
+                for pc in range(route_pc,route_pc+16,4)]
+    text = dispatch + [(member+4*i,w) for i,w in enumerate(words)]
+    pointers = [(table+offset,rebases[table+offset]) for offset in (24,32)]
+
+    def fetch(code, relocs):
+        return (f'fetchCallback (fun pc => ({code} : List (Nat × Nat)).lookup pc) '
+                f'(fun addr => ({relocs} : List (Nat × Nat)).lookup addr) {route_pc} {table} {len(words)}')
+
+    expected = f'some (⟨{member},{words}⟩ : CallbackWords)'
+    return [f'example : {fetch(text,pointers)} = {expected} := by rfl',
+            f'example : {fetch(text,pointers[:1])} = none := by rfl',
+            f'example : {fetch(text[:-1],pointers)} = none := by rfl']
 
 
 def verify(image, path, root):
@@ -68,7 +91,8 @@ def verify(image, path, root):
             and all(backend_machine.read(k)==v for k,v in backend_machine.saved.items()),
             'Once backend lost its uncontended publication or caller state')
 
-    certificates = ['import Parallel.CacheArmCallbackWords','open ParallelCached.CopyProgram']
+    certificates = ['import Parallel.CacheArmCallbackEntry','open ParallelCached.CopyProgram']
+    from cache_digest_publication import verify as check_digest
     from cache_vec_publication import verify as check_vec
     from wots_chains import ImageEnv
     for width,vector in ((n,v) for n in (16,24,32) for v in (False,True)):
@@ -89,6 +113,15 @@ def verify(image, path, root):
                 certificates.extend(callback['coverage'](width,replay,
                     linked_word=lambda pc: int.from_bytes(image.read(b'__text',pc,4),'little')))
             members.append(symbols[member])
+
+        if not vector:
+            # The backend loads the FnMut entry at vtable offset 32.
+            writes = [(pc,row[0][0],len(row)) for (pc,_),row in zip(replay[2],replay[0],strict=True)]
+            env = ImageEnv(path,image,width)
+            for fresh in (False,True):
+                route = check_digest(env,symbols[setter],symbols[backend],members[1],rebases,writes,fresh)
+                if fresh:
+                    certificates.extend(method_check(image,*route,rebases,members[1]))
 
         class Table:
             pointer = 8

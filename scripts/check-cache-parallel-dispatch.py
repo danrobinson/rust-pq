@@ -603,6 +603,7 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheArmSingleReadback", [
         f"{module}.CachePoolHeap.Replay.MachineFill.ReadSamples.singleHelper"
     ])
+    facade["audit_theorems"]("Parallel.CacheArmCallbackEntry", ["ParallelCached.CopyProgram.fetchCallback.word"])
     facade["audit_theorems"]("Parallel.CacheArmCallbackWords", [
         f"ParallelCached.CopyProgram.{name}" for name in ("CallbackWords.checked", "CallbackWords.store_word", "Emits.lane")
     ])
