@@ -167,6 +167,18 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted the wrong pthread startup record')
+    from cache_thread_tls import verify as check_thread_tls
+    check_thread_tls(ImageEnv(snapshot,image,16),snapshot,imports)
+    start,_ = env.fun(b'12thread_start',b'3std3sys6thread')
+    # Store the TLS thread value through the startup box instead of its TLS cell.
+    mutant = replace_word(start+47*4,0xf9000275)
+    try:
+        check_thread_tls(ImageEnv(snapshot,mutant,16),snapshot,imports)
+    except ValueError as exc:
+        if 'TLS initialization escaped owned storage' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a TLS write into the owned startup record')
     from cache_thread_capture import verify as check_thread_capture
     check_thread_capture(ImageEnv(snapshot,image,16),snapshot)
     callback,_ = env.fun(b'9call_once6vtableB1b_',b'14ensure_workers00uEs_0')
