@@ -168,6 +168,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_parents import verify as check_sha2_parents
     from cache_sha2_lane_block import verify as check_sha2_lane_block
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    from cache_precompute import verify as check_precompute
     from cache_keygen import verify as check_keygen
     from cache_serial_signer import verify as check_serial_signer
     from cache_serial_xmss import verify as check_serial_xmss
@@ -255,6 +256,7 @@ example (s : State) (start : s.pc={drop}) :
             check_keygen(producer,d,hp)
             m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
             for shake in (False,True):
+                check_precompute(producer,d,hp,shake)
                 for hit in (False,True):
                     check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                     for cold in (False,True):
