@@ -86,6 +86,7 @@ def verify(env,d,hp,*,generated=None):
                 require(not pending and len(finished)==1,'ambiguous successful key generation')
                 agrees(s,c.And(*st.solver.constraints),True,'key generation restricted the seeds')
                 st.solver.reload_solver(list(s.solver.constraints))
+                st.globals['generated_public_key_address'] = pk
                 return st
         elif at in builders:
             require(not st.globals['built'],'duplicate tree build')

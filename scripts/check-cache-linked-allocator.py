@@ -817,6 +817,8 @@ def batch_signer_geometry(snapshot,width):
                     else:
                         check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
+        if hp==3:
+            check_generated_key_vectors(ImageEnv(snapshot,image,width),geometry,m)
         check_shake_message_vector(ImageEnv(snapshot,image,width),m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
@@ -873,6 +875,28 @@ def concrete_keccak(env,root,substitutions=None):
             return defs[v][0]
         return c.replace_dict(expr,{symbol(v).hash():evaluate(v) for v in expr.variables})
     return expand(root)
+
+
+def check_generated_key_vectors(env,geometry,m):
+    import json
+    from cache_keygen import verify as keygen
+    from wots_chains import KEY,blob,c,load
+    n = env.n
+    params,cache,secret,top = [KEY+0x3800000+65536*j for j in range(4)]
+    seeds = blob('acvp_keygen_seeds',3*n)
+    _,d,hp,_,_ = geometry
+    state = keygen(env,d,hp,generated=(params,cache,secret,top,seeds,m,geometry))
+    result = c.Concat(load(state,secret,4*n),load(state,state.globals['generated_public_key_address'],2*n))
+    groups = json.loads((ROOT/'vectors'/f'slh-dsa-shake-{8*n}f.json').read_text())['keyGen']
+    require(groups and all(group['tests'] for group in groups),'missing ACVP key-generation vectors')
+    for group in groups:
+        require(group['parameterSet']==f'SLH-DSA-SHAKE-{8*n}f','wrong ACVP key-generation parameter set')
+        for case in group['tests']:
+            inputs = bytes.fromhex(case['skSeed']+case['skPrf']+case['pkSeed'])
+            expected = bytes.fromhex(case['sk']+case['pk'])
+            actual = concrete_keccak(env,result,{seeds.hash():c.BVV(inputs)})
+            require(actual.concrete and actual.concrete_value.to_bytes(6*n,'big')==expected,
+                    f"generated native key bytes differ at ACVP tcId {case['tcId']}")
 
 
 def check_shake_message_vector(env,m):
