@@ -171,7 +171,10 @@ class LaneBindings:
                 lhs,rhs = c.simplify(actual),c.simplify(expected)
                 # Equal expressions stay equal under simultaneous substitution of
                 # the certified circuits. A full WOTS layer has up to 1005 rounds.
-                if lhs is rhs:
+                # A rejoined eager lookup may express the same bytes with a
+                # different order of cases.  The domain check above admits
+                # every simultaneous substitution for the bound results.
+                if lhs is rhs or not state.solver.satisfiable(extra_constraints=[lhs!=rhs]):
                     return
                 lhs,rhs = expand(lhs),expand(rhs)
                 require(lhs is rhs,'different instantiated Keccak expressions at public return')

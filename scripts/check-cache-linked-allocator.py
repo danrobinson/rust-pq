@@ -192,7 +192,8 @@ example (s : State) (start : s.pc={drop}) :
     domain = env.blank(packed_pc)
     x,y = blob('left_domain_word',env.n),blob('right_domain_word',env.n)
     domain.add_constraints(x==y,leaf+x==leaf+y)
-    bindings.public_return(domain)
+    in_domain = bindings.public_return(domain)
+    in_domain(c.If(x==y,parent,leaf),parent,True)
     impossible = env.blank(packed_pc)
     impossible.add_constraints(x==y,x!=y)
     try:
