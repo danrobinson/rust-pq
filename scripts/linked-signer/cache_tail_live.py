@@ -17,12 +17,13 @@ def trace_reads(s, stack_top=STACK):
                 if not isinstance(pos,int) and pos.symbolic:
                     return  # Indexed external objects are checked by the batch replay.
                 at = integer(st,pos)
-                if space=='mem' and not stack_top-4096<=at<stack_top:
-                    return
                 size = getattr(st.inspect,e+'_length')
                 if size is None:
                     size = getattr(st.inspect,e+'_expr').size()//8
-                keys = {(space,i) for i in range(at,at+integer(st,size))}
+                end = at+integer(st,size)
+                if space=='mem':
+                    at,end = max(at,stack_top-4096),min(end,stack_top)
+                keys = {(space,i) for i in range(at,end)}
                 if direction=='write':
                     st.globals['defined'] |= keys
                 else:

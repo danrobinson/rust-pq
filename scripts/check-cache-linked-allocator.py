@@ -773,6 +773,20 @@ def check_fors_tree_swaps(env,state,geometry,digest,secret,seed,rows):
             raise ValueError('public FORS check accepted a block from a different tree')
 
 
+def check_stack_trace_boundaries(env):
+    from cache_tail_live import trace_reads
+    from wots_chains import STACK,blob
+    for edge,inside in ((STACK-4096,(0,1)),(STACK,(-2,-1))):
+        for written in (False,True):
+            state = env.blank(0)
+            reads = trace_reads(state)
+            if written:
+                state.memory.store(edge-2,blob('crossing_write',4))
+            state.memory.load(edge-2,4)
+            expected = set() if written else {edge+i for i in inside}
+            require({at for kind,at in reads if kind=='mem'}==expected,'wrong live bytes across stack boundary')
+
+
 def batch_signer_geometry(snapshot,width):
     from cache_publication import verify as check_publication
     from wots_chains import ImageEnv
@@ -795,6 +809,8 @@ def batch_signer_geometry(snapshot,width):
     reserve, = [a for name,a in image.symbols if b'7reserve21do_reserve_and_handle' in name
                 and name.endswith(b'6slhdsa')]
     producer = ImageEnv(snapshot,image,width)
+    if width==24:
+        check_stack_trace_boundaries(producer)
     for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
                      32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
         check_public_entry(ImageEnv(snapshot,image,width),geometry)
