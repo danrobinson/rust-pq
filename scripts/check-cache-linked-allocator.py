@@ -216,6 +216,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
     from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
     from cache_sha2_endpoints import verify as check_sha2_endpoints
+    from cache_shake_leaves import verify as check_shake_leaves
     from cache_precompute import verify as check_precompute
     from cache_keygen import verify as check_keygen
     from cache_serial_signer import verify as check_serial_signer
@@ -247,6 +248,8 @@ example (s : State) (start : s.pc={drop}) :
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
         producer = ImageEnv(snapshot,image,width)
+        for active in range(1,9):
+            check_shake_leaves(ImageEnv(snapshot,image,width),active,zero)
         for lanes in (1,2,4):
             check_sha2_endpoints(ImageEnv(snapshot,image,width),snapshot,lanes)
         for height in range(5):
