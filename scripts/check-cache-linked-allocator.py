@@ -530,6 +530,15 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('worker accepted exchanged FORS variants')
+        require(words[215]==0xa94b57f6,'unexpected callback register restore')
+        mutant = replace_word(image,pc+215*4,0xd503201f)  # NOP the restore of X22 and X21
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,False,imports)
+        except ValueError as exc:
+            if 'exhausted callback return' not in str(exc):
+                raise
+        else:
+            raise ValueError('exhausted callback accepted a missing register restore')
         require(words[80]==0x52000121,'unexpected XMSS sibling index instruction')
         mutant = replace_word(image,pc+80*4,0x2a0903e1)  # MOV W1,W9
         try:
@@ -548,6 +557,18 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('worker accepted a tree address for the selected FORS secret')
+        worker, = [name for name,_ in image.symbols if name.startswith(b'__RNCINvNtNt')
+                   and b'9shake_ops13sign_parallelKj10_' in name]
+        pc,words = image.function(worker,b'')
+        require(words[270]==0xaa1703e4,'unexpected batched FORS lane-count argument')
+        mutant = replace_word(image,pc+270*4,0xaa1603e4)  # MOV X4,X22 (first tree)
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),True,False,imports)
+        except ValueError as exc:
+            if 'grouped FORS slice or geometry' not in str(exc):
+                raise
+        else:
+            raise ValueError('worker accepted first tree as the number of active FORS lanes')
         pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.

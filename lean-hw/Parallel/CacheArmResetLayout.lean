@@ -283,6 +283,21 @@ def packedTargets (returned : Fin count → Nat) (heap : JobCollect.Memory α) (
     (decode : (Fin 24 → α) → List Nat) (i : Fin count) : List Nat :=
   decode (fun b => heap (base + BitVec.ofNat 64 (returned i)*24 + BitVec.ofNat 64 b.val).toNat)
 
+/-- The row physically read by this fetch decodes to the source destinations. -/
+theorem TicketIndices.packed_targets {returned : Fin count → Nat} {rows : List (List Nat)}
+    (tickets : TicketIndices returned rows.length workers)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*rows.length ≤ 2^64)
+    (allocation : ∀ offset < 24*rows.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 rows.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
+    (f : Fin count) (valid : returned f < rows.length) :
+    rows[returned f]? = some (packedTargets returned heap base decode f) := by
+  have within : f.val < rows.length := tickets.numbered f ▸ valid
+  have bytes := funext fun b => (tickets.packed_row sorted heap base fits allocation f valid b).2
+  have decoded := (congrArg decode bytes).trans (source ⟨f.val,within⟩)
+  rw [tickets.numbered, List.getElem?_eq_getElem within]
+  exact congrArg some decoded.symm
+
 /-- If two workers select the same destination from physical queue bytes,
     they used the same fetch. The source plan may include packed jobs
     publishing several cells per row. -/
@@ -293,18 +308,35 @@ theorem TicketIndices.packed_cell_exclusive {returned : Fin count → Nat} {rows
     (decode : (Fin 24 → α) → List Nat)
     (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
     (i j : Fin count) (hi : returned i < rows.length) (hj : returned j < rows.length) :
-    let targets := packedTargets returned heap base decode
-    ∀ slot ∈ targets i, slot ∈ targets j → i = j := by
-  let targets := packedTargets returned heap base decode
-  have read (f : Fin count) (valid : returned f < rows.length) : rows[returned f]? = some (targets f) := by
-    have within : f.val < rows.length := tickets.numbered f ▸ valid
-    have bytes := funext fun b => (tickets.packed_row sorted heap base fits allocation f valid b).2
-    have decoded := (congrArg decode bytes).trans (source ⟨f.val,within⟩)
-    rw [tickets.numbered, List.getElem?_eq_getElem within]
-    exact congrArg some decoded.symm
-  change ∀ slot ∈ targets i, slot ∈ targets j → i = j
+    ∀ slot ∈ packedTargets returned heap base decode i, slot ∈ packedTargets returned heap base decode j → i = j := by
   intro slot left right
-  exact tickets.cell_exclusive rows unique (read i hi) (read j hj) left right
+  exact tickets.cell_exclusive rows unique
+    (tickets.packed_targets sorted heap base fits allocation decode source i hi)
+    (tickets.packed_targets sorted heap base fits allocation decode source j hj) left right
+
+/-- Once a real callback observes exhaustion, every destination in the
+    source plan has exactly one in-range fetch in this reset interval,
+    including every active lane of a batched job. -/
+theorem TicketIndices.packed_cell_owner {returned : Fin count → Nat} {rows : List (List Nat)}
+    (tickets : TicketIndices returned rows.length workers) (unique : rows.flatten.Nodup)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*rows.length ≤ 2^64)
+    (allocation : ∀ offset < 24*rows.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 rows.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
+    (stop : Fin count) (exhausted : rows.length ≤ returned stop) (required : slot ∈ rows.flatten) :
+    ∃! i, returned i < rows.length ∧ slot ∈ packedTargets returned heap base decode i := by
+  obtain ⟨row,listed,member⟩ := List.mem_flatten.mp required
+  obtain ⟨j,bound,atRow⟩ := List.mem_iff_getElem.mp listed
+  rw [tickets.numbered] at exhausted
+  let i : Fin count := ⟨j,lt_trans (lt_of_lt_of_le bound exhausted) stop.isLt⟩
+  have index : returned i = j := tickets.numbered i
+  have valid : returned i < rows.length := index ▸ bound
+  have physical := tickets.packed_targets sorted heap base fits allocation decode source i valid
+  rw [index,List.getElem?_eq_getElem bound,atRow] at physical
+  have owns : slot ∈ packedTargets returned heap base decode i := Option.some.inj physical ▸ member
+  refine ⟨i,⟨valid,owns⟩,?_⟩
+  intro other h
+  exact tickets.packed_cell_exclusive unique sorted heap base fits allocation decode source other i h.1 valid slot h.2 owns
 
 /-- At the first acquire of a target flag, the only possible source in this
     allocation lifetime is its initializer. Every worker store is assigned

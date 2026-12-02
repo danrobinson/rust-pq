@@ -1,7 +1,9 @@
 """Follow a warm one-helper publication from the signer's counter reset to both worker entries."""
 from dataclasses import dataclass
+from functools import partial
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+from cache_worker_group import PackedGroup
 from reject import branch
 from wots_batch import READBUF
 from wots_chains import KEY, STACK, agrees, angr, blob, c, integer, put, require, unsigned
@@ -152,13 +154,67 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             continue
         s.regs.pc = at+4
     require(installed and s.addr==worker,'caller did not enter worker after one publication')
+    worker_end = image.starts[image.starts.index(worker)+1]
     if sorted_rows is not None:
-        worker_end = image.starts[image.starts.index(worker)+1]
         body = decoder.disasm(image.read(b'__text',worker,worker_end-worker),worker)
-        first,back = [op.address for op in body if op.mnemonic=='ldadd']
+        worker_ops = {op.address:op for op in body}
+        first,back = [pc for pc,op in worker_ops.items() if op.mnemonic=='ldadd']
+    def bounds(t,fetch,old):
+        # The Arm execution chooses the old value. Both branches must
+        # use this register and the original signer's job count.
+        t.memory.store(counter,old+t.regs.x8,endness='Iend_LE',inspect=False)
+        t.regs.x8,t.regs.pc = old,fetch+4
+        load_word = int.from_bytes(image.read(b'__text',fetch+4,4),'little')
+        require(load_word&0xfffffc1f==0xf9400809,'unexpected worker job count load')
+        agrees(t,getattr(t.regs,f'x{(load_word>>5)&31}')+16,length_at,'worker job count address')
+        t = next_instruction(env,t)
+        agrees(t,t.regs.x9,count,'worker job count')
+        t = next_instruction(env,t)
+        cond, = decoder.disasm(image.read(b'__text',fetch+12,4),fetch+12)
+        require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
+        succ = env.project.factory.successors(t,num_inst=1)
+        target = cond.operands[0].imm
+        require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==
+                {target,fetch+16},'missing ticket branch')
+        paths = c.Or(*(c.And(*u.solver.constraints) for u in succ.flat_successors))
+        require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
+        for u in succ.flat_successors:
+            agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
+        valid, = [u for u in succ.flat_successors if u.addr==fetch+16]
+        done, = [u for u in succ.flat_successors if u.addr==target]
+        return valid,done
+
     def first_fetch(t):
         t.globals['in_dispatch'] = False
         agrees(t,t.regs.x0,closure,'worker receiver')
+        saved = {name:getattr(t.regs,name) for name in
+                 ('sp',*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
+        resume = integer(t,saved['x30'])
+        def check_return(done):
+            for _ in range(24):
+                if done.addr==resume:
+                    for name,value in saved.items():
+                        agrees(done,getattr(done.regs,name),value,'exhausted callback return '+name)
+                    return
+                require(worker<=done.addr<worker_end,
+                        'exhausted callback missed its owner')
+                done = next_instruction(env,done)
+            raise ValueError('exhausted callback did not return')
+
+        def after_job(head,site,st):
+            next_ticket = blob('recurrent_observed_ticket',8)
+            require(worker_ops[back].op_str.startswith('x8, x8,'),
+                    'unexpected recurrent counter registers')
+            live,done = bounds(st,back,next_ticket)
+            check_return(done)
+            require(live.addr==head,'recurrent lookup changed its queue entry')
+            for _ in range(12):
+                if live.addr==site:
+                    agrees(live,live.regs.x8,rows+24*next_ticket,'recurrent packed row address')
+                    return
+                live = next_instruction(env,live)
+            raise ValueError('missing recurrent tag load')
+
         for _ in range(24):
             w = int.from_bytes(image.read(b'__text',t.addr,4),'little')
             if w&0xffe0fc00==0xf8200000:
@@ -168,27 +224,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                 agrees(t,unsigned(t,counter),0,'counter changed on setup path')
                 fetch = t.addr
                 old = blob('observed_ticket',8)
-                # The Arm execution chooses the old value. Both branches must
-                # use this register and the original signer's job count.
-                t.memory.store(counter,old+t.regs.x8,endness='Iend_LE',inspect=False)
-                t.regs.x8,t.regs.pc = old,fetch+4
-                load_word = int.from_bytes(image.read(b'__text',fetch+4,4),'little')
-                require(load_word&0xfffffc1f==0xf9400809,'unexpected worker job count load')
-                agrees(t,getattr(t.regs,f'x{(load_word>>5)&31}')+16,length_at,'worker job count address')
-                t = next_instruction(env,t)
-                agrees(t,t.regs.x9,count,'worker job count')
-                t = next_instruction(env,t)
-                cond, = decoder.disasm(image.read(b'__text',fetch+12,4),fetch+12)
-                require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
-                succ = env.project.factory.successors(t,num_inst=1)
-                target = cond.operands[0].imm
-                require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==
-                        {target,fetch+16},'missing ticket branch')
-                paths = c.Or(*(c.And(*u.solver.constraints) for u in succ.flat_successors))
-                require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
-                for u in succ.flat_successors:
-                    agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
-                valid, = [u for u in succ.flat_successors if u.addr==fetch+16]
+                valid,done = bounds(t,fetch,old)
+                check_return(done)
                 head = None
                 for _ in range(32):
                     site = valid.addr
@@ -202,7 +239,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
                         if sorted_rows is not None:
                             require(fetch==first,'unexpected first ticket site')
-                            check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,publication)
+                            check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,worker_ops,
+                                               publication,partial(after_job,head,site))
                         return fetch,head
                     require(worker<=site<worker+256,'left worker before reading job tag')
                     valid = next_instruction(env,valid)
@@ -246,7 +284,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
-def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,publication):
+def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,worker_ops,publication,after_job):
     """Execute the actual tag load and dispatch for any in-range ticket in the sorted plan."""
     start = state.addr
     addr = integer(state,base)
@@ -279,9 +317,29 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
             agrees(t,tag,targets[t.addr],'worker dispatched wrong sorted job variant')
             seen.append(c.And(*t.solver.constraints))
             variant = targets[t.addr]
+            t.inspect.remove_breakpoint('mem_read',bp=row_guard)
             if variant==0 or family==b'8sha2_ops':
-                t.inspect.remove_breakpoint('mem_read',bp=row_guard)
-                check_scalar_job(env,t,decoder,base+24*ticket,data,closure,family,variant,back,publication)
+                check_job(env,t,worker_ops,base+24*ticket,data,closure,family,variant,back,publication,after_job)
+            else:
+                params = integer(t,unsigned(t,closure+6*8))
+                a,k = [integer(t,unsigned(t,params+off,4)) for off in (28,32)]
+                indices = integer(t,unsigned(t,closure+7*8))
+                digits = unsigned(t,indices+8)
+                agrees(t,unsigned(t,indices+16),k,'selected FORS index count')
+                first = data.get_bytes(8,8).reversed
+                lanes = data.get_bytes(16,8).reversed
+                widths = sorted({min(8,k-i) for i in range(0,k,8)})
+                agrees(t,c.Or(*(lanes==width for width in widths)),True,'unexpected FORS batch width')
+                for width in widths:
+                    path = t.copy()
+                    path.add_constraints(lanes==width)
+                    if not path.solver.satisfiable():
+                        continue
+                    group = PackedGroup(env,(a,k),width,variant==2,first,
+                                        height=data.get_bytes(4,4).reversed,digits=digits)
+                    agrees(path,data,group.row,'selected packed FORS record')
+                    agrees(path,c.ULE(first,k-width),True,'selected FORS batch exceeds index table')
+                    check_job(env,path,worker_ops,base+24*ticket,data,closure,family,variant,back,publication,after_job,group)
         else:
             require(start<=t.addr<=other.address,'unexpected control while decoding job tag')
             if t.addr==zero.address:
@@ -294,18 +352,18 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
     require(not state.solver.satisfiable(extra_constraints=[~c.Or(*seen)]),'missing sorted ticket branch')
 
 
-def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publication):
-    """Follow the selected job through its scalar producers, publications and next fetch."""
+def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publication,after_job,group=None):
+    """Follow the selected job through its producers, publications and next fetch."""
     from wots_chains import load, return_call
     def capture(i):
         return integer(t,unsigned(t,closure+8*i))
     counter = capture(0)
     xmss = variant==0
-    small = variant==2
+    small = variant==2 and group is None
     kind = 'XMSS' if xmss else 'FORS'
     slot = row.get_bytes(16,8).reversed
     height = row.get_bytes(4,4).reversed
-    cells = capture(5 if xmss else 7)
+    cells = capture(10 if group else 5 if xmss else 7)
     cell_base,cell_count = [integer(t,unsigned(t,cells+off)) for off in (8,16)]
     sk,seed = capture(3),capture(4)
     records = [(row_addr,row)]
@@ -320,7 +378,7 @@ def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publ
         address = layer_row.get_bytes(0,32)
         index = c.LShR(layer_row.get_bytes(32,4).reversed,height)^1
     else:
-        address = load(t,capture(6),32)
+        address = load(t,capture(8 if group else 6),32)
         index = row.get_bytes(8,4).reversed
     publications = 1
     if small:
@@ -331,9 +389,20 @@ def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publ
         agrees(t,row.get_bytes(12,4).reversed,cutoff,'wrong small FORS cutoff')
         slot = tree.zero_extend(32)*(a+1)
         publications += cutoff
+    if group:
+        publications = len(group.stages)*group.active
+        agrees(t,cell_count,group.k*(group.a+1),'grouped FORS cell count')
+        offsets = [integer(t,c.simplify(group.location(i)-group.location(0))) for i in range(publications)]
+        require(len(set(offsets))==publications and max(offsets)<cell_count,'group repeats or exceeds a cell')
+        agrees(t,c.ULT(group.location(0),cell_count-max(offsets)),True,'group destination exceeds allocation')
+        if not group.small:
+            agrees(t,c.And(c.UGE(height,group.cutoff),c.ULT(height,group.a)),True,'selected FORS group height')
+    else:
+        agrees(t,c.ULE(slot,cell_count-publications),True,f'selected {kind} last cell out of bounds')
     require(publications<=cell_count,'job exceeds cell allocation')
-    agrees(t,c.ULE(slot,cell_count-publications),True,f'selected {kind} last cell out of bounds')
-    cell = cell_base+slot*(env.n+8)
+    def destination(i):
+        return cell_base+(group.location(i) if group else slot+i)*(env.n+8)
+    cell = destination(0)
     flag_offset = 0 if env.n==24 else env.n
     for i in range(cell_count):
         agrees(t,unsigned(t,cell_base+i*(env.n+8)+flag_offset),3,f'{kind} cell modified before first job')
@@ -362,15 +431,21 @@ def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publ
     setter, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
                f'8OnceLockAhj{env.n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
     prf = env.fun(f'4hash11thash_shortKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0] if small else None
-    results = [blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
+    results = [group.value(i) if group else blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
     ordinal = 0
     def produced():
         t.memory.store(integer(t,t.regs.x8),results[ordinal],size=env.n,endness='Iend_BE')
         return_call(t)
     domain = t.copy()
     called = acquired = False
+    atomic_sites = {pc for pc,op in worker_ops.items() if op.mnemonic in ('ldadd','ldapr','ldapur')}
     for _ in range(84*(1+publications)):
-        if t.addr==producer:
+        if group and t.addr in (group.secrets,group.level):
+            require(not called,'duplicate grouped FORS producer')
+            group.produce(t,ordinal,capture(6),sk,seed,address)
+            called = True
+        elif t.addr==producer:
+            require(group is None,'scalar producer in grouped FORS job')
             require(not called,f'duplicate {kind} node call')
             require(ordinal<publications,'extra node after last publication')
             if small:
@@ -406,16 +481,20 @@ def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publ
             publication.check_effects(env,t,effects,cell,result)
             return_call(t)
             ordinal += 1
-            cell = cell_base+(slot+ordinal)*(env.n+8)
-            called = acquired = False
+            if ordinal<publications:
+                cell = destination(ordinal)
+            called = bool(group and ordinal%group.active)
+            acquired = False
         else:
-            op, = decoder.disasm(env.image.read(b'__text',t.addr,4),t.addr)
+            require(t.addr in worker_ops,'unrecognized callee in signing worker')
+            op = worker_ops[t.addr]
             if op.mnemonic=='ldadd':
                 require(t.addr==back and ordinal==publications and not called,'wrong fetch after job publications')
                 agrees(t,getattr(t.regs,op.reg_name(op.operands[2].mem.base)),counter,'recurrent ticket counter')
                 agrees(t,getattr(t.regs,op.reg_name(op.operands[0].reg)),1,'recurrent ticket increment')
                 for constraint in set(t.solver.constraints)-set(domain.solver.constraints):
                     agrees(domain,constraint,True,f'{kind} publication excluded a selected row')
+                after_job(t)
                 return
             if op.mnemonic in ('ldapr','ldapur'):
                 require(called and not acquired,f'unexpected {kind} acquire')
@@ -425,5 +504,7 @@ def check_scalar_job(env,t,decoder,row_addr,row,closure,family,variant,back,publ
                 t.regs.pc = op.address+4
                 acquired = True
             else:
-                t = next_instruction(env,t)
+                nx = env.project.factory.successors(t,extra_stop_points=atomic_sites)
+                require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous job path')
+                t = nx.flat_successors[0]
     raise ValueError(f'selected {kind} job did not reach next fetch')

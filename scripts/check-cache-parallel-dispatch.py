@@ -519,7 +519,7 @@ def audit():
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleSourcePlan", [
-        f"{module}.{name}" for name in ("sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return", "AppleAllocator.LayerCalls.of_scatter", "AppleAllocator.wots_scatter_readback", "AppleAllocator.packed_wots_batch", "AppleAllocator.LayerCalls.of_recovery", "AppleAllocator.LayerCalls.of_wide", "AppleAllocator.WideSign.scatter", "AppleAllocator.WideXmss.recovery", "AppleAllocator.observed_fors_root", "AppleAllocator.observed_xmss_root",
+        f"{module}.{name}" for name in ("SourcePlan.packed_owner", "sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return", "AppleAllocator.LayerCalls.of_scatter", "AppleAllocator.wots_scatter_readback", "AppleAllocator.packed_wots_batch", "AppleAllocator.LayerCalls.of_recovery", "AppleAllocator.LayerCalls.of_wide", "AppleAllocator.WideSign.scatter", "AppleAllocator.WideXmss.recovery", "AppleAllocator.observed_fors_root", "AppleAllocator.observed_xmss_root",
             "CachePoolHeap.Replay.instruction_witness")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCompletedLayers", [
@@ -570,7 +570,8 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmResetLayout", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("layout_next", "layoutSlices", "layout_not_reset", "layout_covers",
-            "Numbering.tickets_after_reset", "TicketIndices.packed_row", "TicketIndices.packed_cell_exclusive",
+            "Numbering.tickets_after_reset", "TicketIndices.packed_row", "TicketIndices.packed_targets", "TicketIndices.packed_cell_exclusive",
+            "TicketIndices.packed_cell_owner",
             "TicketIndices.packed_flag_source", "TicketIndices.packed_claim_source", "Numbering.ordered_resets", "owner_reset_rank", "write_origin")
     ])
     facade["audit_theorems"]("Parallel.CacheArmEpochRouting", [

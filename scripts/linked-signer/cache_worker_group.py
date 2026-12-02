@@ -1,15 +1,15 @@
 """Specify the batched FORS requests and publication sequence of one SHAKE ticket."""
-from wots_chains import STACK,agrees,blob,c,integer,load,put,require,return_call,wrbytes
+from wots_chains import STACK,agrees,blob,c,integer,load,put,require,return_call
 
 
 class PackedGroup:
-    def __init__(self,env,geometry,active,small,first):
+    def __init__(self,env,geometry,active,small,first,*,height=None,digits=None):
         self.n = env.n
         self.a,self.k = geometry
         self.active,self.small,self.first = active,small,first
         self.cutoff = min(self.a,7)
-        self.height = blob('group_node_height',4)
-        self.digits = blob('indices_pointer',8)
+        self.height = blob('group_node_height',4) if height is None else height
+        self.digits = blob('indices_pointer',8) if digits is None else digits
         self.stages = ([None,*range(self.cutoff)] if small else [self.height.zero_extend(32)])
         self.values = [[blob('batched_node',self.n) for _ in range(8)] for _ in self.stages]
         suffix = f'Kj{self.n:x}_EB8_'.encode()
@@ -51,7 +51,7 @@ class PackedGroup:
         agrees(t,load(t,address_ptr,32),addr,'grouped FORS tree address')
         out = integer(t,t.regs.x8)
         require(integer(t,t.regs.sp)<=out<=STACK-8*self.n,'group output outside frame')
-        wrbytes(t,out,c.Concat(*self.values[stage]))
+        t.memory.store(out,c.Concat(*self.values[stage]),size=8*self.n,endness='Iend_BE')
         return_call(t)
 
     def events(self):

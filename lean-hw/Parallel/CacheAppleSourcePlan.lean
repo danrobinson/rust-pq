@@ -1,5 +1,6 @@
 import Parallel.CacheAppleCompletedLayers
 import Parallel.CacheAppleWideWots
+import Parallel.CacheArmResetLayout
 
 open Aeneas Aeneas.Std Result
 namespace CacheopsRust.cache.parallelSign
@@ -11,6 +12,44 @@ def SourcePlan (jobs : TypedPlan N) (total : Nat) (value : Nat → Spec.Bytes) :
   BoundedQueue jobs ∧ ∃ plan : List (List Nat),
     plan.flatten.Perm (List.range total) ∧
       jobs.map (List.map byteEntry)=plan.map (List.map fun i => (i,value i))
+
+open ParallelCached.ArmCoherence in
+/-- A physical owner fetch for every required cell. The source plan fixes
+    both its decoded slot and the expected digest in the same typed row. -/
+theorem SourcePlan.packed_owner {jobs : TypedPlan N} (prepared : SourcePlan jobs total value)
+    {returned : Fin count → Nat} (tickets : TicketIndices returned jobs.length workers)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*jobs.length ≤ 2^64)
+    (allocation : ∀ offset < 24*jobs.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 jobs.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin jobs.length, decode (fun b => sorted (i.val*32+8+b.val)) = jobs[i.val].map Prod.fst)
+    (stop : Fin count) (exhausted : jobs.length ≤ returned stop) (inside : slot < total) :
+    ∃! i, ∃ h : returned i < jobs.length, slot ∈ packedTargets returned heap base decode i ∧
+      (slot,value slot) ∈ jobs[returned i].map byteEntry := by
+  obtain ⟨_,plan,cover,packed⟩ := prepared
+  have projected := congrArg (List.map (List.map Prod.fst)) packed
+  have rows : jobs.map (List.map Prod.fst) = plan := by
+    simpa [List.map_map,Function.comp_def,byteEntry] using projected
+  subst plan
+  let targets := jobs.map (List.map Prod.fst)
+  have len : targets.length = jobs.length := by simp [targets]
+  have physical (i : Fin targets.length) :
+      decode (fun b => sorted (i.val*32+8+b.val)) = targets[i.val] := by
+    simpa [targets] using source ⟨i.val,len ▸ i.isLt⟩
+  have numbered : TicketIndices returned targets.length workers := len ▸ tickets
+  obtain ⟨i,⟨used,owns⟩,uniqueOwner⟩ := numbered.packed_cell_owner (cover.nodup_iff.mpr List.nodup_range)
+    sorted heap base (len ▸ fits) (len ▸ allocation) decode physical stop (len ▸ exhausted)
+    (cover.mem_iff.mpr (List.mem_range.mpr inside))
+  have read := numbered.packed_targets sorted heap base (len ▸ fits) (len ▸ allocation) decode physical i used
+  rw [List.getElem?_eq_getElem used] at read
+  have valid : returned i < jobs.length := len ▸ used
+  have entry := congrArg (fun xs => xs[returned i]?) packed
+  simp only [List.getElem?_map,List.getElem?_eq_getElem valid,Option.map_some,Option.some.injEq] at entry
+  refine ⟨i,⟨valid,owns,?_⟩,?_⟩
+  · rw [entry]
+    rw [← Option.some.inj read] at owns
+    exact List.mem_map_of_mem (f:=fun j => (j,value j)) (by simpa [targets] using owns)
+  · rintro j ⟨hj,own,_⟩
+    exact uniqueOwner j ⟨len ▸ hj,own⟩
 
 namespace sha2Plan
 
