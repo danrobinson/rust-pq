@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheFillMicrosteps"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheFillOwner"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -513,6 +513,16 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillFlags", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "FillMoves.flag_order", "FillMoves.copy_before_release", "FillMoves.flag_observation",
+        )
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillOwner", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "OwnedHistory.publication", "OwnedMoves.erase", "OwnedMoves.slot_history", "OwnedMoves.physical_return",
+        )
     ])
     facade["audit_theorems"]("Parallel.CacheFillMicrosteps", [
         f"{module}.CachePoolHeap.Replay.{name}" for name in (
