@@ -6,14 +6,16 @@ from wots_chains import STACK,agrees,angr,blob,c,integer,load,put,require,return
 
 @dataclass(frozen=True)
 class CellSample:
+    ticket: int
+    ordinal: int
     base: int
     flag: int
-    word: object
+    transitions: tuple
     writes: tuple
     digest: object
 
 
-def fors_samples(done,ticket,row_count,publications,n):
+def cell_samples(done,ticket,row_count,publications,n):
     """Instantiate one checked helper path for every sorted ticket admitted on that path."""
     choices = done.solver.eval_upto(ticket,row_count+1)
     require(choices and all(i<row_count for i in choices),'helper publication outside the queue')
@@ -22,23 +24,38 @@ def fors_samples(done,ticket,row_count,publications,n):
             dest,updates,returned,writes = effects
             # Results from distinct producer invocations are independent,
             # even when their instruction paths and lane numbers coincide.
-            require(result.op=='BVS','FORS producer result is not an independent contract input')
-            value = blob(f'fors_ticket_{i}_output_{ordinal}',n)
+            require(result.op=='BVS','worker producer result is not an independent contract input')
+            value = blob(f'worker_ticket_{i}_output_{ordinal}',n)
             subst = {ticket.hash():c.BVV(i,64),result.hash():value}
             def apply(expr):
                 return c.simplify(c.replace_dict(expr,subst))
             def address(expr):
                 resolved = apply(expr)
-                require(resolved.concrete,'FORS ticket did not determine a physical destination')
+                require(resolved.concrete,'worker ticket did not determine a physical destination')
                 return resolved.concrete_value
             base = address(dest)
             _,_,release,_,new = updates[-1]
             flag = address(release)
-            require(flag==base+(0 if n==24 else n),'FORS release differs from selected cell')
+            require(flag==base+(0 if n==24 else n),'worker release differs from selected cell')
             require(c.is_true(apply(new)==0) and c.is_true(apply(returned)==value),
-                    'FORS publication lost the instantiated producer result or release')
+                    'worker publication lost the instantiated producer result or release')
             physical = tuple((address(addr),apply(data)) for _,addr,data in writes)
-            yield CellSample(base,flag,apply(new),physical,value)
+            transitions = tuple((apply(before),apply(after)) for _,_,addr,before,after in updates
+                                if address(addr)==flag)
+            require(len(transitions)==2,'worker initializer changed its flag location')
+            yield CellSample(i,ordinal,base,flag,transitions,physical,value)
+
+
+def publish_before_join(t,samples):
+    """Apply disjoint helper effects to the shared allocation before the guard runs."""
+    for sample in samples:
+        (fresh,claimed),(running,completed) = sample.transitions
+        agrees(t,unsigned(t,sample.flag),fresh,'helper claimed an occupied result cell')
+        t.memory.store(sample.flag,claimed,endness='Iend_LE',inspect=False)
+        for addr,data in sample.writes:
+            t.memory.store(addr,data,endness='Iend_BE',inspect=False)
+        agrees(t,unsigned(t,sample.flag),running,'payload overwrote initializer flag')
+        t.memory.store(sample.flag,completed,endness='Iend_LE',inspect=False)
 
 
 @dataclass(frozen=True)
@@ -161,11 +178,9 @@ def fors_appends(env,t,signer,length,alloc,shim,signature,capacity,randomizer_pt
                     agrees(t,load(t,signature,n),randomizer,'joined signer lost input randomizer')
                 payload_reads.clear()
                 agrees(t,getattr(t.regs,f'x{(word>>5)&31}'),sample.flag,'caller read a different FORS flag')
-                # Install only the bytes and flag from this helper publication.
-                for addr,data in sample.writes:
-                    t.memory.store(addr,data,endness='Iend_BE',inspect=False)
-                t.memory.store(sample.flag,sample.word,endness='Iend_LE',inspect=False)
-                setattr(t.regs,f'x{word&31}',t.memory.load(sample.flag,8,endness='Iend_LE',inspect=False))
+                observed = t.memory.load(sample.flag,8,endness='Iend_LE',inspect=False)
+                agrees(t,observed,0,'joined FORS flag incomplete at acquire')
+                setattr(t.regs,f'x{word&31}',observed)
                 t.regs.pc = pc+4
                 rows_read += 1
             else:

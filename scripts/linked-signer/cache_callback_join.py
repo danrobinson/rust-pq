@@ -9,6 +9,15 @@ class Retirement:
     site: int
     address: int
     value: object
+    old: object
+    slot: int
+    idle: object
+
+    def apply(self,t):
+        agrees(t,unsigned(t,self.slot,4),2,'helper slot changed before idle release')
+        agrees(t,unsigned(t,self.address),self.old,'guard counter differs from retirement input')
+        t.memory.store(self.slot,self.idle,endness='Iend_LE',inspect=False)
+        t.memory.store(self.address,self.value,endness='Iend_LE',inspect=False)
 
 
 def next_instruction(env,t):
@@ -98,7 +107,7 @@ def retire(env,t,loop,pool,arc,scrub):
     pc = t.addr
     t.memory.store(address,old+t.regs.x28,endness='Iend_LE',inspect=False)
     t.regs.x8,t.regs.pc = old,pc+4
-    return Retirement(pc,address,unsigned(t,address))
+    return Retirement(pc,address,unsigned(t,address),old,arc+128,unsigned(t,arc+128,4))
 
 
 def joined_return(env,t,dispatch,pool,frame,resume,release):
@@ -116,8 +125,6 @@ def joined_return(env,t,dispatch,pool,frame,resume,release):
         if j==7:
             require(env.image.read(b'__text',t.addr,4)==(0xd94502c8).to_bytes(4,'little'),'missing guard acquire')
             agrees(t,t.regs.x22+80,release.address,'guard acquired another retirement counter')
-            # This observation reads from the completed helper's release.
-            t.memory.store(release.address,release.value,endness='Iend_LE',inspect=False)
             t.regs.x8 = unsigned(t,release.address)
             agrees(t,t.regs.x8,0,'helper supplied a nonzero join')
             t.regs.pc = t.addr+4

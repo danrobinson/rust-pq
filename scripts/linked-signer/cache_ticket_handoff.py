@@ -4,7 +4,7 @@ from functools import partial
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 from cache_callback_join import check_scrub_loop,joined_return,next_instruction,retire
-from cache_joined_fors import fors_samples
+from cache_joined_fors import cell_samples,publish_before_join
 from cache_worker_group import PackedGroup
 from reject import branch
 from wots_batch import READBUF
@@ -165,6 +165,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     def bounds(t,fetch,old):
         # The Arm execution chooses the old value. Both branches must
         # use this register and the original signer's job count.
+        t.globals['fetch_old'] = old
         t.memory.store(counter,old+t.regs.x8,endness='Iend_LE',inspect=False)
         t.regs.x8,t.regs.pc = old,fetch+4
         load_word = int.from_bytes(image.read(b'__text',fetch+4,4),'little')
@@ -205,6 +206,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             raise ValueError('exhausted callback did not return')
 
         def after_job(head,site,st):
+            agrees(st,unsigned(st,counter),st.globals['job_ticket']+1,
+                   'completed job changed the next solo helper ticket')
             next_ticket = blob('recurrent_observed_ticket',8)
             require(worker_ops[back].op_str.startswith('x8, x8,'),
                     'unexpected recurrent counter registers')
@@ -285,33 +288,66 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     borrows = [vector(a) for a in (layers,xmss_cells,fors_cells)]
     scrub = check_scrub_loop(env)
     releases = []
-    samples = []
+    last_release = None
+    samples = {'FORS':[],'XMSS':[]}
     def helper_return(done):
+        nonlocal last_release
         release = retire(env,done,loop,pool,arc,scrub)
         agrees(done,release.value,0,'completed signing helper result')
         releases.append(release)
-        if 'fors_effects' in done.globals:
-            samples.extend(fors_samples(done,done.globals['job_ticket'],len(sorted_rows),
-                                        done.globals['fors_effects'],env.n))
+        if sorted_rows is not None and 'job_ticket' in done.globals:
+            last = len(sorted_rows)-1
+            final = done.copy()
+            final.add_constraints(final.globals['job_ticket']==last,final.globals['fetch_old']==last+1)
+            if final.solver.satisfiable():
+                require(last_release is None,'ambiguous final helper ticket')
+                next_old = integer(final,unsigned(final,counter))
+                require(next_old==len(sorted_rows)+1,'helper exhausted fetch did not advance the shared counter')
+                last_release = release,next_old
+        for kind,group in samples.items():
+            if kind in done.globals:
+                group.extend(cell_samples(done,done.globals['job_ticket'],len(sorted_rows),
+                                          done.globals[kind],env.n))
     fetch,head = first_fetch(helper,helper_return)
     require(releases and all((r.site,r.address)==(releases[0].site,releases[0].address) for r in releases),
             'helper exits retired different pool words')
+    def resume_caller(done,release):
+        release.apply(done)
+        resumed = joined_return(env,done,dispatch,pool,frame,signer_resume,release)
+        for name,value in signer_regs.items():
+            agrees(resumed,getattr(resumed.regs,name),value,'joined dispatch return '+name)
+        return resumed
+
     read_back = False
     def caller_return(done):
         nonlocal read_back
-        resumed = joined_return(env,done,dispatch,pool,frame,signer_resume,releases[0])
-        for name,value in signer_regs.items():
-            agrees(resumed,getattr(resumed.regs,name),value,'joined dispatch return '+name)
+        # Check every exhausted return before specializing the load observations
+        # to the execution where the helper processes the entire queue.
+        resume_caller(done.copy(),releases[0])
         if readback and publication is not None and not read_back:
-            base,size = [integer(done,unsigned(done,fors_cells+off)) for off in (8,16)]
-            ordered = sorted(samples,key=lambda sample:sample.base)
-            require([row.base for row in ordered]==[base+j*(env.n+8) for j in range(size)],
-                    'helper ticket summaries missed or duplicated a physical FORS cell')
+            for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
+                base,size = [integer(done,unsigned(done,cells+off)) for off in (8,16)]
+                group = sorted(samples[kind],key=lambda sample:sample.base)
+                require([row.base for row in group]==[base+j*(env.n+8) for j in range(size)],
+                        f'helper ticket summaries missed or duplicated a physical {kind} cell')
+                if kind=='FORS':
+                    ordered = group
+            effects = sorted((*samples['XMSS'],*samples['FORS']),key=lambda row:(row.ticket,row.ordinal))
+            require({row.ticket for row in effects}==set(range(len(sorted_rows))),
+                    'helper effects omitted a sorted ticket')
+            require(last_release is not None,'final helper ticket did not retire at queue exhaustion')
+            retirement,next_old = last_release
+            done.add_constraints(done.globals['fetch_old']==next_old)
+            require(done.solver.satisfiable(),'caller cannot exhaust after the helper')
+            publish_before_join(done,effects)
+            resumed = resume_caller(done,retirement)
             resumed.inspect.remove_breakpoint('mem_write',bp=handoff_guard)
             clobber_scratch(resumed)
             readback(resumed,ordered)
             read_back = True
     require((fetch,head)==first_fetch(s,caller_return),'callback ticket sites differ')
+    if readback and publication is not None:
+        require(read_back,'joined signer output was never checked')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
 def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,worker_ops,publication,after_job):
@@ -510,9 +546,8 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             option = integer(t,t.regs.x1)
             effects = publication.apply(env,t,cell,option,result,3)
             publication.check_effects(env,t,effects,cell,result)
-            if not xmss:
-                prior = t.globals.get('fors_effects',())
-                t.globals['fors_effects'] = prior+((effects,result),)
+            prior = t.globals.get(kind,())
+            t.globals[kind] = prior+((effects,result),)
             return_call(t)
             ordinal += 1
             if ordinal<publications:
