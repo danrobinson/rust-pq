@@ -137,6 +137,7 @@ example (s : State) (start : s.pc={drop}) :
     from fors_inputs import check_decoder
     from cache_fors_recover import verify as check_fors_root
     from cache_sha2_order import verify as check_sha2_order
+    from cache_sha2_sign_gather import verify as check_sign_gather
     from cache_sha2_weights import verify as check_sha2_weights
     from cache_wots_rounds import verify as check_wots_rounds
     from cache_sha2_xmss import verify as check_sha2_xmss
@@ -166,6 +167,7 @@ example (s : State) (start : s.pc={drop}) :
         check_sha2_order(ImageEnv(snapshot,image,width),False)
         if width==16:
             check_sha2_order(ImageEnv(snapshot,image,width),True)
+        check_sign_gather(ImageEnv(snapshot,image,width),snapshot)
         check_sha2_weights(ImageEnv(snapshot,image,width),snapshot)
         check_wots_rounds(ImageEnv(snapshot,image,width),snapshot,1,mixed=True)
         for rounds in range(16):

@@ -1,0 +1,98 @@
+"""Follow the linked SHA-2 signer from its sorted digits to the first four PRFs."""
+from segmented import Compression
+from sha256_seed import vector,add4
+from wots_batch import READBUF
+from wots_chains import KEY,STACK,agrees,angr,blob,c,integer,load,put,require,wrbytes
+
+
+def verify(env,path):
+    n = env.n
+    count = 2*n+3
+    pc,words = env.image.function(f'15wots_sign_fusedKj{n:x}_EB6_'.encode(),b'8arm_wide')
+    mixed,_ = env.fun(f'20step4_distinct_headsKj{n:x}_EB6_'.encode(),b'8arm_wide')
+    state,sk,addr,digits,sig = [KEY+0x180000+i*65536 for i in range(5)]
+    sha = Compression(16,None)
+    sha.hooks(env.project,path,pc,words)
+    s = env.blank(pc)
+    for j,v in enumerate((state,sk,addr,digits,count,sig,n*count)):
+        setattr(s.regs,f'x{j}',v)
+    initial = [blob('seed_state',4) for _ in range(8)]
+    secret = blob('secret_seed',n)
+    tree,layer,kp = blob('tree',8),blob('layer',4),blob('keypair',4)
+    wrbytes(s,state,c.Concat(*(v.reversed for v in initial)))
+    wrbytes(s,sk,secret)
+    for at,v in ((0,tree),(8,layer),(12,blob('type',4)),(16,kp),(20,blob('word2',4)),(24,blob('word3',4))):
+        put(s,addr+at,v,v.size()//8)
+    ids = [c.BVS('ordered_chain',7).zero_extend(57) for _ in range(4)]
+    ds = [c.BVS('digit',4).zero_extend(28) for _ in ids]
+    for j in ids:
+        s.add_constraints(c.ULT(j,count))
+    const,extent = env.const
+    def access(st,ev):
+        p = getattr(st.inspect,ev+'_address')
+        k = getattr(st.inspect,ev+'_length')
+        if k is None:
+            k = getattr(st.inspect,ev+'_expr').size()//8
+        if not isinstance(p,int) and p.symbolic:
+            require(ev=='mem_read' and k==4,'unexpected indexed signing gather')
+            j, = [j for j,idx in enumerate(ids) if idx.variables==p.variables]
+            agrees(st,p,digits+4*ids[j],'signing gather digit address')
+            st.memory.store(READBUF,ds[j],endness='Iend_LE',inspect=False)
+            st.inspect.mem_read_address = READBUF
+            return
+        at = integer(st,p)
+        ranges = [(integer(st,st.regs.sp),STACK)]
+        if ev=='mem_read':
+            ranges.extend(((state,state+32),(addr,addr+28),(const,const+extent),(sk,sk+n)))
+        require(any(a<=at and at+k<=b for a,b in ranges),'signing gather escaped live objects')
+    for ev in ('mem_read','mem_write'):
+        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
+    domain = tuple(s.solver.constraints)
+    for _ in range(300):
+        if s.addr==mixed:
+            break
+        if s.addr==pc+18*4:
+            sp = integer(s,s.regs.sp)
+            hist = sp+(192 if n==16 else 224)
+            order = hist+144
+            # The separately replayed entry, histogram, prefix and scatter
+            # preserve these arguments and all frame bytes outside the sort.
+            for reg,v in ((1,sk),(2,addr),(3,digits),(23,sig),(30,n*count)):
+                agrees(s,getattr(s.regs,f'x{reg}'),v,'signing sort entry')
+            agrees(s,load(s,hist-32,8).reversed,count,'saved signing length')
+            agrees(s,load(s,hist-24,8).reversed,state,'saved signing seed state')
+            for j in set(range(31))-{1,2,3,18,23,29,30}:
+                setattr(s.regs,f'x{j}',blob('sort_scratch',8))
+            s.regs.x15,s.regs.q0 = count,0
+            s.memory.store(hist,blob('sort_memory',144+67),endness='Iend_BE',inspect=False)
+            for j,idx in enumerate(ids):
+                put(s,order+j,idx[7:0],1)
+            s.regs.pc = pc+4*100
+        require(pc<=s.addr<pc+4*len(words),'unexpected signing batch entry exit')
+        nx = env.project.factory.successors(s,num_inst=1 if s.addr<pc+4*18 else None)
+        require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'unresolved signing gather')
+        s, = nx.flat_successors
+    require(s.addr==mixed,'missing first four-chain PRF')
+    full = c.Solver()
+    full.add(domain)
+    require(not full.satisfiable(extra_constraints=[~c.And(*s.solver.constraints)]),'restricted signing gather')
+    agrees(s,s.regs.x0,state,'four PRFs seed state')
+    head,headers,lo,hi = [integer(s,getattr(s.regs,f'x{j}')) for j in range(1,5)]
+    require(all(sp<=p and p+k<=STACK for p,k in ((head,192),(headers,64),(lo,64),(hi,64))),
+            'four PRF arguments outside frame')
+    prefix = c.Concat(layer[7:0],tree,c.BVV(5,8),kp,c.BVV(0,16))
+    m = vector(prefix.chop(32))
+    a,e = vector(initial[:4]),vector(initial[4:])
+    wk = add4(m,vector(sha.k[:4]))
+    expected_head = (m,sha.op('H',a,e,wk),sha.op('H2',e,a,wk))
+    fp = integer(s,s.regs.x29)
+    for j,idx in enumerate(ids):
+        for k,v in enumerate(expected_head):
+            agrees(s,load(s,head+48*j+16*k,16).reversed,v,'native signing PRF address')
+        agrees(s,load(s,headers+16*j,16).reversed,idx.zero_extend(64)<<80,'native signing PRF header')
+        buf = load(s,lo+j*16,16)
+        if n>16:
+            buf = c.Concat(buf,load(s,hi+j*16,n-16))
+        agrees(s,buf,c.Concat(*(w.reversed for w in secret.chop(32))),'native signing PRF key')
+        agrees(s,load(s,fp-0xd8+4*j,4).reversed,1+ds[j],'initial signing remaining work')
+        agrees(s,load(s,fp-0xc4+j,1),1,'initial signing PRF flag')

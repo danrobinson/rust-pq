@@ -1,5 +1,5 @@
 """Record incoming register and stack bytes read before definition on a WOTS tail path."""
-from wots_chains import STACK,agrees,angr,integer
+from wots_chains import STACK,agrees,angr,c,integer
 
 
 def trace_reads(s):
@@ -30,9 +30,18 @@ def trace_reads(s):
     return incoming
 
 
-def check_backedge(st,template,live,mutable):
+def check_backedge(st,template,live,mutable,replacements=None):
+    checks = []
     for space,at in sorted(live-mutable):
         def byte(t):
             obj = t.memory if space=='mem' else t.registers
             return obj.load(at,1,inspect=False)
-        agrees(st,byte(st),byte(template),f'WOTS tail lost live {space} byte {at:#x}')
+        expected = byte(template)
+        if replacements:
+            expected = c.replace_dict(expected,replacements)
+        actual = byte(st)
+        if not c.is_true(c.simplify(actual==expected)):
+            checks.append((space,at,actual,expected))
+    if checks and st.solver.satisfiable(extra_constraints=[c.Or(*(a!=b for _,_,a,b in checks))]):
+        for space,at,actual,expected in checks:
+            agrees(st,actual,expected,f'WOTS recovery lost live {space} byte {at:#x}')

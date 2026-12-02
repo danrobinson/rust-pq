@@ -57,6 +57,11 @@ def verify(env,recover):
                             ((9,remain),(10,index),(11,cursor),(12,out))):
                     setx(j,v)
             seal = {j:getattr(s.regs,f'x{j}') for j in ((0,1,2) if recover else (1,2,3))}
+            if not recover and phase!='entry':
+                seal.update({j:getattr(s.regs,f'x{j}') for j in (23,29,30)})
+                if phase=='scatter':
+                    s.regs.x15 = length
+                    s.regs.q0 = 0
             totals = [getattr(s.regs,r) for r in ('x12','x11')]
             def access(st,ev):
                 addr = getattr(st.inspect,ev+'_address')
@@ -64,6 +69,8 @@ def verify(env,recover):
                 if isinstance(addr,int) or addr.concrete:
                     p = integer(st,addr)
                     require(sp<=p and p+k<=STACK,'descending sort frame extent')
+                    if not recover and phase=='prefix' and ev=='mem_write':
+                        require(cursor<=p and p+k<=out+67,'signing sort overwrote preserved frame')
                     if phase=='count' and ev=='mem_write':
                         require(p==hist+digit and k==1,'unexpected histogram write')
                     if phase=='scatter' and ev=='mem_write':
@@ -131,6 +138,8 @@ def verify(env,recover):
                         check(t,14 if recover else 11,cursor)
                         if not recover:
                             check(t,12,out)
+                            check(t,15,length)
+                            agrees(t,t.regs.q0,0,'signing order lost zero vector')
                     if phase in ('count','scatter'):
                         require(t.globals.get('reads')==1,'missing sort digit')
                     continue
