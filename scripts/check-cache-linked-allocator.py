@@ -157,6 +157,9 @@ example (s : State) (start : s.pc={drop}) :
     imports = import_stubs(image,snapshot)
     from cache_new_pool import verify as check_new_pool
     from cache_pool_once import verify as check_pool_once
+    from cache_spawned import verify as check_spawned
+    for vtable in (False,True):
+        check_spawned(ImageEnv(snapshot,image,16),vtable)
     check_new_pool(env)
     check_pool_once(ImageEnv(snapshot,image,16),snapshot,imports)
     from cache_wots_sign import verify as check_wots_driver
