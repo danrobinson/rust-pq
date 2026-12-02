@@ -1,8 +1,15 @@
 """Check packed SHAKE FORS secrets, sibling selection and the recursive forest node."""
+from cache_fors_readback import lane_input
 from cache_packed_hash import run as run_packed_hash
 from reject import branch
 from wots_chains import (KEY,STACK,RESULT,RETURN,agrees,angr,blob,c,integer,load,matrix,padded,
                          put,require,return_call,wrbytes)
+
+
+def subtree_fits(index,height):
+    # Widen before adding or shifting. This bounds every leaf below this node.
+    limit = (index.zero_extend(32)+1) << height.zero_extend(32)
+    return c.ULE(limit,1<<32)
 
 
 def check(env,zero,a,k,mode,first=0,*,state=None):
@@ -143,6 +150,25 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
                 expected = c.Concat(*(o.get_bytes(0,n) for o in outputs))
             observed = load(st,out,8*n)
             agrees(st,observed,expected,'packed forest returned bytes')
+            if mode=='node' and state is None:
+                # This is the generic induction step. The two child returns
+                # are independent arbitrary bytes. All other hashes come from
+                # the image's checked permutation, including the nested PRF.
+                base = seq==('secret','short')
+                free_results = env.packed_lanes.public_return(st)
+                domain = c.Concat(layer,c.BVV(0,32),tree,native.get_bytes(12,4).reversed,kp)
+                for lane,idx in enumerate(raw):
+                    value = observed.get_bytes(lane*n,n)
+                    preimage = lane_input(env,st,value)
+                    if base:
+                        material = preimage.get_bytes(n+32,n)
+                        agrees(st,lane_input(env,st,material),padded_secret(idx),'FORS leaf PRF preimage')
+                    else:
+                        material = c.Concat(*(v.get_bytes(lane*n,n) for v in batch[:2]))
+                    depth = c.BVV(0,32) if base else h
+                    want = padded(c.Concat(seed,domain,depth,idx,material))
+                    agrees(st,preimage,want,'FORS node step differs from its recursive equation')
+                    free_results(value,expected.get_bytes(lane*n,n),True)
             agrees(st,st.regs.sp,stack,'FORS producer frame')
             for j,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'FORS producer ABI')
@@ -175,19 +201,54 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
             for v,w in zip(projected(st,getattr(st.regs,f'x{j+1}')),values):
                 agrees(st,v,w,'FORS child index')
             agrees(st,getattr(st.regs,f'x{j+2}'),height.zero_extend(32),'FORS child depth')
+            if not group:
+                require(integer(st,st.regs.sp)<=integer(st,st.regs.x0)<=stack-8*n,
+                        'recursive FORS result is outside the parent frame')
+            if n!=16:
+                agrees(st,load(st,sk,n),secret,'recursive FORS secret seed changed')
+                agrees(st,load(st,pk,n),seed,'recursive FORS public seed changed')
+            if mode=='group_level':
+                for lane,idx in enumerate(values):
+                    tree_no = first+min(lane,active-1)
+                    digit = digits[tree_no]
+                    valid = c.ULT(digit,1<<a)
+                    if state is not None:
+                        agrees(st,valid,True,'FORS digit exceeds the tree')
+                    # Compare with the lane selected by the message, before
+                    # truncating any of the index arithmetic to a machine word.
+                    depth = h.zero_extend(32)
+                    local = c.LShR(digit.zero_extend(32),depth)^1
+                    base = c.BVV(tree_no,64) << (a-depth)
+                    right_index = idx.zero_extend(32)==base+local
+                    agrees(st,c.Or(~valid,c.And(right_index,subtree_fits(idx,h))),True,
+                           'FORS sibling differs from the mathematical index or exceeds its word')
+            else:
+                agrees(st,c.ULT(height,h),True,'recursive FORS height did not decrease')
+                for parent,child in zip(raw,values):
+                    within = subtree_fits(parent,h)
+                    if state is not None:
+                        agrees(st,within,True,'live FORS parent exceeds its word')
+                    exact = child.zero_extend(32)==parent.zero_extend(32)*2+right
+                    agrees(st,c.Or(~within,c.And(exact,subtree_fits(child,height))),True,
+                           'recursive FORS child wraps or escapes the induction domain')
             if state is not None and mode=='group_level':
                 st,batch[0] = check(env,zero,a,k,'node',state=st)
             else:
+                if state is not None:
+                    lanes = [blob('recursive_FORS_result',n) for _ in values]
+                    result = batch[right] = c.Concat(*lanes)
+                    addr = load(st,getattr(st.regs,f'x{j}'),20)
+                    indices = projected(st,getattr(st.regs,f'x{j+1}'))
+                    level = getattr(st.regs,f'w{j+2}')
+                    for lane,idx in zip(lanes,indices):
+                        name, = lane.variables
+                        env.fors_child_calls[name] = (lane,secret,seed,addr,idx,level)
                 wrbytes(st,integer(st,st.regs.x0),result)
                 return_call(st)
             st.globals['events'] += (label,)
         elif mode=='node' and st.addr==funcs['secret'][0]:
             argvals(st,[*by_sk,*by_pk,ad,ids],1)
-            if state is not None:
-                st,batch[0] = check(env,zero,a,k,'secret',state=st)
-            else:
-                wrbytes(st,integer(st,st.regs.x0),batch[0])
-                return_call(st)
+            st,batch[0] = check(env,zero,a,k,'secret',state=st)
             st.globals['events'] += ('secret',)
         elif mode=='node' and st.addr in (funcs['pair'][0],funcs['short'][0]):
             pair = st.addr==funcs['pair'][0]
@@ -201,21 +262,17 @@ def check(env,zero,a,k,mode,first=0,*,state=None):
             if pair:
                 agrees(st,load(st,getattr(st.regs,f'x{j+2}'),8*n),batch[1],'FORS right payload')
             kind = 'pair' if pair else 'short'
-            if state is None:
-                wrbytes(st,out,batch[-1])
-                return_call(st)
-            else:
-                inputs = []
-                for lane,idx in enumerate(raw):
-                    address = c.Concat(layer,c.BVV(0,32),tree,native.get_bytes(12,4).reversed,kp,h,idx)
-                    parts = [v.get_bytes(n*lane,n) for v in batch[:2 if pair else 1]]
-                    inputs.append(padded(c.Concat(seed,address,*parts)))
-                outputs = [env.packed_lanes.apply(lane) for lane in inputs]
-                imports = {p:'_'+sym for p,sym in env.stubs.items()}
-                imports[zero] = '_bzero'
-                st = run_packed_hash(env.project,env.image,imports,n,kind,st,funcs[kind],funcs['header'],
-                                     env.permute,inputs,outputs)
-                batch[-1] = c.Concat(*(lane.get_bytes(0,n) for lane in outputs))
+            inputs = []
+            for lane,idx in enumerate(raw):
+                address = c.Concat(layer,c.BVV(0,32),tree,native.get_bytes(12,4).reversed,kp,h,idx)
+                parts = [v.get_bytes(n*lane,n) for v in batch[:2 if pair else 1]]
+                inputs.append(padded(c.Concat(seed,address,*parts)))
+            outputs = [env.packed_lanes.apply(lane) for lane in inputs]
+            imports = {p:'_'+sym for p,sym in env.stubs.items()}
+            imports[zero] = '_bzero'
+            st = run_packed_hash(env.project,env.image,imports,n,kind,st,funcs[kind],funcs['header'],
+                                 env.permute,inputs,outputs)
+            batch[-1] = c.Concat(*(lane.get_bytes(0,n) for lane in outputs))
             st.globals['events'] += (kind,)
         elif st.addr==zero:
             length = integer(st,st.regs.x1)

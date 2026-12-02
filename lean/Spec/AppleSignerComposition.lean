@@ -139,6 +139,50 @@ def forsRows (p : Params) (ds : List Nat) (sk pk : Bytes) (a : Adrs) : Bytes :=
       (List.range p.a).flatMap fun j =>
         forsNode p sk (i*2^(p.a-j) + ((ds[i]! / 2^j) ^^^ 1)) j pk a
 
+/-- One lane of a returning native FORS invocation. The relation may contain
+    several executions at the same index and height. Each parent describes the
+    two calls actually made and the bytes supplied to its hash. -/
+structure ForsNodeSteps (p : Params) (sk pk : Bytes) (a : Adrs)
+    (call : Nat → Nat → Bytes → Prop) : Prop where
+  leaf : ∀ i out, i+1 ≤ 2^32 → call i 0 out →
+    out = F p pk { a with word2 := 0, word3 := i } (forsSkGen p sk pk a i)
+  parent : ∀ i h out, (i+1)*2^(h+1) ≤ 2^32 → call i (h+1) out →
+    ∃ l r, call (2*i) h l ∧ call (2*i+1) h r ∧
+      out = H p pk { a with word2 := h+1, word3 := i } (l++r)
+
+theorem ForsNodeSteps.eq_spec {p sk pk a call} (steps : ForsNodeSteps p sk pk a call)
+    {i h out} (fits : (i+1)*2^h ≤ 2^32) (returned : call i h out) :
+    out = forsNode p sk i h pk a := by
+  induction h generalizing i out with
+  | zero => exact steps.leaf i out (by simpa using fits) returned
+  | succ h ih =>
+    obtain ⟨l,r,left,right,result⟩ := steps.parent i h out fits returned
+    have rb : (2*i+1+1)*2^h ≤ 2^32 := by
+      rw [show 2*i+1+1=(i+1)*2 by omega, Nat.mul_assoc, Nat.mul_comm 2, ← Nat.pow_succ]
+      exact fits
+    have lb := (Nat.mul_le_mul_right (2^h) (show 2*i+1 ≤ 2*i+1+1 by omega)).trans rb
+    simpa only [forsNode, ih lb left, ih rb right] using result
+
+/-- Discharge the FORS-layout premise from the published secret and sibling
+    calls, without supplying a reference forest signature as an input. -/
+theorem forsRows_of_calls {p ds sk pk a call} (steps : ForsNodeSteps p sk pk a call)
+    (secret : Nat → Bytes) (sibling : Nat → Nat → Bytes)
+    (secrets : ∀ i < p.k, secret i = forsSkGen p sk pk a (i*2^p.a+ds[i]!))
+    (nodes : ∀ i < p.k, ∀ j < p.a,
+      let idx := i*2^(p.a-j) + ((ds[i]! / 2^j) ^^^ 1)
+      (idx+1)*2^j ≤ 2^32 ∧ call idx j (sibling i j)) :
+    (List.range p.k).flatMap (fun i => secret i ++ (List.range p.a).flatMap (sibling i)) =
+      forsRows p ds sk pk a := by
+  apply List.flatMap_congr
+  intro i hi
+  have live := List.mem_range.mp hi
+  rw [secrets i live]
+  congr 1
+  apply List.flatMap_congr
+  intro j hj
+  obtain ⟨fits,returned⟩ := nodes i live j (List.mem_range.mp hj)
+  exact steps.eq_spec fits returned
+
 def forsRoots (p : Params) (ds : List Nat) (sig pk : Bytes) (a : Adrs) : Bytes :=
   let roots := (List.range p.k).flatMap fun i =>
     let n := i*2^p.a + ds[i]!
@@ -316,6 +360,8 @@ theorem trace_iff {p msg sk random out} (h : p ∈ parameterSets) :
     · simp [dg, Hmsg, (supported h).1, sponge_eq _ _ _ (supported h).2.2, pkSeed]
     · rw [layers_eq calls]; rfl
 
+#print axioms ForsNodeSteps.eq_spec
+#print axioms forsRows_of_calls
 #print axioms trace_iff
 #print axioms supported_internal_eq
 #print axioms supported_pure_eq

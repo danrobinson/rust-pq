@@ -2,6 +2,7 @@
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
 from sha2_tree_hash import replay_seed
+from cache_fors_readback import check_public_forest
 from cache_joined_fors import ForsRecovery,fors_appends
 from cache_joined_auth import auth_recovery
 from cache_joined_public import enter as enter_public
@@ -134,6 +135,8 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
                 agrees(st,data,value,'joined layer changed its signing key or public seed context')
 
         require(len(arrays['XMSS'])==active*hp,'wrong joined XMSS cell count')
+        if shake:
+            check_public_forest(env,resumed,geometry,digest,secret_seed,public_seed,samples)
         parts = [randomizer,*(sample.digest for sample in samples)]
         for j in range(d):
             key_address = c.Concat(tree.reversed,c.BVV(j,32).reversed,c.BVV(0,32),leaf.reversed,c.BVV(0,64))

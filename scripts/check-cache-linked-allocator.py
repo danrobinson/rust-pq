@@ -701,6 +701,22 @@ def batch_worker_dispatch(snapshot,width):
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
 
 
+def check_fors_tree_swaps(env,state,geometry,digest,secret,seed,rows):
+    from cache_fors_readback import check_public_forest
+    check_public_forest(env,state,geometry,digest,secret,seed,rows)
+    stride = geometry[3]+1
+    for slot in (0,1,2):
+        wrong = list(rows)
+        wrong[slot] = rows[stride+slot]
+        try:
+            check_public_forest(env,state,geometry,digest,secret,seed,wrong)
+        except ValueError as exc:
+            if 'differs from FIPS' not in str(exc):
+                raise
+        else:
+            raise ValueError('public FORS check accepted a block from a different tree')
+
+
 def batch_signer_geometry(snapshot,width):
     from cache_publication import verify as check_publication
     from wots_chains import ImageEnv
@@ -738,7 +754,12 @@ def batch_signer_geometry(snapshot,width):
             for hit in (False,True):
                 check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                 for cold in (False,True):
-                    check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
+                    if width==16 and a==6 and shake and not hit and not cold:
+                        from unittest.mock import patch
+                        with patch('cache_native_plan.check_public_forest',check_fors_tree_swaps):
+                            check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
+                    else:
+                        check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
