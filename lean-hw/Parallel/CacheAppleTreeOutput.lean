@@ -3,6 +3,44 @@ import Parallel.CacheAppleXmssOutput
 namespace CacheopsRust.cache.parallelSign.AppleAllocator
 open slhdsa.cache.endtoend
 
+/-- A dense subtree can start at any XMSS node index. Each packed parent
+    consumes consecutive nodes from the preceding level. -/
+theorem dense_subtree_nodes (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (height first : Nat) (row : Nat → Nat → Spec.Bytes)
+    (leaves : ∀ i<2^height, row 0 i = Spec.wotsPkGen p sk pk
+      {a.setTypeAndClear Spec.WOTS_HASH with keypair := first*2^height+i})
+    (parents : ∀ h<height, ∀ i<2^(height-(h+1)), row (h+1) i =
+      Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := h+1, word3 := first*2^(height-(h+1))+i}
+        (row h (2*i) ++ row h (2*i+1))) :
+    ∀ h≤height, ∀ i<2^(height-h), row h i = Spec.xmssNode p sk (first*2^(height-h)+i) h pk a := by
+  intro h
+  induction h with
+  | zero => simpa [Spec.xmssNode] using leaves
+  | succ h ih =>
+    intro hh i inside
+    have step : height-h = (height-(h+1))+1 := by omega
+    have size : 2^(height-h) = 2^(height-(h+1))*2 := by rw [step,Nat.pow_succ]
+    have left : 2*i<2^(height-h) := by omega
+    have right : 2*i+1<2^(height-h) := by omega
+    rw [parents h (by omega) i inside,ih (by omega) _ left,ih (by omega) _ right]
+    simp only [Spec.xmssNode,size,← Nat.mul_assoc,Nat.mul_add,Nat.mul_comm 2 (first * _),
+      Nat.add_assoc]
+
+/-- The generated top tree and each complete cached subtree start at index
+    zero. Their level-order layout supplies the tree invariant for readback. -/
+theorem dense_cache_tree (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (nodes : List Spec.Bytes) (length : nodes.length=treeSize p.hp)
+    (leaves : ∀ i<2^p.hp, nodes[i]! = Spec.wotsPkGen p sk pk
+      {a.setTypeAndClear Spec.WOTS_HASH with keypair := i})
+    (parents : ∀ h<p.hp, ∀ i<2^(p.hp-(h+1)), nodes[levelOff p.hp (h+1)+i]! =
+      Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := h+1, word3 := i}
+        (nodes[levelOff p.hp h+2*i]! ++ nodes[levelOff p.hp h+(2*i+1)]!)) :
+    SpecTreeOk p sk pk a nodes := by
+  refine ⟨length,?_⟩
+  intro h i level inside
+  simpa using dense_subtree_nodes p sk pk a p.hp 0 (fun h i => nodes[levelOff p.hp h+i]!)
+    (by simpa [levelOff] using leaves) (by simpa using parents) h level i inside
+
 def siblingWord (hp h : Nat) (leaf : BitVec 32) : BitVec 64 :=
   let sibling := ((leaf >>> (h &&& 31)) ^^^ 1).toNat
   (((-1 : BitVec 64) <<< ((hp+1-h) &&& 63)) + ((1 : BitVec 64) <<< ((hp+1) &&& 63))) +
