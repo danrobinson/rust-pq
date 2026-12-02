@@ -228,6 +228,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_lane_block import verify as check_sha2_lane_block
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
     from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
+    from cache_tree_worker import verify as check_tree_worker
     from cache_sha2_endpoints import verify as check_sha2_endpoints
     from cache_shake_leaves import verify as check_shake_leaves
     from cache_precompute import verify as check_precompute
@@ -255,6 +256,16 @@ example (s : State) (start : s.pc={drop}) :
     from cache_wots_compress import verify as check_wots_compress, verify_fors as check_fors_hash
     from cache_wots_recover import Recovery
     zero, = [a for a,name in imports.items() if name=="_bzero"]
+    worker_pc,worker_words = image.function(b'21build_leaves_parallelKj10_Es_0B8_',b'8sha2_ops')
+    require(worker_words[9]==0x52800028,'unexpected first builder ticket increment')
+    mutant = replace_word(worker_pc+9*4,0x52800048)
+    try:
+        check_tree_worker(ImageEnv(snapshot,mutant,16),9,4,False,zero)
+    except ValueError as exc:
+        if 'wrong builder ticket increment' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a builder worker that skips tickets')
     from cache_xmss_recover import verify as check_xmss
     check_context_frame(env,memcpy)
     reserve, = [addr for name,addr in image.symbols if b'7reserve21do_reserve_and_handle' in name
@@ -326,6 +337,8 @@ example (s : State) (start : s.pc={drop}) :
                 check_precompute(producer,d,hp,shake)
                 for chunk in builder_cases(hp):
                     check_tree_builder(ImageEnv(snapshot,image,width),hp,shake,chunk,zero)
+                    if chunk:
+                        check_tree_worker(ImageEnv(snapshot,image,width),hp,chunk,shake,zero)
                 for hit in (False,True):
                     check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                     for cold in (False,True):
