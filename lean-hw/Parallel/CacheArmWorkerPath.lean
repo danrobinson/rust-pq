@@ -106,4 +106,78 @@ theorem worker_evidence (run : Follows edges pc first last) (span : first ≤ la
   obtain ⟨r,lr,hr,obs⟩ := observation preds run start ld (by omega) hit
   exact ⟨r,d,c,lr,hr,hd,hi,obs,copy⟩
 
+/-- Choose the suffix following the last idle store, or the initial segment
+    when no idle store occurs. This permits arbitrarily many wakeups and jobs. -/
+private theorem clear_suffix (pc : Nat → Nat) (root : pc 0 = 0)
+    (next : ∀ t < last, pc t = 81 → pc (t+1) = 82) :
+    ∃ first ≤ last, (pc first = 0 ∨ pc first = 82) ∧
+      ∀ i, first ≤ i → i < last → pc i ≠ 81 := by
+  induction last with
+  | zero => exact ⟨0,le_rfl,.inl root,by omega⟩
+  | succ last ih =>
+    by_cases idle : pc last = 81
+    · exact ⟨last+1,le_rfl,.inr (next last (by omega) idle),by omega⟩
+    · obtain ⟨a,lo,start,free⟩ := ih (fun t h => next t (by omega))
+      refine ⟨a,by omega,start,?_⟩
+      intro i left right
+      rcases Nat.lt_or_eq_of_le (show i ≤ last by omega) with earlier|rfl
+      · exact free i left earlier
+      · exact idle
+
+/-- A parked recheck has an actual successful park CAS in the same worker,
+    with no idle store between that CAS and the recheck. -/
+theorem park_source (run : Follows edges pc 0 last) (root : pc 0 = 0) (read : pc last = 50)
+    (idleStep : edges.all (fun e => e.1 != 81 || e.2 == 82) = true)
+    (regionOK : closed edges [(38,42)] region = true)
+    (entry : 0 ∈ region ∧ 82 ∈ region) (exitPC : 50 ∉ region)
+    (preds : predCheck edges = true) :
+    ∃ cas, cas+2 < last ∧ pc cas = 36 ∧ pc (cas+2) = 38 ∧ pc (cas+3) = 42 ∧
+      ∀ i, cas < i → i < last → pc i ≠ 81 := by
+  obtain ⟨a,lo,start,free⟩ := clear_suffix pc root (last := last) (by
+    intro t lt idle
+    simpa [idle] using List.all_eq_true.mp idleStep _ (run t (by omega) lt))
+  have segment : Follows edges pc a last := fun t _ lt => run t (by omega) lt
+  obtain ⟨d,ld,hd,hit⟩ := crossing regionOK segment lo
+    (start.elim (fun h => h ▸ entry.1) (fun h => h ▸ entry.2)) (read ▸ exitPC)
+  simp only [List.mem_singleton,Prod.mk.injEq] at hit
+  have excluded (v : Nat) (h : v = 38 ∨ v = 37) : pc a ≠ v := by rcases start with h1|h1 <;> omega
+  obtain ⟨l,p⟩ := previous segment ld (by omega) hit.1 (excluded 38 (.inl rfl))
+    (List.all_eq_true.mp preds 38 (by decide))
+  obtain ⟨l',q⟩ := previous segment (by omega) (by omega) p (excluded 37 (.inr rfl))
+    (List.all_eq_true.mp preds 37 (by decide))
+  have two : d-1-1+2 = d := by omega
+  have three : d-1-1+3 = d+1 := by omega
+  exact ⟨_,by omega,q,two ▸ hit.1,three ▸ hit.2,fun i h => free i (by omega)⟩
+
+open ArmCoherence ParallelPool.Borrow ArmReadback
+
+/-- Interpret the parked instruction trace in the slot's coherence order.
+    The write projection labels successful CASes and idle stores at their
+    instruction positions. The absence of an intervening clear follows
+    from the worker path even when the worker has already processed jobs. -/
+theorem parked_pending {E A : Type} {r : E} {a : A} {n : Nat} {src : Fin (n+1)} (g : Execution E A) (ns : Numbering g a n)
+    (m : ArmReadback.Events E) (arm : ArmCoherence.Legal g) (legal : ArmReadback.Legal m)
+    (sameCO : m.co = g.co) (threads : m.thread = g.thread)
+    (kind : Fin (n+1) → SlotWrite) (obs : SlotRead g ns m src r)
+    (order : CounterOrderFacts m r) (wake : (kind src).word ≠ 1)
+    (run : Follows edges pc 0 last) (root : pc 0 = 0) (read : pc last = 50)
+    (idleStep : edges.all (fun e => e.1 != 81 || e.2 == 82) = true)
+    (regionOK : closed edges [(38,42)] region = true)
+    (entry : 0 ∈ region ∧ 82 ∈ region) (exitPC : 50 ∉ region) (preds : predCheck edges = true)
+    (casWrite : ∀ t, t+2 < last → pc t = 36 → pc (t+2) = 38 → pc (t+3) = 42 →
+      ∃ i, kind i = .parked ∧ g.position (ns.event g i) = t ∧ m.write (ns.event g i) ∧
+        m.po (ns.event g i) r ∧ m.sameLoc (ns.event g i) r ∧
+        m.thread r = m.thread (ns.event g i) ∧ r ≠ ns.event g i)
+    (idleOwner : ∀ i, i ≠ 0 → kind i = .idle → m.thread (ns.event g i) = m.thread r)
+    (idleSite : ∀ i, kind i = .idle → 0 < g.position (ns.event g i) → m.po (ns.event g i) r →
+      g.position (ns.event g i) < last ∧ pc (g.position (ns.event g i)) = 81) :
+    ∃ e, kind src = .pending e := by
+  obtain ⟨t,before,atCAS,branch,taken,free⟩ := park_source run root read idleStep regionOK entry exitPC preds
+  obtain ⟨i,h,atTime,w,po,loc,thread,ne⟩ := casWrite t before atCAS branch taken
+  apply obs.parked_publication g ns m arm legal order sameCO threads kind i h w po loc thread ne wake idleOwner
+  intro j idle afterIt prior
+  rw [atTime] at afterIt
+  obtain ⟨upper,site⟩ := idleSite j idle (by omega) prior
+  exact free _ afterIt upper site
+
 end ParallelCached.ArmWorkerPath

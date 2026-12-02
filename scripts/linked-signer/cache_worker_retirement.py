@@ -167,8 +167,8 @@ def verify(image,path,root):
     src.append(common['certificate']('clearedBeforeNextObservation',clear_cut))
     # Preserve instruction indices so time witnesses refer to the decoded code.
     graph = [(i,(dst-pc)//4) for i in range(len(code)) for dst in full_loop[pc+4*i]]
-    def region(cut):
-        seen = {0,84}
+    def region(cut, starts=(0,84)):
+        seen = set(starts)
         pending = list(seen)
         while pending:
             i = pending.pop()
@@ -183,7 +183,14 @@ def verify(image,path,root):
                 f'private def graph : List (Nat × Nat) := {graph}',
                 f'private def jobs : List Nat := {region({(77,78)})}',
                 f'private def polls : List Nat := {region({(24,74),(31,74),(40,41),(52,68)})}',
-                '''theorem update_path (run : Follows graph pc first last) (span : first ≤ last)
+                f'private def parks : List Nat := {region({(38,42)},(0,82))}',
+                '''theorem parked_path (run : Follows graph pc 0 last) (root : pc 0 = 0) (read : pc last = 50) :
+                    ∃ cas, cas+2 < last ∧ pc cas = 36 ∧ pc (cas+2) = 38 ∧ pc (cas+3) = 42 ∧
+                      ∀ i, cas < i → i < last → pc i ≠ 81 :=
+                  park_source (region := parks) run root read
+                    (by decide) (by decide) (by decide) (by decide) (by decide)
+
+                  theorem update_path (run : Follows graph pc first last) (span : first ≤ last)
                     (start : pc first = 0 ∨ pc first = 84) (update : pc last = 83 ∨ pc last = 127) :
                     ∃ r d c, first ≤ r ∧ r < d ∧ d < c ∧ c < last ∧ Observation pc r d ∧
                       pc c = 77 ∧ pc (c+1) = 78 :=
