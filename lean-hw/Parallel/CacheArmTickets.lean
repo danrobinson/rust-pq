@@ -112,6 +112,29 @@ def writePrefix (write : Fin (n+1) → E) (k : Nat) (bound : k ≤ n) : List E :
   | 0 => [write 0]
   | j+1 => write ⟨j+1,by omega⟩ :: writePrefix write j (by omega)
 
+private theorem prefix_member (write : Fin (n+1) → E) (k : Nat) (bound : k ≤ n)
+    (hw : w ∈ writePrefix write k bound) :
+    ∃ i : Fin (n+1), i.val ≤ k ∧ w = write i := by
+  induction k with
+  | zero => exact ⟨0,by simp,List.mem_singleton.mp hw⟩
+  | succ j ih =>
+    rcases List.mem_cons.mp hw with eq|older
+    · exact ⟨⟨j+1,by omega⟩,Nat.le_refl _,eq⟩
+    · obtain ⟨i,le,eq⟩ := ih (by omega) older
+      exact ⟨i,by omega,eq⟩
+
+theorem prefix_order (write : Fin (n+1) → E) (co : E → E → Prop)
+    (ordered : ∀ i j, i < j → co (write i) (write j)) (k : Nat) (bound : k ≤ n) :
+    (writePrefix write k bound).Pairwise (fun newer older => co older newer) := by
+  induction k with
+  | zero => simp [writePrefix]
+  | succ j ih =>
+    apply List.pairwise_cons.mpr
+    refine ⟨?_,ih (by omega)⟩
+    intro w hw
+    obtain ⟨i,le,rfl⟩ := prefix_member write j (by omega) hw
+    exact ordered i _ (Nat.lt_succ_of_le le)
+
 /-- For an epoch reset followed by successful LSE flag updates and
     decrements, the guard's retirement chain follows from native rf and
     instruction pairing for the coherence enumeration. -/

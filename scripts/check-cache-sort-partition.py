@@ -1683,7 +1683,7 @@ def main():
         'ParallelCached.ClaimOrder.Dispatch.' + name for name in ('machine', 'returned_queue', 'joined_count')
     ])
     FACADE['audit_theorems']('Parallel.CacheArmTickets', [
-        'ParallelCached.ArmTickets.' + name for name in ('source_precedes', 'source_index', 'history', 'returned_queue', 'retirement')
+        'ParallelCached.ArmTickets.' + name for name in ('source_precedes', 'source_index', 'history', 'returned_queue', 'prefix_order', 'retirement')
     ])
     FACADE['audit_theorems']('Parallel.CacheClaimMachine', [
         'ParallelCached.ClaimOrder.Run.' + name for name in ('holds_current', 'counter_word', 'history', 'returned_queue')

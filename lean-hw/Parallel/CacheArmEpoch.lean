@@ -1,3 +1,4 @@
+import Parallel.CacheArmTickets
 import Parallel.CacheArmReadback
 import Parallel.CacheEpochMemory
 import Parallel.PoolSlotRouting
@@ -105,6 +106,39 @@ theorem epoch_arm_guard_routed {src : ParallelCached.RC11.Events E} (p : Project
     refine ⟨(helpers w).1,(helpers w).2,?_⟩
     intro eq
     exact caller _ (List.get_mem _ _) ((congrArg capture eq).symm.trans (assigned w))
+
+/-- Derive the routed guard directly from a coherence enumeration of the
+    epoch's single-instruction atomic updates and their actual read sources. -/
+theorem epoch_arm_guard_lse {src : ParallelCached.RC11.Events E} (p : Projection src)
+    (epochs : (e : Nat) → Epoch e) (e : Nat) (event : Modification → E) (reset join : E)
+    (counter : ParallelCached.ArmTickets.Counter n) (rules : ParallelCached.ArmTickets.ArmRules counter)
+    (write : Fin (n+1) → E) (read : Fin n → E)
+    (rf : ∀ i, src.rf (write (counter.source i)) (read i))
+    (pairs : ∀ i, src.candidate.rmw (read i) (write i.succ))
+    (ordered : ∀ i j, i < j → p.co (write i) (write j))
+    (binding : ParallelCached.ArmTickets.writePrefix write n (Nat.le_refl _) =
+      (epochs e).counter.seen.mods.map event ++ [reset])
+    (atomic rel loaded acq) (co : Coherent epochs) (positive : 0<(epochs e).workers)
+    (slots : List S) (success : S → Bool) (limit : Nat) (fresh : slots.Nodup)
+    (capture : Nat → Option S)
+    (count : (epochs e).workers = (ParallelPool.SlotRouting.issuedSlots limit slots
+      (ParallelPool.SlotRouting.spawnedSlots success slots)).length)
+    (assigned : ∀ w : Fin (epochs e).workers, capture (p.thread (event (.decrement w))) =
+      some ((ParallelPool.SlotRouting.issuedSlots limit slots
+        (ParallelPool.SlotRouting.spawnedSlots success slots)).get (w.cast count)))
+    (caller : ∀ s ∈ ParallelPool.SlotRouting.issuedSlots limit slots
+      (ParallelPool.SlotRouting.spawnedSlots success slots), capture (p.thread join) ≠ some s)
+    (helpers : ∀ w : Fin (epochs e).workers, p.mem (event (.decrement w)) ∧ p.release (event (.decrement w)))
+    (guard : p.acquire join ∧ p.mem join) :
+    ∃ run : Retirement src.candidate (((epochs e).counter.seen.mods.map event) ++ [reset])
+        (write (Fin.last n)),
+      GuardEvents p ((EpochMemory.claimed epochs e event reset (write (Fin.last n)) join
+        run atomic rel loaded acq).guard co) := by
+  have chain := ParallelCached.ArmTickets.retirement counter rules src.candidate write read rf pairs n (Nat.le_refl _)
+  have order := ParallelCached.ArmTickets.prefix_order write p.co ordered n (Nat.le_refl _)
+  rw [binding] at chain order
+  exact ⟨chain,epoch_arm_guard_routed p epochs e event reset _ join chain atomic rel loaded acq co
+    positive order slots success limit fresh capture count assigned caller helpers guard⟩
 
 /-- For Power, project the consecutive successful reservation/store pairs
     in the observed modification prefix, excluding the epoch reset. -/
