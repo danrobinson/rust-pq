@@ -127,23 +127,30 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted an incorrect packed Keccak rotation')
-    from bulk import decode as decode_bulk
-    from check import certificate
-    from absorb import verify as check_absorb
-    from finish import verify as check_finish
-    subprocess.run(['lake','build','Spec.ArmSha3Binary','Spec.ArmRateBlocks'],cwd=ROOT/'lean',check=True)
-    for decoder,opts,theorem in ((cache_single.decode,{'single':True},'LinkedArmSingle.permutation_eq'),
-                                 (decode_bulk,{'bulk':True},'LinkedArmBulk.blocks_eq')):
-        proof = certificate(*decoder(image),**opts)
-        report = subprocess.run(['lake','env','lean','--stdin'],cwd=ROOT/'lean',input=proof,
-                                text=True,stdout=subprocess.PIPE,check=True).stdout
-        audit, = re.findall("^'"+re.escape(theorem)+r"' depends on axioms: \[([^\]]*)\]$",report,re.M)
-        require(set(audit.split(', '))<={'propext','Quot.sound','Classical.choice'},'unexpected Keccak axiom')
-    check_finish(image,b'4sha36single')
-    require(check_absorb(image,b'4sha36single')>0,'missing absorb transitions')
+    from cache_public_digest import verify as check_public_digest
     from wots_order import prove as check_order
     from wots_chains import ImageEnv
     env = ImageEnv(snapshot,image,16)
+    check_public_digest(env,True,34)
+    from cache_sponge_contract import certify_digest
+    try:
+        certify_digest(image,('rand','prf','domain','ctx','msg'),('R','seed','root','domain','ctx','msg'))
+    except ValueError as exc:
+        if 'unsolved goals' not in str(exc) and 'made no progress' not in str(exc):
+            raise
+    else:
+        raise ValueError('kernel accepted transposed SHAKE randomizer fields')
+    finish_pc,finish_words = image.function(b'6Sponge6finish',b'6slhdsa8shake256')
+    # Retain the padding operation but change the SHAKE domain from 31 to 30.
+    require(finish_words[12]==0x528003e9,'unexpected SHAKE domain instruction')
+    mutant = replace_word(image,finish_pc+4*12,0x528003c9)
+    try:
+        check_public_digest(ImageEnv(snapshot,mutant,16),True,34)
+    except ValueError as exc:
+        if 'public SHAKE permutation preimage' not in str(exc):
+            raise
+    else:
+        raise ValueError('public digest accepted a different SHAKE domain')
     require(check_order(env,snapshot,env.fun(b'4simd11chain_order',b'5cache9shake_ops'))==67,
             'missing WOTS rank, histogram or scatter checks')
     single_pc,_ = image.function(b'4sha36single')

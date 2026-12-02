@@ -13,6 +13,8 @@ def verify(env,shake,m):
     capacity = c.BVS('digest_capacity',63).zero_extend(1)
     s = env.blank(pc)
     s.add_constraints(c.UGE(capacity,m))
+    if shake:
+        s.add_constraints(c.ULT(msg_len,1<<63))
     for j,v in enumerate((params,prf,seed,root,rnd,ctx,ctx_len,msg)):
         setattr(s.regs,f'x{j}',v)
     s.regs.x8 = RESULT
@@ -46,8 +48,10 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
         if ev=='mem_read':
             ranges.extend(((params+8,params+16),(stack,stack+8)))
         require(any(a<=p and p+k<=b for a,b in ranges),'digest caller escaped live storage')
-    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e)))
-              for ev in ('mem_read','mem_write')]
+    def guard_caller(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:access(t,e)))
+                for ev in ('mem_read','mem_write')]
+    s.globals['digest_guards'] = guard_caller(s)
     if shake:
         calls = {fn(b'6Sponge6absorb',b'8shake256'):'absorb',fn(b'6Sponge6finish',b'8shake256'):'finish'}
         for suffix,label in ((b'___rust_alloc_zeroed','allocate'),(b'___rust_no_alloc_shim_is_unstable_v2','shim')):
@@ -86,6 +90,9 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
             else:
                 require(seq in (('frame','prf','hash','drop'),('seg_prf','seg_hash')),'wrong SHA-2 digest route')
                 agrees(st,c.ULT(msg_len,1024),seq[0]=='frame','SHA-2 message boundary')
+            if shake:
+                from cache_sponge_contract import certify_digest
+                certify_digest(env.image,*st.globals['completed_fields'])
             agrees(st,load(st,result,n),r,'returned randomizer')
             agrees(st,load(st,result+n,24),c.Concat(c.BVV(m,64).reversed if shake else capacity.reversed,
                     c.BVV(digest,64).reversed,c.BVV(m,64).reversed),'returned digest descriptor')
@@ -93,7 +100,7 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
             agrees(st,st.regs.sp,stack,'digest return frame')
             for j,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'digest return register')
-            for ev,bp in guards:
+            for ev,bp in st.globals['digest_guards']:
                 st.inspect.remove_breakpoint(ev,bp=bp)
             ends.append(st)
             continue
@@ -133,22 +140,46 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
                 sz = int(sz)
                 used = load(st,local(st,st.regs.x1,sz),sz)
                 agrees(st,used,r if second and chunk==0 else c.Concat(c.BVV(0,8),ctx_len[7:0]),'SHAKE framed input')
+                field = 'R' if second and chunk==0 else 'domain'
+            else:
+                field = {prf:'prf',rnd:'rand',seed:'seed',root:'root',ctx:'ctx',msg:'msg'}[integer(st,st.regs.x1)]
+            st.globals['fields'] = (st.globals['fields'] if chunk else ())+(field,)
             p = local(st,st.regs.x0,208)
             agrees(st,load(st,p,208),st.globals['sponge'] if chunk else 0,'SHAKE input sponge')
-            value = blob('absorbed_sponge',208)
+            length = st.regs.x2
+            agrees(st,c.ULT(length,1<<63),True,'slice outside linked absorb induction domain')
+            # At most six valid slices contribute. Widen before adding so that
+            # the byte count is exact even at the largest admitted slice length.
+            count = st.globals['absorbed_bytes'] if chunk else c.BVV(0,67)
+            count = count+length.zero_extend(3)
+            pos = (count%136)[7:0].zero_extend(56)
+            st.globals['absorbed_bytes'] = count
+            lanes = blob('absorbed_keccak_lanes',200)
+            value = c.Concat(lanes,pos.reversed)
+            st.globals['cursor'] = pos
             wrbytes(st,p,value)
             st.globals['sponge'] = value
         elif name=='finish':
             second = 'finish' in seq
+            st.globals['completed_fields'] = st.globals.get('completed_fields',())+(st.globals['fields'],)
             p = local(st,st.regs.x0,208)
             agrees(st,load(st,p,208),st.globals['sponge'],'SHAKE final sponge')
             agrees(st,st.regs.x2,m if second else n,'SHAKE squeeze length')
+            require((m if second else n)<=136,'public squeeze exceeds certified first block')
+            agrees(st,load(st,p+200,8).reversed,st.globals['cursor'],'public padding cursor')
             dst = integer(st,st.regs.x1)
             if second:
                 require(dst==digest,'SHAKE digest squeeze target')
             else:
                 local(st,dst,n)
-            wrbytes(st,dst,h if second else r)
+            from cache_sponge_finish import finish
+            for ev,bp in st.globals['digest_guards']:
+                st.inspect.remove_breakpoint(ev,bp=bp)
+            st = finish(env,st,p,dst,h if second else r,st.globals['cursor'])
+            st.globals['digest_guards'] = guard_caller(st)
+            st.globals['calls'] = seq+(name,)
+            todo.append((st,i+1))
+            continue
         elif name=='allocate':
             args(st,(m,1))
             ret = digest

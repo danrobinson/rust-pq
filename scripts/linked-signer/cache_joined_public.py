@@ -73,6 +73,8 @@ def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomi
     saved = {name:getattr(t.regs,name) for name in
              (*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
     msglen = blob('joined_public_message_length',8)
+    if shake:
+        t.add_constraints(c.ULT(msglen,1<<63))
     ctxlen = blob('joined_public_context_length',1).zero_extend(56)
     for j,v in enumerate((cache,params,msg,msglen,ctx,ctxlen,key,4*n)):
         setattr(t.regs,f'x{j}',v)
