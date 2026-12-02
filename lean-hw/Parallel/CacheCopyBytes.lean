@@ -1,5 +1,5 @@
 import Parallel.CacheMachineFill
-import Parallel.CacheCopyOperands
+import Parallel.CacheCopyRegisters
 import Parallel.CacheLiveArrays
 
 open Aeneas Aeneas.Std ParallelOnceRead
@@ -261,39 +261,41 @@ theorem OperandTick.project {out : PhysicalReturn N}
 
 structure ProgramClock (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
     (trace : Nat → State N) (image : Nat → Copies) (admitted : Nat → Nat → Prop) where
-  operands : Nat → Operands N.val
-  checked : ∀ i<xmss+fors, checkOperands (operands i) = true
+  code : Nat → List (Transfer N.val)
+  checked : ∀ i<xmss+fors, accepts (code i) = true
   cursor : Nat → Nat → Nat
   entry : cursor 0 = fun _ => 0
   fresh : image 0 = fun _ => none
   moves : ∀ t, (trace (t+1) = trace t ∧ image (t+1) = image t ∧ cursor (t+1) = cursor t) ∨
-    ∃ a, admitted t a ∧ OperandTick jobs out xmss fors operands a
+    ∃ a, admitted t a ∧ OperandTick jobs out xmss fors (fun i => decodedOperands (code i)) a
       (trace t) (image t) (cursor t) (trace (t+1)) (image (t+1)) (cursor (t+1))
 
 theorem ProgramClock.bytes (clock : ProgramClock jobs out xmss fors trace image admitted) :
     ByteClock jobs out xmss fors trace image admitted := by
-  have covered (t : Nat) : Prefix out xmss (fun i => destinations (clock.operands i)) (image t) (clock.cursor t) := by
+  let operands := fun i => decodedOperands (clock.code i)
+  have valid (i : Nat) (hi : i<xmss+fors) : checkOperands (operands i) = true := (accepted (clock.checked i hi)).2
+  have covered (t : Nat) : Prefix out xmss (fun i => destinations (operands i)) (image t) (clock.cursor t) := by
     induction t with
     | zero => simp [Prefix, clock.entry]
     | succ t ih =>
       rcases clock.moves t with ⟨_,mem,pc⟩ | ⟨_,_,step⟩
       · rwa [mem,pc]
-      · exact (step.project clock.checked).prefix ih
+      · exact (step.project valid).prefix ih
   refine ⟨clock.fresh, ?_⟩
   intro t
   rcases clock.moves t with ⟨s,mem,_⟩ | ⟨a,allowed,took⟩
   · exact .inl ⟨s,mem⟩
   · have lift {s post : State _} {mem afterMem pc nextPC}
-        (tick : ProgramTick jobs out xmss fors (fun i => destinations (clock.operands i)) a s mem pc post afterMem nextPC)
-        (prior : Prefix out xmss (fun i => destinations (clock.operands i)) mem pc) : ByteTick jobs out xmss fors a s mem post afterMem := by
+        (tick : ProgramTick jobs out xmss fors (fun i => destinations (operands i)) a s mem pc post afterMem nextPC)
+        (prior : Prefix out xmss (fun i => destinations (operands i)) mem pc) : ByteTick jobs out xmss fors a s mem post afterMem := by
       cases tick with
       | store s mem pc instruction source inside owner => exact .store s mem _ source inside owner
       | machine step mem pc finished =>
         apply ByteTick.machine step mem
         intro i inside actor v running written k
-        obtain ⟨n,h,member⟩ := covers _ (operands_sound (clock.checked i inside)).1 k
+        obtain ⟨n,h,member⟩ := covers _ (operands_sound (valid i inside)).1 k
         exact prior i n ((finished i inside actor v running written) ▸ h) h k member
-    exact .inr ⟨a,allowed,lift (took.project clock.checked) (covered t)⟩
+    exact .inr ⟨a,allowed,lift (took.project valid) (covered t)⟩
 
 /-- Only allocated cells have physical flag addresses. -/
 structure FlagReads (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss fors : Nat)
