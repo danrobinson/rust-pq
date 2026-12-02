@@ -1,28 +1,33 @@
-"""Check SHA-2 worker tickets from relaxed fetch-add through direct node publication."""
+"""Check linked SHA-2 and SHAKE worker tickets from fetch-add through cell publication."""
+from cache_worker_group import PackedGroup
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from cache_tail_live import trace_reads,check_backedge
 from wots_batch import READBUF
 from wots_chains import KEY,STACK,RETURN,angr,agrees,blob,c,integer,load,put,require,return_call,wrbytes
 
 
-def check_arm(env,xmss,geometry=None):
-    small = geometry is not None
+def check_arm(env,xmss,geometry=None,shake=False,active=0,group_small=False,first=0):
+    small = geometry is not None and not shake
+    family = "9shake_ops" if shake else "8sha2_ops"
     n = env.n
     name, = [name for name,_ in env.image.symbols if name.startswith(b'__RNCINv') and
-             f'5cache8sha2_ops13sign_parallelKj{n:x}_'.encode() in name]
+             f'5cache{family}13sign_parallelKj{n:x}_'.encode() in name]
     pc,words = env.image.function(name,b'')
     decode = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
     code = list(decode.disasm(b''.join(w.to_bytes(4,'little') for w in words),pc))
     rmw = [i for i in code if i.mnemonic=='ldadd']
     require(len(rmw)==2,'missing initial or recurrent relaxed worker fetch-add')
     node = (b'4xmss9xmss_node' if xmss else b'4fors9fors_node')+f'Kj{n:x}_EB4_'.encode()
-    producer = env.fun(node,b'6slhdsa')[0]
+    producer = env.fun(f'4simd9xmss_nodeKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')[0] if shake else env.fun(node,b'6slhdsa')[0]
     init, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
              f'8OnceLockAhj{n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
     base = KEY+0x480000
     closure = base
-    captures = [base+0x1000*(j+1) for j in range(10)]
-    counter,jobs,layers,sk,seed,xslots,adrs,fslots,stride,params = captures
+    captures = [base+0x1000*(j+1) for j in range(11 if shake else 10)]
+    if shake:
+        counter,jobs,layers,sk,seed,xslots,params,indices,adrs,stride,fslots = captures
+    else:
+        counter,jobs,layers,sk,seed,xslots,adrs,fslots,stride,params = captures
     ticket,length,layer,slot = [blob(name,8) for name in ('ticket','jobs_length','layer','slot')]
     next_ticket = blob('next_ticket',8)
     height,index,leaf = [blob(name,4) for name in ('height','node_index','leaf')]
@@ -32,7 +37,8 @@ def check_arm(env,xmss,geometry=None):
         tree = blob('tree_number',4)
         digit = blob('selected_fors_leaf',4)
         slot = tree.zero_extend(32)*(a+1)
-    count = k*(a+1) if small else blob('cell_count',8)
+    group = PackedGroup(env,geometry,active,group_small,c.BVV(first,64)) if active else None
+    count = group.k*(group.a+1) if group else k*(a+1) if small else blob('cell_count',8)
     layer_count = blob('layer_count',8)
     row_base,layer_base,cell_base = [blob(name,8) for name in ('jobs_ptr','layers_ptr','cells_ptr')]
     cell = cell_base+slot*(n+8)
@@ -45,6 +51,9 @@ def check_arm(env,xmss,geometry=None):
     for vec,p,count in ((jobs,row_base,length),(layers,layer_base,layer_count),(xslots if xmss else fslots,cell_base,count)):
         put(s,vec+8,p,8)
         put(s,vec+16,count,8)
+    if group:
+        group.start(s,indices)
+        put(s,stride,group.a+1,8)
     if small:
         put(s,params+28,a,4)
         put(s,stride,a+1,8)
@@ -56,6 +65,8 @@ def check_arm(env,xmss,geometry=None):
                    layer.reversed if xmss else c.Concat(index.reversed,blob('row_padding',4)),slot.reversed)
     if small:
         row = c.Concat(c.BVV(2,32).reversed,tree.reversed,digit.reversed,c.BVV(cutoff,32).reversed,blob('padding',8))
+    if group:
+        row = group.row
     layer_row = c.Concat(addr,leaf.reversed,blob('layer_padding',4))
     def access(t,ev):
         p = getattr(t.inspect,ev+'_address')
@@ -75,7 +86,9 @@ def check_arm(env,xmss,geometry=None):
         at = integer(t,p)
         ranges = [(integer(t,t.regs.sp),STACK)]
         if ev=='mem_read':
-            ranges += [(closure,closure+80),(jobs+8,jobs+24),(layers+8,layers+24),(adrs,adrs+32),(stride,stride+8),(params+28,params+32)]
+            ranges += [(closure,closure+8*len(captures)),(jobs+8,jobs+24),(layers+8,layers+24),(adrs,adrs+32),(stride,stride+8),(params+28,params+32)]
+            if group:
+                ranges.append((indices+8,indices+24))
             vs = xslots if xmss else fslots
             ranges += [(vs+8,vs+24)]
         require(any(a<=at and at+k<=b for a,b in ranges),'worker accessed unrelated storage')
@@ -90,6 +103,8 @@ def check_arm(env,xmss,geometry=None):
             agrees(t,t.regs.x8,1,'ticket increment')
             t.regs.x8 = ticket if first else next_ticket
         env.project.hook(ins.address,fetch,length=4)
+    def destination(ordinal):
+        return cell_base+group.location(ordinal)*(n+8) if group else cell+ordinal*(n+8)
     # The acquire reads an unpublished cell. The initializer proof covers the claim and release.
     for ins in code:
         if ins.mnemonic not in ('ldapr','ldapur'):
@@ -103,8 +118,8 @@ def check_arm(env,xmss,geometry=None):
             disp = ((w>>12&511)^256)-256
         def acquire(t,w=w,disp=disp):
             col = t.globals['events'].count('publish')
-            agrees(t,getattr(t.regs,f'x{(w>>5)&31}')+disp,cell+col*(n+8)+(0 if n==24 else n),'wrong Once flag address')
-            require(t.globals['events'][-1:]==('node',),'acquire before node')
+            agrees(t,getattr(t.regs,f'x{(w>>5)&31}')+disp,destination(col)+(0 if n==24 else n),'wrong Once flag address')
+            require(t.globals['events'] and t.globals['events'][-1] in ('node','batch','publish'),'acquire before producer')
             t.globals['events'] += ('acquire',)
             setattr(t.regs,f'x{w&31}',3)
         env.project.hook(ins.address,acquire,length=4)
@@ -120,9 +135,13 @@ def check_arm(env,xmss,geometry=None):
                 t.globals['trace_tail'] = False
                 ends.append(t)
                 continue
-            require(i<500,'unbounded ticket path')
+            require(i<2200,'unbounded ticket path')
             col = t.globals['events'].count('publish')
-            if t.addr==producer:
+            if group and t.addr in (group.secrets,group.level):
+                group.produce(t,col,params,sk,seed,addr)
+                t.globals['events'] += ('batch',)
+                todo.append((t,i+1))
+            elif t.addr==producer:
                 agrees(t,t.regs.x0,sk,'worker secret seed')
                 if small:
                     require(1<=col<=cutoff,'wrong FORS node count')
@@ -156,10 +175,10 @@ def check_arm(env,xmss,geometry=None):
                 return_call(t)
                 todo.append((t,i+1))
             elif t.addr==init:
-                agrees(t,t.regs.x0,cell+col*(n+8),'worker published to wrong cell')
+                agrees(t,t.regs.x0,destination(col),'worker published to wrong cell')
                 p = integer(t,t.regs.x1)
                 require(integer(t,t.regs.sp)<=p<=STACK-1-n,'option outside worker frame')
-                agrees(t,load(t,p,n+1),c.Concat(c.BVV(1,8),values[col]),'worker publication payload')
+                agrees(t,load(t,p,n+1),c.Concat(c.BVV(1,8),group.value(col) if group else values[col]),'worker publication payload')
                 put(t,p,0,1)
                 t.globals['events'] += ('publish',)
                 return_call(t)
@@ -190,7 +209,8 @@ def check_arm(env,xmss,geometry=None):
     require(not c.Solver().satisfiable(extra_constraints=[*template.solver.constraints,
             ~c.Or(*(c.And(*t.solver.constraints) for t in ends))]),'restricted worker job inputs')
     for t in ends:
-        require(t.globals['events']==('node','acquire','publish')*len(values),'incomplete worker job')
+        expected = group.events() if group else ('node','acquire','publish')*len(values)
+        require(t.globals['events']==expected,'incomplete worker job')
         agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
         if t.addr==RETURN:
             agrees(t,t.regs.sp,STACK,'worker exit after last job')
@@ -202,9 +222,18 @@ def check_arm(env,xmss,geometry=None):
     return template,recurrent,live,{ticket.hash():next_ticket}
 
 
-def verify(environment,geometries):
-    arms = [check_arm(environment(),False),check_arm(environment(),True)]
-    arms.extend(check_arm(environment(),False,geometry) for geometry in geometries)
+def verify(environment,geometries,shake=False):
+    if shake:
+        arms = [check_arm(environment(),True,shake=True)]
+        for a,k in geometries:
+            for first in range(0,k,8):
+                active = min(8,k-first)
+                for small in ([True,False] if a>8 else [True]):
+                    arms.append(check_arm(environment(),False,(a,k),True,active,small,first))
+            print(f'SHAKE worker checked all grouped tickets for a={a}, k={k}',flush=True)
+    else:
+        arms = [check_arm(environment(),False),check_arm(environment(),True)]
+        arms.extend(check_arm(environment(),False,geometry) for geometry in geometries)
     # The next claim can select any job, even one that reads different captures.
     live = set.union(*(reads for _,_,reads,_ in arms))
     for entry,recurrent,_,replace in arms:

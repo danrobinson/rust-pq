@@ -28,6 +28,8 @@ from cell_allocator import bounds_at_calls, check_call, project_for
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
+    from cache_pool_guard import verify as check_guard
+    check_guard(image,ROOT)
     from cache_publication import verify as check_publication
     check_publication(image,snapshot,ROOT)
 
@@ -161,8 +163,8 @@ example (s : State) (start : s.pc={drop}) :
         check_compatibility(ImageEnv(snapshot,image,width))
         for shake in (False,True):
             check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
-        check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
-                             {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width])
+            check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
+                                 {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
         for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
                          32:((64,8,8,14,22),(68,17,4,9,35))}[width]:
             check_public_entry(ImageEnv(snapshot,image,width),geometry)
