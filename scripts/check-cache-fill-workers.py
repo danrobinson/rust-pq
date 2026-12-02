@@ -49,7 +49,7 @@ def lift_workers(crate):
     path.write_text(source)
 
 
-def check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix):
+def check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch):
     """Interpret the extracted post-claim computation with the verified SHA-2 nodes."""
     templates = Path(__file__).parent / "cache-proof"
     code = [(templates / "FillSha2Bindings.lean.in").read_text()]
@@ -62,10 +62,17 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
     for name, implementation in bindings.items():
         signature = re.search(r"^axiom " + re.escape(name) + r"\s(.*?)(?=\n\n)", externals, re.M | re.S)[1]
         code.append(f"abbrev {name} {signature} := {implementation}")
+    types = (scratch / "Types.lean").read_text()
+    ordering = re.search(r"inductive core\.sync\.atomic\.Ordering where.*?(?=\n/--)", types, re.S)[0]
+    align = re.search(r"private\.(Align\d+)", step_signature)[1]
+    code.extend([ordering, "class Claims where\n  Counter : Type\n  fetch : Counter → Usize → core.sync.atomic.Ordering → Result Usize",
+                 "variable [claims : Claims]", f"abbrev core.sync.atomic.private.{align} (_ : Type) := Unit",
+                 "abbrev core.sync.atomic.Atomic (_ _ : Type) := claims.Counter", f"abbrev {fetch} := claims.fetch"])
     job = re.search(r"inductive " + re.escape(stem) + r"\.Job where.*?(?=\n/--)",
-                    (scratch / "Types.lean").read_text(), re.S)[0]
+                    types, re.S)[0]
     code.append(job)
-    for name in ("fill_worker_loop0_loop0.body", "fill_worker_loop0_loop0"):
+    for name in ("fill_worker_loop0_loop0.body", "fill_worker_loop0_loop0", "fill_worker_loop0.body",
+                 "fill_worker_loop0", "fill_worker"):
         code.append(re.search(r"\bdef " + re.escape(f"{stem}.{name}") + r"\s.*?(?=\n/--)", funs, re.S)[0])
     signature, count = re.subn(r"\(next : .*?\)\) \(jobs :", "(id : Std.Usize) (jobs :",
                                step_signature, count=1, flags=re.S)
@@ -74,8 +81,14 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
     code.append(f"def {stem}.afterClaim {signature} :\n  Result {result.strip()} := do\n"
                 + "  let s := alloc.vec.Vec.deref jobs" + suffix)
     code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
-                 f"end {stem}", "end WorkerSource"])
-    names = [f"WorkerSource.{stem}.{name}" for name in ("small_writes", "xmss_writes", "fors_node_writes")]
+                 f"end {stem}", (templates / "FillRange.lean.in").read_text(),
+                 *fill_effects(funs, stem, fetch, templates), f"namespace {stem}.Effects",
+                 (templates / "FillSha2Heap.lean.in").read_text(), f"end {stem}.Effects", "end WorkerSource"])
+    names = [f"WorkerSource.{stem}.{name}" for name in (
+        "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
+        "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips",
+    )]
     arms["audit_proofs"](scratch / "WorkerSha2Writes.lean", code, names, [], facade["run"], tools["LEAN"])
 
 
@@ -198,7 +211,7 @@ def check_worker_proofs(scratch):
         proof = (templates / "FillWorker.lean.in").read_text()
         if family == "sha2":
             proof += (templates / "FillForsNode.lean.in").read_text()
-            check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix)
+            check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch)
         code.append(proof.format(stem=stem, signature=signature, step_signature=step_signature,
                                  result=result.strip(), suffix=suffix.rstrip(), fetch=fetch, step_args=step_args,
                                  captures=", ".join(names), arguments=" ".join(names),
