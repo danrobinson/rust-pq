@@ -394,7 +394,7 @@ def main():
     parser.add_argument("--target", action="append", help="Rust target for MIR replay (repeatable)")
     args = parser.parse_args()
     FACADE["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolJoinHandoff",
-                   "Parallel.PoolSlotRouting", "Parallel.PoolGuardExit"], ROOT / "lean-hw")
+                   "Parallel.PoolSlotRouting", "Parallel.PoolThreadId", "Parallel.PoolGuardExit"], ROOT / "lean-hw")
     FACADE["audit_theorems"]("Parallel.PoolGuardExit", ["ParallelPool.GuardExit.Exits.normal",
         "ParallelPool.GuardExit.Exits.panic_exit", "ParallelPool.GuardExit.NormalExit.zero"])
     FACADE["audit_theorems"]("Parallel.PoolGuard", ["ParallelPool.Guard.walk_order", "ParallelPool.Guard.exit_order",
@@ -421,6 +421,8 @@ def main():
         "ParallelPool.JoinWake.fair_guard_completion",
         "ParallelPool.JoinWake.fair_worker_guard_completion",
     ])
+    FACADE["audit_theorems"]("Parallel.PoolThreadId", ["ParallelPool.ThreadId.assigned",
+                                                      "ParallelPool.ThreadId.unique_returns"])
     FACADE["audit_theorems"]("Parallel.PoolSlotRouting", ["ParallelPool.SlotRouting." + name for name in
         ("issued_prefix", "issued_identities", "callback_slot")])
     with tempfile.TemporaryDirectory() as directory:

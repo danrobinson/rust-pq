@@ -167,6 +167,9 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted the wrong pthread startup record')
+    from cache_thread_object import check_id,check_object
+    check_id(ImageEnv(snapshot,image,16))
+    check_object(ImageEnv(snapshot,image,16),imports)
     from cache_thread_tls import verify as check_thread_tls
     check_thread_tls(ImageEnv(snapshot,image,16),snapshot,imports)
     start,_ = env.fun(b'12thread_start',b'3std3sys6thread')
