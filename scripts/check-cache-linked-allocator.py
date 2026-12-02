@@ -168,6 +168,10 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_parents import verify as check_sha2_parents
     from cache_sha2_lane_block import verify as check_sha2_lane_block
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    from cache_serial_xmss import verify as check_serial_xmss
+    from cache_native_plan import verify as check_native_plan
+    from cache_sha2_fors_sign import verify as check_sha2_serial_fors
+    from cache_shake_fors_sign import verify as check_shake_serial_fors
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -212,6 +216,17 @@ example (s : State) (start : s.pc={drop}) :
         for height in range(9 if width==32 else 10):
             check_shake_node(producer,height,imports)
         if width==16:
+            pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
+            limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
+            index, = [j for j in range(limit) if words[j]==0x52000108]
+            mutant = replace_word(pc+4*index,0x2a0803e8)
+            try:
+                check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,True,imports)
+            except ValueError as exc:
+                if 'wrong sorted job operand' not in str(exc):
+                    raise
+            else:
+                raise ValueError('sort accepted a job for the selected FORS node instead of its sibling')
             pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
             slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
             # XOR the sibling indices with zero instead of one.
@@ -237,13 +252,20 @@ example (s : State) (start : s.pc={drop}) :
             h,d,hp,a,k = geometry
             m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
             for shake in (False,True):
+                for hit in (False,True):
+                    for cold in (False,True):
+                        check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold)
                 check_public_digest(ImageEnv(snapshot,image,width),shake,m)
             check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                                 padding=(width,h)==(16,63) or (width,h)==(32,64))
         for height in ((4,8) if width==32 else (3,9)):
+            for shake in (False,True):
+                check_serial_xmss(producer,height,shake)
             check_xmss(project,image,width,height)
             check_sha2_xmss(ImageEnv(snapshot,image,width),imports,height)
         for height,count in {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width]:
+            check_sha2_serial_fors(producer,height,count)
+            check_shake_serial_fors(producer,height,count,zero)
             for first in range(0,count,8):
                 for mode in ('group_secret','group_level'):
                     check_fors_producer(producer,zero,height,count,mode,first)

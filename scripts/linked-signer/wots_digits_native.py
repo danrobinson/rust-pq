@@ -55,11 +55,11 @@ def check_vector_checksum(s,data):
     return expected
 
 
-def check_values(s,data,width,table):
+def check_values(s,data,width,table,entries=67):
     digits = [c.ZeroExt(28,data.get_bytes(i,1)[hi:hi-3]) for i in range(width) for hi in (7,3)]
     checksum = 30*width-sum(digits)
     expected = digits+[c.LShR(checksum,8)&15,c.LShR(checksum,4)&15,checksum&15]
-    for i in range(67):
+    for i in range(entries):
         actual = s.memory.load(table+4*i,4,endness='Iend_LE',inspect=False)
         prove(s,actual==(expected[i] if i<len(expected) else 0),'incorrect WOTS message or checksum digit')
 
