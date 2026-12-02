@@ -64,7 +64,7 @@ def symbol(image, contains, ends):
     return hits[0]
 
 
-def memcpy_address(image, path):
+def import_address(image, path, name):
     listing = subprocess.check_output(
         ["xcrun", "llvm-objdump", "--macho", "--indirect-symbols", path], text=True
     )
@@ -73,8 +73,8 @@ def memcpy_address(image, path):
     for line in listing.splitlines():
         if line.startswith("Indirect symbols for "):
             section = line.split("(", 1)[1].split(")", 1)[0]
-        elif re.fullmatch(r"0x[0-9a-f]+\s+\d+\s+_memcpy", line):
-            require(section not in imports, "duplicate memcpy import")
+        elif re.fullmatch(rf"0x[0-9a-f]+\s+\d+\s+{re.escape(name)}", line):
+            require(section not in imports, f"duplicate {name} import")
             imports[section] = int(line.split()[0], 16)
     stub = imports["__TEXT,__stubs"]
     page, load, branch = struct.unpack("<III", image.read(b"__stubs", stub, 12))
@@ -82,14 +82,18 @@ def memcpy_address(image, path):
         page & 0x9F00001F == 0x90000010
         and load & 0xFFC003FF == 0xF9400210
         and branch == 0xD61F0200,
-        "unexpected memcpy import stub",
+        f"unexpected {name} import stub",
     )
     pages = sign_extend(((page >> 5 & 0x7FFFF) << 2) | (page >> 29 & 3), 21)
     slot = (stub & ~4095) + pages * 4096 + (load >> 10 & 4095) * 8
     require(
-        slot == imports["__DATA,__la_symbol_ptr"], "stub does not load bound memcpy"
+        slot == imports["__DATA,__la_symbol_ptr"], f"stub does not load bound {name}"
     )
     return stub
+
+
+def memcpy_address(image, path):
+    return import_address(image, path, "_memcpy")
 
 
 class State:
