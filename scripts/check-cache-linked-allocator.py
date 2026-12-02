@@ -116,12 +116,13 @@ example (s : State) (start : s.pc={drop}) :
                         raise ValueError('reserve accepted a capacity stored as a pointer')
                 checked_reserves.add(reserve)
             init_stores = set()
-            for allocation,cleanup in zip(reversed(sites),cleanup_sites(start, words, drop),strict=True):
+            cleanups = cleanup_sites(start,words,drop)
+            for allocation,cleanup in zip(reversed(sites),cleanups,strict=True):
                 check_installed_pointer(start, words, allocation, cleanup[3])
                 installed, stores = check_init(project, image, allocation, width, cleanup[3])
                 init_stores.update(stores)
                 check_frame_writes(image,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                   project,width,reserve,calls[4],malloc,memcpy,calloc,init_stores)
+                                   project,width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3])
                 if not found and allocation==sites[0]:
                     # Move the third bulk flag store eight bytes beyond its cell flag.
                     store, = [at for at in range(allocation+4,allocation+200,4)
@@ -146,7 +147,7 @@ example (s : State) (start : s.pc={drop}) :
                         mutant = replace_word(at,replacement)
                         try:
                             check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                               project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores)
+                                               project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores,cleanups[0][3])
                         except ValueError as exc:
                             if reason not in str(exc):
                                 raise
@@ -156,6 +157,10 @@ example (s : State) (start : s.pc={drop}) :
                     # Keep the destination intact, but store the wrong SIMD register.
                     vector_store, = [p for p in range(installed,copy,4) if word(image,p)==0x3ca16920]
                     reject_append(vector_store,0x3ca16921,'signature byte did not originate')
+                    # Advance a completed FORS cursor by one extra byte.
+                    advance = word(image,vector_store+12)
+                    require(advance==0x910062b5,'unexpected FORS cursor advance')
+                    reject_append(vector_store+12,advance+0x400,'FORS back edge lost or repeated a row')
                     # Replace the caller's load of Vec.length with zero before WOTS.
                     saved_len, = [p for p in range(installed,copy,4) if word(image,p)==0xf85203b5]
                     reject_append(saved_len,0xaa1f03f5,'bulk signature length')
@@ -179,7 +184,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleSignatureBuffer','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleForsOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

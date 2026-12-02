@@ -7,9 +7,10 @@ from capstone.arm64_const import ARM64_OP_MEM, ARM64_OP_REG
 from image import require
 from output_append import append_writes
 from output_source import check_wots_source
+from fors_output import check_fors_loop
 
 
-def check_frame_writes(image,start,size,installed,cleanup,header,project,width,reserve,output_alloc,malloc,memcpy,calloc,init_stores):
+def check_frame_writes(image,start,size,installed,cleanup,header,project,width,reserve,output_alloc,malloc,memcpy,calloc,init_stores,fors_header):
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
     decoder.detail = True
     code = {i.address:i for i in decoder.disasm(image.read(b'__text',start,size),start)}
@@ -57,6 +58,7 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
         require(not {i.reg_name(r) for r in i.regs_access()[1]} & {'sp','fp','x29'},
                 'caller changes its frame base on a path to cleanup')
     output,signature_header,transitions = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy)
+    check_fors_loop(project,code,paths,predecessors,transitions,width,fors_header)
     bulk, = [pc for pc,(_,_,reg) in transitions.items() if reg is not None]
     copy, = [pc for pc in paths if code[pc].mnemonic=='bl' and code[pc].operands[0].imm==memcpy]
     check_wots_source(project,image,code,paths,predecessors,fp_offset,width,bulk,copy,calloc)

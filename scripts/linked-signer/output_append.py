@@ -4,6 +4,7 @@ import claripy as c
 
 from cell_drop import prove, walk
 from image import require
+from fors_output import loop_registers
 from output_reserve import volatile_return
 
 
@@ -24,6 +25,7 @@ def check_digest_copy(s,width):
         addresses.append(addr)
     prove(s,c.And(*[addr==addresses[0]+i for i,addr in enumerate(addresses)]),
           'signature append reordered or duplicated source digest bytes')
+    return addresses[0]
 
 
 def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy):
@@ -87,6 +89,11 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
             cap,base,length = [c.BVS(n,64) for n in ('capacity','buffer','length')]
             st.regs.sp,st.regs.x29 = sp,sp+fp_offset
+            if index==1:
+                cursor,bound,_ = loop_registers(code,root,width)
+                row,limit = c.BVS('fors_flag_address',64),c.BVS('fors_limit',64)
+                setattr(st.regs,cursor,row)
+                setattr(st.regs,bound,limit)
             amount = c.BVV(width,64)
             if bulk:
                 setattr(st.regs,code[sub].op_str.split(', ')[-1],length)
@@ -171,7 +178,11 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                                   c.ULE(s.globals['cap'],(1<<63)-1)),
                           'append committed an invalid Vec length or capacity')
                     if not bulk:
-                        check_digest_copy(s,width)
+                        source_start = check_digest_copy(s,width)
+                        if index==1:
+                            prove(s,c.And(source_start==row+(8 if width==24 else -width),
+                                          getattr(s.regs,cursor)==row,getattr(s.regs,bound)==limit),
+                                  'FORS append lost the cursor or copied another payload')
                     commits.add(s.addr)
                     finished.add((root,s.globals['reserved']))
                     continue
