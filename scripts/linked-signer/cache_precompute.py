@@ -54,10 +54,10 @@ def drop_loop(env,head,exit_pc,free):
     agrees(s,c.Or(*(c.And(*t.solver.constraints) for t in ends)),True,'old-cache release omitted inputs')
 
 
-def verify(env,d,hp,shake):
+def verify(env,d,hp,shake,*,build_rows=False,generated=None):
     n = env.n
     pc,end = env.fun(f'12TopTreeCacheKj{n:x}_E19precompute_layer_d2B4_'.encode(),b'5cache')
-    compat = env.fun(f'12TopTreeCacheKj{n:x}_E17assert_compatibleB4_'.encode(),b'5cache')[0]
+    compat,compat_end = env.fun(f'12TopTreeCacheKj{n:x}_E17assert_compatibleB4_'.encode(),b'5cache')
     builder = env.fun(b'15build_xmss_tree'+env.suffix,b'9shake_ops' if shake else b'8sha2_ops')[0]
     free,shim,alloc = [env.fun(stem,b'___rustc')[0] for stem in
                        (b'___rust_dealloc',b'___rust_no_alloc_shim_is_unstable_v2',b'___rust_alloc')]
@@ -66,20 +66,37 @@ def verify(env,d,hp,shake):
     drop_loop(env,head,exit_pc,free)
     par,key,old,new = [KEY+0xb00000+j*65536 for j in range(4)]
     count,nodes = 1<<hp,(2<<hp)-1
+    require(not build_rows or (shake and hp<4),'eager row composition requires the serial SHAKE builder')
     oldlen,oldcap,limit = [blob(label,8) for label in ('old_len','old_capacity','mru_capacity')]
+    if build_rows:
+        oldlen = oldcap = c.BVV(0,64)
     seeds = blob('four_key_fields',4*n)
     prior = blob('cache_fields',n+72)
     s = env.blank(pc)
-    for i,v in enumerate((RESULT,par,key,4*n)):
+    cache = RESULT
+    if generated is None:
+        s.add_constraints(c.ULE(oldlen,oldcap),c.ULE(oldcap,((1<<63)-1)//32))
+        wrbytes(s,cache,prior)
+        wrbytes(s,key,seeds)
+        put(s,par+20,d,4)
+        put(s,par+24,hp,4)
+        for off,v in ((24,oldcap),(32,old),(40,oldlen),(48+n,limit)):
+            put(s,cache+off,v,8)
+        put(s,cache+64+n,int(shake),1)
+    else:
+        require(build_rows,'generated eager cache requires native builders')
+        generation,par,cache,key,top,new = generated
+        s = env.next_public_call(pc,generation)
+        seeds = load(s,key,4*n)
+        old,limit = unsigned(s,cache+32),unsigned(s,cache+48+n)
+        for off,v in ((8,top),(16,nodes),(24,0),(40,0)):
+            agrees(s,unsigned(s,cache+off),v,'unexpected initial generated cache')
+        top_nodes = tuple(load(s,top+n*i,n) for i in range(nodes))
+        agrees(s,top_nodes[-1],seeds.get_bytes(3*n,n),'generated key and top tree roots differ')
+        agrees(s,unsigned(s,par+20,4),d,'eager layer count')
+        agrees(s,unsigned(s,par+24,4),hp,'eager tree height')
+    for i,v in enumerate((cache,par,key,4*n)):
         setattr(s.regs,f'x{i}',v)
-    s.add_constraints(c.ULE(oldlen,oldcap),c.ULE(oldcap,((1<<63)-1)//32))
-    wrbytes(s,RESULT,prior)
-    wrbytes(s,key,seeds)
-    put(s,par+20,d,4)
-    put(s,par+24,hp,4)
-    for off,v in ((24,oldcap),(32,old),(40,oldlen),(48+n,limit)):
-        put(s,RESULT+off,v,8)
-    put(s,RESULT+64+n,int(shake),1)
     s.globals['allocated'] = False
     s.globals['freed'] = False
     s.globals['compatible'] = False
@@ -92,17 +109,34 @@ def verify(env,d,hp,shake):
         spans = [(integer(st,st.regs.sp),STACK)]
         if st.globals['allocated']:
             spans.append((new,new+32*count))
+        if generated is not None and compat<=st.addr<compat_end and ev=='mem_read':
+            spans += [(top+(nodes-1)*n,top+nodes*n),(par,par+36)]
         if ev=='mem_read':
-            spans += [(par+20,par+28),(key,key+4*n),(RESULT,RESULT+72+n)]
+            spans += [(par+20,par+28),(key,key+4*n),(cache,cache+72+n)]
         elif st.globals['trees']==count:
-            spans += [(RESULT+24,RESULT+48),(RESULT+n+48,RESULT+n+56)]
+            spans += [(cache+24,cache+48),(cache+n+48,cache+n+56)]
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'eager cache access outside live storage')
-    for ev in ('mem_read','mem_write'):
-        s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:guard(st,e))
+    def watch(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:guard(t,e)))
+                for ev in ('mem_read','mem_write')]
+    s.globals['eager_guards'] = watch(s)
     saved = [getattr(s.regs,f'x{i}') for i in range(18,31)]
     simd = [getattr(s.regs,f'q{i}')[63:0] for i in range(8,16)]
     caps = [blob('subtree_capacity',8) for _ in range(count)]
     ptrs = [blob('subtree_pointer',8) for _ in range(count)]
+    if build_rows:
+        caps = [nodes]*count
+        ptrs = [KEY+0x3200000+65536*i for i in range(count)]
+        allocations = [(new,32*count),*((ptr,nodes*n) for ptr in ptrs)]
+        borrows = [(par,36),(key,4*n),(cache,n+72)]
+        if generated is not None:
+            borrows.append((top,nodes*n))
+        borrows.extend((base,size) for base,size,_ in env.image.sections.values())
+        for i,(ptr,size) in enumerate(allocations):
+            require(0<ptr and ptr+size<=2**64 and
+                    all(ptr+size<=base or base+extent<=ptr for base,extent in borrows+allocations[:i]),
+                    'eager allocation aliases live storage')
+        s.globals['eager_rows'] = ()
     # The caller only moves the descriptors, so the output proof also covers
     # arbitrary capacity and pointer fields supplied by the tree builder.
     pending,ends = [(s,0)],[]
@@ -115,11 +149,17 @@ def verify(env,d,hp,shake):
             require(st.globals['trees']==count,'eager cache omitted subtrees')
             agrees(st,oldcap!=0,st.globals['freed'],'old cache row allocation release')
             for i,v in enumerate((count,new,count)):
-                agrees(st,unsigned(st,RESULT+24+8*i),v,'returned eager cache descriptor')
-            agrees(st,unsigned(st,RESULT+48+n),c.If(c.ULT(limit,count),count,limit),'eager MRU capacity')
+                agrees(st,unsigned(st,cache+24+8*i),v,'returned eager cache descriptor')
+            agrees(st,unsigned(st,cache+48+n),c.If(c.ULT(limit,count),count,limit),'eager MRU capacity')
             for i in range(count):
                 for j,v in enumerate((caps[i],ptrs[i],nodes,i)):
                     agrees(st,unsigned(st,new+32*i+8*j),v,'stored eager cache row')
+            if build_rows:
+                for ev,bp in st.globals['eager_guards']:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                for ptr,row in zip(ptrs,st.globals['eager_rows'],strict=True):
+                    for j,node in enumerate(row):
+                        agrees(st,load(st,ptr+n*j,n),node,'eager cache changed a constructed subtree')
             for i,v in enumerate(saved,18):
                 agrees(st,getattr(st.regs,f'x{i}'),v,'eager cache return ABI')
             for i,v in enumerate(simd,8):
@@ -129,10 +169,14 @@ def verify(env,d,hp,shake):
             continue
         if at==compat:
             require(not st.globals['compatible'],'duplicate compatibility check')
-            for arg,v in zip(x,(RESULT,par,key,4*n)):
+            for arg,v in zip(x,(cache,par,key,4*n)):
                 agrees(st,arg,v,'precompute compatibility inputs')
+            if generated is None:
+                return_call(st)
+            else:
+                from cache_compatible import replay_matching
+                st = replay_matching(env,st,compat,compat_end)
             st.globals['compatible'] = True
-            return_call(st)
         elif at==shim:
             return_call(st)
         elif at==alloc:
@@ -148,10 +192,18 @@ def verify(env,d,hp,shake):
                 agrees(st,arg,v,'eager subtree address')
             for p,offset in ((x[3],0),(x[4],2*n)):
                 agrees(st,load(st,p,n),seeds.get_bytes(offset,n),'eager subtree seed')
-            for j,v in enumerate((caps[i],ptrs[i],nodes)):
-                put(st,x[8]+8*j,v,8)
+            if build_rows:
+                from cache_tree_builder import verify as build
+                for ev,bp in st.globals['eager_guards']:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                st,row = build(env,hp,True,0,env.zero,caller=st,allocation=ptrs[i])
+                st.globals['eager_rows'] += (tuple(row),)
+                st.globals['eager_guards'] = watch(st)
+            else:
+                for j,v in enumerate((caps[i],ptrs[i],nodes)):
+                    put(st,x[8]+8*j,v,8)
+                return_call(st)
             st.globals['trees'] = i+1
-            return_call(st)
         elif at==head:
             agrees(st,st.regs.x20,oldlen,'old cache initial length')
             agrees(st,st.regs.x21,old+8,'old cache initial cursor')
@@ -177,3 +229,11 @@ def verify(env,d,hp,shake):
             continue
         pending.append((st,steps+1))
     agrees(s,c.Or(*(c.And(*t.solver.constraints) for t in ends)),True,'eager cache cases omitted inputs')
+    if generated is not None:
+        require(len(ends)==1,'ambiguous eager cache from generated key')
+        end_state = ends[0]
+        agrees(end_state,load(end_state,key,4*n),seeds,'eager precomputation changed the signing key')
+        for i,v in enumerate(top_nodes):
+            agrees(end_state,load(end_state,top+n*i,n),v,'eager precomputation changed the top tree')
+        end_state.solver.reload_solver(list(s.solver.constraints))
+        return end_state

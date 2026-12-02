@@ -13,7 +13,7 @@ from wots_chains import (KEY,STACK,agrees,angr,blob,c,integer,load,put,require,
                          return_call,unsigned,wrbytes)
 
 
-def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
+def verify(env,geometry,shake,hit,imports,cold=False,publication=None,*,fresh_key=False):
     n = env.n
     h,d,hp,a,k = geometry
     md = (a*k+7)//8
@@ -52,16 +52,20 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     randomizer = blob('signing_randomizer',n)
     digest = blob('public_digest',m)
     cache_root = blob('joined_penultimate_cache_root',n)
-    s,caller = enter_public(env,geometry,shake,hit,pc,par,dig,top,sub,secret_seed,public_seed,randomizer,digest,cache_root)
+    s,caller = enter_public(env,geometry,shake,hit,pc,par,dig,top,sub,secret_seed,public_seed,randomizer,digest,cache_root,
+                            fresh_key=fresh_key)
     randomizer = s.globals['public_randomizer']
     digest = load(s,dig,m)
+    tree_bytes = ((2<<hp)-1)*n
+    subtrees = [ptr for ptr,_ in caller.eager_subtrees] or [sub]
+    s.globals['signer_borrows'] = ((top,top+tree_bytes),(dig,dig+m),(par,par+36),
+                                  *((ptr,ptr+tree_bytes) for ptr in subtrees))
     sk,pk,r = [integer(s,getattr(s.regs,f'x{j}')) for j in (1,2,3)]
     output = integer(s,s.regs.x8)
     resume = integer(s,s.regs.lr)
     require(STACK<=output and output+24<=caller.stack,'public signer output outside wrapper frame')
     saved = {name:getattr(s.regs,name) for name in
              (*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
-    root_ptr = sub+((2<<hp)-2)*n
     workers = blob('available_threads',8)
     s.add_constraints(c.UGE(workers,2))
     if cold:
@@ -139,7 +143,8 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
         if shake:
             check_public_forest(env,resumed,geometry,digest,secret_seed,public_seed,samples)
         parts = [randomizer,*(sample.digest for sample in samples)]
-        for j in range(d):
+        def layer(j,resumed,root,tree,leaf,prefix,parts,subtree,expected):
+            root_ptr = subtree+((2<<hp)-2)*n
             key_address = c.Concat(tree.reversed,c.BVV(j,32).reversed,c.BVV(0,32),leaf.reversed,c.BVV(0,64))
             resumed,signed = wots_append(env,resumed,pc,len(ws),imports,shim,shake,root,sk,seed,key_address,
                                          layers+j*40,signature,prefix,ids if j==0 else None,k,
@@ -147,18 +152,59 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             parts.append(signed)
             if j<active:
                 rows = arrays['XMSS'][j*hp:(j+1)*hp]
+                if shake:
+                    from cache_shake_node import check_public_node
+                    for height,row in enumerate(rows):
+                        check_public_node(env,resumed,row.digest,secret_seed,public_seed,key_address,height)
                 resumed,root = auth_recovery(env,resumed,pc,code,shake,j,root,seed,key_address,par,signature+prefix,
                                              signed,rows,signature+3*65536,check_keys)
                 parts.extend(row.digest for row in rows)
             else:
-                base = top if j==d-1 else sub
+                base = top if j==d-1 else subtree
+                original = caller.generated_top if j==d-1 else expected
+                for i,node in enumerate(original):
+                    agrees(resumed,load(resumed,base+i*n,n),node,'signing changed a generated cache node')
                 resumed,rows = cached_auth(env,resumed,pc,len(ws),base,leaf,hp,
                                            signature+prefix+signed.size()//8,signature+3*65536)
                 parts.extend(rows)
-                root = cache_root
+                root = load(resumed,base+((2<<hp)-2)*n,n)
             prefix += n*(2*n+3+hp)
             leaf = tree[hp-1:0].zero_extend(32-hp)
             tree = c.LShR(tree,hp)
+            return resumed,root,tree,leaf,prefix
+        state = resumed,root,tree,leaf,prefix
+        shared_layers = d-2 if caller.eager_subtrees else d
+        for j in range(shared_layers):
+            state = layer(j,*state,parts,sub,())
+        resumed,root,tree,leaf,prefix = state
+        if caller.eager_subtrees:
+            from angr.state_plugins.sim_action_object import SimActionObject
+            # At layer d-2 the remaining tree bits are exactly the entry index.
+            # Keep the common prefix shared and specialize the final two layers
+            # to actual heap addresses, then rejoin before universal substitution.
+            outcomes = []
+            for i,(ptr,row) in enumerate(caller.eager_subtrees):
+                guard = tree==i
+                arm = resumed.copy()
+                arm.add_constraints(guard)
+                require(arm.solver.satisfiable(),'empty eager signing partition')
+                suffix = []
+                branch = arm,root,tree,leaf,prefix
+                for j in range(shared_layers,d):
+                    branch = layer(j,*branch,suffix,ptr,row)
+                outcomes.append((guard,branch[0],suffix))
+            guards,states,suffixes = zip(*outcomes)
+            agrees(resumed,c.Or(*guards),True,'eager signing omitted a digest index')
+            for guard,st in zip(guards,states,strict=True):
+                agrees(resumed,c.And(*st.solver.constraints),c.And(*resumed.solver.constraints,guard),
+                       'eager signing restricted a selected index')
+            merged,_,_ = states[0].merge(*states[1:],merge_conditions=[[SimActionObject(g)] for g in guards])
+            agrees(resumed,c.And(*merged.solver.constraints),True,'eager signature merge lost a digest index')
+            agrees(merged,c.And(*resumed.solver.constraints),True,'eager signature merge widened the input domain')
+            merged.solver.reload_solver(list(resumed.solver.constraints))
+            resumed = merged
+            for values in zip(*suffixes,strict=True):
+                parts.append(c.ite_cases(list(zip(guards[:-1],values[:-1])),values[-1]))
         allocations = {p:(end-p,4 if p==indices else 8) for p,end in spans}
         returned = signature_return(env,resumed,pc,len(ws),allocations,signature,capacity,parts,saved,output,resume)
         caller.finish(env,returned,signature,capacity,parts,k*(a+1) if shake else 0,hp)
@@ -339,6 +385,7 @@ def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, 
         forest_address = load(t,capture(8 if shake else 6),28)
         for event,bp in guards:
             t.inspect.remove_breakpoint(event,bp=bp)
+        t.globals['signer_live_allocations'] = tuple(spans)
         follow_claimed(env,t,family,dispatch,worker,trampoline,pool,closure,capture(0),capture(1)+16,
                        c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows,publication=publication,
                        readback=lambda resumed,samples:readback(resumed,samples,seed,forest_address))

@@ -819,6 +819,9 @@ def batch_signer_geometry(snapshot,width):
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
         if hp==3:
             check_generated_key_vectors(ImageEnv(snapshot,image,width),geometry,m)
+            if width==16:
+                check_native_plan(ImageEnv(snapshot,image,width),geometry,True,False,imports,True,publication,fresh_key=True)
+                print('Checked generated-key cold SHAKE-128f public signature return',flush=True)
         check_shake_message_vector(ImageEnv(snapshot,image,width),m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))
