@@ -155,6 +155,19 @@ example (s : State) (start : s.pc={drop}) :
     from cache_packed_hash import verify as check_packed_hash
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
+    from cache_pool_unwind import verify as check_pool_unwind
+    cleanup_at = check_pool_unwind(ImageEnv(snapshot,image,16),snapshot,imports)
+    # Route a caller callback panic through an unowned mutex guard.
+    changed = bytearray(image.data)
+    require(changed[cleanup_at:cleanup_at+2]==bytes.fromhex('b004'),'unexpected cleanup-pad encoding')
+    changed[cleanup_at] = 0x9c
+    try:
+        check_pool_unwind(ImageEnv(snapshot,Image(bytes(changed)),16),snapshot,imports)
+    except ValueError as exc:
+        if 'incorrect exceptional dispatch route' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a callback panic routed through the wrong cleanup')
     from cache_pthread_create import verify as check_pthread_create
     check_pthread_create(env,imports)
     thread_pc,_ = env.fun(b'4unixNtB5_6Thread3new',b'3std3sys6thread')
