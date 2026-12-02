@@ -134,6 +134,7 @@ def verify(image,path,root):
                         'worker changed slot, pool, failure bit or retirement delta')
     # Make the suffix after a prior retirement an independent starting point.
     # The next retirement must satisfy the same cuts on every loop iteration.
+    full_loop = edges.copy()
     start = pc-4
     edges[start] = [pc,pc+84*4]
     edges[pc+83*4] = []
@@ -155,4 +156,13 @@ def verify(image,path,root):
                          ('newPendingAfterRetire',[(24,74),(31,74),(40,41),(52,68)])]:
         cut = common['cut_graph'](post,{(pc+4*i,pc+4*j) for i,j in grants},[pc+83*4,pc+127*4])
         src.append(common['certificate'](label,cut))
+    # Even across callbacks, unwinding, spurious wakes, or repeated polls,
+    # a parked recheck following an idle store needs a new successful park.
+    recheck = dict(full_loop)
+    recheck[start] = [pc,pc+82*4]
+    cert('parkedAfterLastIdle',[(38,42)],50,recheck)
+    next_copy = dict(full_loop)
+    next_copy[start] = [pc+78*4]
+    clear_cut = common['cut_graph'](next_copy,{(pc+81*4,pc+82*4)},[pc+i*4 for i in (22,29,36,50,77)])
+    src.append(common['certificate']('clearedBeforeNextObservation',clear_cut))
     subprocess.run(['lake','env','lean','--stdin'],cwd=root/'lean-hw',input='\n'.join(src),text=True,check=True)

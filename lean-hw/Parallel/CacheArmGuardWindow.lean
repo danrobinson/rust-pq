@@ -50,6 +50,30 @@ private theorem external_path {join reset unlock claim a b : E}
   exact ((Relation.TransGen.single (Edge.toRelease aMem au rel)).tail
     (.observedRF um rf ext cm)).tail (.fromAcquire acq cb bMem)
 
+/-- A payload read cannot see a subsequent overwrite across an ordered
+    handoff. Internal rf or co endpoints extend the path in program order. -/
+theorem read_before_overwrite (legal : Legal m) (order : CounterOrderFacts m join)
+    (source : m.rf s join) (jm : m.mem join) (rm : m.mem reset) (sm : m.mem s)
+    (path : ∀ {a b}, (a = join ∨ m.po a join) → (b = reset ∨ m.po reset b) →
+      m.mem a → m.mem b → Ordered m a b) : ¬(s = reset ∨ m.co reset s) := by
+  intro future
+  by_cases localSource : m.thread s = m.thread join
+  · have pre := order.localRF source localSource
+    rcases future with rfl|later
+    · exact legal.externalOrder _ (path (.inr pre) (.inl rfl) rm rm)
+    · by_cases same : m.thread reset = m.thread s
+      · exact legal.externalOrder _ (path (.inr pre) (.inr (order.localCO source later same)) sm sm)
+      · exact legal.externalOrder _ ((path (.inr pre) (.inl rfl) sm rm).tail
+          (.observedCA rm (.inr later) same sm))
+  · have back := Edge.observedRF sm source localSource jm
+    rcases future with rfl|later
+    · exact legal.externalOrder _ ((path (.inl rfl) (.inl rfl) jm rm).tail back)
+    · by_cases same : m.thread reset = m.thread s
+      · exact legal.externalOrder _ ((path (.inl rfl) (.inr (order.localCO source later same)) jm sm).tail back)
+      · exact legal.externalOrder _ (((path (.inl rfl) (.inl rfl) jm rm).tail
+          (.observedCA rm (.inr later) same sm)).tail back)
+
+
 /-- A source at or after the next reset would close an Arm ordering cycle.
     The local-source cases use instruction order instead of external rf/co. -/
 theorem guard_before_reset (legal : Legal m) (order : CounterOrderFacts m join)
@@ -74,21 +98,7 @@ theorem guard_before_reset (legal : Legal m) (order : CounterOrderFacts m join)
     have path {a b : E} (pre : a = join ∨ m.po a join) (post : b = reset ∨ m.po reset b)
         (am : m.mem a) (bm : m.mem b) :=
       external_path m order pre post am bm ju rel um rf ext claim cm cr
-    by_cases localSource : m.thread s = m.thread join
-    · have pre := order.localRF source localSource
-      rcases future with rfl|later
-      · exact legal.externalOrder _ (path (.inr pre) (.inl rfl) rm rm)
-      · by_cases same : m.thread reset = m.thread s
-        · exact legal.externalOrder _ (path (.inr pre) (.inr (order.localCO source later same)) sm sm)
-        · exact legal.externalOrder _ ((path (.inr pre) (.inl rfl) sm rm).tail
-            (.observedCA rm (.inr later) same sm))
-    · have back := Edge.observedRF sm source localSource jm
-      rcases future with rfl|later
-      · exact legal.externalOrder _ ((path (.inl rfl) (.inl rfl) jm rm).tail back)
-      · by_cases same : m.thread reset = m.thread s
-        · exact legal.externalOrder _ ((path (.inl rfl) (.inr (order.localCO source later same)) jm sm).tail back)
-        · exact legal.externalOrder _ (((path (.inl rfl) (.inl rfl) jm rm).tail
-            (.observedCA rm (.inr later) same sm)).tail back)
+    exact read_before_overwrite m legal order source jm rm sm (@path) future
 
 /-- In the completion counter window, the number of updates carried by
     a sample identifies its index even if multiple stores wrote equal bits. -/
