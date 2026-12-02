@@ -34,11 +34,14 @@ from driver import (
 
 def verify(path, image, n):
     row, param, _, _, hooks = objects(path, image, n, "s", "shake")
+    return verify_body(image,n,Driver(row,param,"slh_sign_internal","shake"),hooks)
+
+
+def verify_body(image,n,model,hooks):
     pc, words = image.function(
         f"4wots11wots_digitsKj{n:x}_EB4_".encode(), b"6slhdsa4wots"
     )
     base, basewords = image.function(b"6slhdsa4util7base_2b", b"6slhdsa")
-    model = Driver(row, param, "slh_sign_internal", "shake")
     model.constants_range = image.sections[b"__const"][:2]
     project = angr.load_shellcode(
         bytes(image.data), arch="aarch64", load_address=image.base

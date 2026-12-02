@@ -72,6 +72,18 @@ example (s : State) (start : s.pc={drop}) :
     found = set()
     checked_reserves = set()
     project = project_for(image)
+    from wots_digits_native import check_digest_functions, check_vector_digits
+    code,names = check_digest_functions(project,image,memcpy)
+    bias, = [i for i in code.values() if i.mnemonic=='movi' and i.op_str=='v1.4s, #0xf0']
+    # Change 240 per lane to 224 by clearing bit 4 of the immediate.
+    mutant = replace_word(bias.address,word(image,bias.address) ^ (1 << 9))
+    try:
+        check_vector_digits(project_for(mutant),min(code),code,names)
+    except ValueError as exc:
+        if 'incorrect vector WOTS checksum polynomial' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted changed SIMD checksum bias')
     error, = {a for n,a in image.symbols if b"7raw_vec12handle_error" in n and n.startswith(b"__RNv")}
     for name, _ in image.symbols:
         match = re.search(rb'5cache(?:8|9)(sha2|shake)_ops16sign_from_digestKj(10|18|20)_',name)

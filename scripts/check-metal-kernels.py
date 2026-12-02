@@ -1964,7 +1964,7 @@ def check_lean_proofs(binding_claims: str) -> None:
         "MetalForsPkDispatch.value_spec", "MetalForsPkDispatch.readPk_spec", "MetalForsPkDispatch.local_rule",
     ])
     facade["audit_theorems"]("Metal.WotsOutput", [
-        "MetalWotsOutput.digitAt_eq", "MetalWotsOutput.batch_wots_byte",
+        "MetalWotsOutput.subtractive_digits_eq", "MetalWotsOutput.digitAt_eq", "MetalWotsOutput.batch_wots_byte",
         "MetalWotsOutput.scatter_byte", "MetalWotsOutput.wots_rule",
         "MetalWotsOutput.storeByte_eq", "MetalWotsOutput.covered",
     ])

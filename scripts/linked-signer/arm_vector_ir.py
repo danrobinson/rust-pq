@@ -4,18 +4,21 @@ from driver import c, require
 from angr.engines.vex.claripy import irop
 
 
-class ZeroHigh64:
-    """VEX Iop_ZeroHI64ofV128 retains bits 63:0 and clears bits 127:64."""
+class ZeroHigh:
+    """Retain the low bits of a vector and clear the indicated high bits."""
 
     _float = False
 
-    @staticmethod
-    def calculate(value):
-        require(value.size() == 128, "wrong ZeroHI64 operand")
-        return value[63:0].zero_extend(64)
+    def __init__(self, high):
+        self.high = high
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong ZeroHI operand")
+        return value[127-self.high:0].zero_extend(self.high)
 
 
-irop.operations.setdefault("Iop_ZeroHI64ofV128", ZeroHigh64())
+for high in (64, 96):
+    irop.operations.setdefault(f"Iop_ZeroHI{high}ofV128", ZeroHigh(high))
 
 
 class Reverse8sIn32:
