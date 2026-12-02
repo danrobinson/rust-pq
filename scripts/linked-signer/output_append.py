@@ -6,6 +6,7 @@ from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
 from fors_recovery import RecoverySlice
+from height_inputs import check_heights
 from cached_output import CachedRows
 from xmss_output import AuthRows
 from output_randomizer import argument_locations
@@ -83,10 +84,13 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     recovery = RecoverySlice(code,names,paths,guards[1]-20,width)
     result = set()
     transitions = {}
+    layer_loops = []
     for index,guard in enumerate([*guards,sub]):
         roots = [malloc_call+4,empty.operands[-1].imm] if index==0 else [guard-12]
         auth = AuthRows(project,code,paths,predecessors,guard-12,xmss_header,width) if index in (4,5) else None
         cached = CachedRows(project,code,paths,predecessors,guard-12,header,fp_offset,width) if index in (2,3) else None
+        if auth or cached:
+            layer_loops.append(auth or cached)
         if cached:
             for argument,source in zip(('x6','x7') if index==2 else (0,8),(cached.slot,cached.bound_location)):
                 locations = argument_locations(project,code,edges,predecessors,start,frame,fp_offset,
@@ -271,4 +275,5 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
                 for pc in (recovery.visited | {recovery.call})-origins),
             'unchecked entry to the FORS recovery arguments')
+    check_heights(code,edges,predecessors,start,fp_offset,diverging,layer_loops)
     return result,header,transitions

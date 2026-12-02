@@ -169,6 +169,9 @@ example (s : State) (start : s.pc={drop}) :
                     siblings = [p for p in range(copy,cleanup[0],4) if word(image,p)==0x52000108]
                     require(len(siblings)>=2,'missing cached sibling instructions')
                     reject_append(siblings[0],0x2a0803e8,'cached sibling index or length is incorrect')
+                    exponent = siblings[0]-12
+                    require(word(image,exponent)==0x11000715,'unexpected cached height initialization')
+                    reject_append(exponent,0x11000b15,'height input at')
                     # The XMSS loop must advance the checked index along with the byte displacement.
                     auth_indices = [p for p in range(copy,cleanup[0]-8,4) if word(image,p)==0x910006d6
                                     and word(image,p+4)==0x910062b5 and word(image,p+8)==0xf1000673]

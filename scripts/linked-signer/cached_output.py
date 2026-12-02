@@ -36,7 +36,8 @@ class CachedRows:
         mul = [code[p] for p in range(guard+8,back.address,4) if code[p].mnemonic=='madd']
         if width==24:
             madd, = mul
-            self.stable[reg(madd,2)] = c.BVV(width,64)
+            self.widthreg = reg(madd,2)
+            self.stable[self.widthreg] = c.BVV(width,64)
         def frame(ins):
             mem = ins.operands[-1].mem
             base = ins.reg_name(mem.base)
