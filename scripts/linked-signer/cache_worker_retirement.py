@@ -139,7 +139,7 @@ def verify(image,path,root):
     edges[start] = [pc,pc+84*4]
     edges[pc+83*4] = []
     common = runpy.run_path(str(root/'scripts/check-linked-worker-handshake.py'))
-    src = ['import Parallel.LinkedWorkerCut','open slhdsa.LinkedWorkerCut','set_option maxRecDepth 10000',
+    src = ['import Parallel.CacheArmWorkerPath','open slhdsa.LinkedWorkerCut','set_option maxRecDepth 10000',
            'set_option maxHeartbeats 3000000']
     def cert(name,grants,target,graph=edges):
         g = common['cut_graph'](graph,{(pc+4*i,pc+4*j) for i,j in grants},[pc+4*target])
@@ -165,4 +165,29 @@ def verify(image,path,root):
     next_copy[start] = [pc+78*4]
     clear_cut = common['cut_graph'](next_copy,{(pc+81*4,pc+82*4)},[pc+i*4 for i in (22,29,36,50,77)])
     src.append(common['certificate']('clearedBeforeNextObservation',clear_cut))
+    # Preserve instruction indices so time witnesses refer to the decoded code.
+    graph = [(i,(dst-pc)//4) for i in range(len(code)) for dst in full_loop[pc+4*i]]
+    def region(cut):
+        seen = {0,84}
+        pending = list(seen)
+        while pending:
+            i = pending.pop()
+            for dst in full_loop[pc+4*i]:
+                j = (dst-pc)//4
+                if j not in seen and (i,j) not in cut:
+                    require(0<=j<len(code),'worker edge leaves decoded body')
+                    seen.add(j)
+                    pending.append(j)
+        return sorted(seen)
+    src.extend(['namespace WorkerWitness','open ParallelCached.ArmWorkerPath',
+                f'private def graph : List (Nat × Nat) := {graph}',
+                f'private def jobs : List Nat := {region({(77,78)})}',
+                f'private def polls : List Nat := {region({(24,74),(31,74),(40,41),(52,68)})}',
+                '''theorem update_path (run : Follows graph pc first last) (span : first ≤ last)
+                    (start : pc first = 0 ∨ pc first = 84) (update : pc last = 83 ∨ pc last = 127) :
+                    ∃ r d c, first ≤ r ∧ r < d ∧ d < c ∧ c < last ∧ Observation pc r d ∧
+                      pc c = 77 ∧ pc (c+1) = 78 :=
+                  worker_evidence (jobs := jobs) (polls := polls) run span start update
+                    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+                end WorkerWitness'''])
     subprocess.run(['lake','env','lean','--stdin'],cwd=root/'lean-hw',input='\n'.join(src),text=True,check=True)

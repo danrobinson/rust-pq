@@ -469,7 +469,7 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheArmResetLayout", "Parallel.CacheArmDispatchSites", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+    facade["run"](["lake", "build", "Parallel.CacheArmResetLayout", "Parallel.CacheArmWorkerPath", "Parallel.CacheArmDispatchSites", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
                    "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
@@ -588,6 +588,7 @@ def audit():
         f"ParallelCached.ArmCoherence.{name}" for name in ("number", "Numbering.rules", "Numbering.lse_source",
             "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.retirement")
     ])
+    facade["audit_theorems"]("Parallel.CacheArmWorkerPath", ["ParallelCached.ArmWorkerPath.worker_evidence"])
     facade["audit_theorems"]("Parallel.CacheArmDispatchSites", [
         f"ParallelCached.ArmBusy.StackRun.{name}" for name in ("site_count", "unique_site", "publication_owner", "observed_publication")
     ])
