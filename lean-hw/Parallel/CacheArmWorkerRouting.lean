@@ -102,6 +102,12 @@ abbrev Helper := {t : Nat // ∃ e i, updatingThread g ns s e i = t}
 def helperAt (e : Fin epochs) (i : Fin (s.count e)) : Helper g ns s :=
   ⟨updatingThread g ns s e i,e,i,rfl⟩
 
+/-- Identities in the global counter enumeration for a reached low guard. -/
+structure JoinedSlice (e : Fin epochs) (src : Fin (n+1)) : Prop where
+  last : src.val = s.offset e + s.count e
+  uniqueRetire : ∀ w : Fin (s.workers e), ∃! i, s.slot e i = w.val ∧ s.flag e i = false
+  finalRetire : 0 < s.workers e → ∃ i, s.updateIndex e i = src ∧ s.flag e i = false
+
 /-- Route updates to the reset of the invocation that published their job.
     The worker inputs describe one update at a time. Equality of the source
     swap identifies the slot and its worker; the linked path supplies any
@@ -129,8 +135,7 @@ theorem route_workers (legal : ArmCoherence.Legal g) (visibility : ArmReadback.L
     (clearCut : closed edges [(81,82)] region = true) (entry : 78 ∈ region)
     (excluded : 22 ∉ region ∧ 29 ∉ region ∧ 36 ∉ region ∧ 50 ∉ region) :
     (∀ e i, s.origin e i = e) ∧ ∀ e (c : ClosedGuard g ns s m value e),
-      c.src.val = s.offset e + s.count e ∧ ∀ w : Fin (s.workers e),
-        ∃! i, s.slot e i = w.val ∧ s.flag e i = false := by
+      JoinedSlice s e c.src := by
   have routed d e j i (slot : s.slot d j = s.slot e i) (origin : s.origin d j = s.origin e i) :
       updatingThread g ns s d j = updatingThread g ns s e i := by
     have src := source d j
@@ -176,24 +181,41 @@ theorem route_workers (legal : ArmCoherence.Legal g) (visibility : ArmReadback.L
     (fun i j dec eq => retired i j dec (congrArg Fin.val eq))
     m visibility c.order sameCO c.src c.rf c.low c.reset c.before c.loc c.owner c.distinct c.read c.mem c.acquire
     writesMem c.next
-  refine ⟨joined.1,?_⟩
-  intro w
-  let last : Fin (s.count e + 1) := ⟨s.count e,Nat.lt_succ_self _⟩
-  have eq : ns.atOffset g (s.offset e) (s.fits e) last = ns.event g c.src :=
-    congrArg (ns.event g) (Fin.ext joined.1.symm)
-  obtain ⟨i,slot,dec⟩ := s.terminal_slot g ns legal e value (aligned e) (packed e) (active e) (effect e)
-    sameOwner retired last (eq ▸ c.low) w
-  refine ⟨i,⟨slot,dec⟩,?_⟩
-  intro j ⟨other,done⟩
   have noLater {x y : Fin (s.count e)} (lt : x < y) (flag : s.flag e x = false)
       (same : s.slot e x = s.slot e y) : False := by
     apply retired x y flag same
     apply ns.local_position g legal _ _ _ (sameOwner x y same)
     change s.offset e + (x.val+1) < s.offset e + (y.val+1)
     exact Nat.add_lt_add_left (Nat.succ_lt_succ lt) _
-  rcases lt_trichotomy j i with lt|eq|gt
-  · exact False.elim (noLater lt done (other.trans slot.symm))
-  · exact eq
-  · exact False.elim (noLater gt dec (slot.trans other.symm))
+  have exactly (w : Fin (s.workers e)) : ∃! i, s.slot e i = w.val ∧ s.flag e i = false := by
+    let last : Fin (s.count e + 1) := ⟨s.count e,Nat.lt_succ_self _⟩
+    have eq : ns.atOffset g (s.offset e) (s.fits e) last = ns.event g c.src :=
+      congrArg (ns.event g) (Fin.ext joined.1.symm)
+    obtain ⟨i,slot,dec⟩ := s.terminal_slot g ns legal e value (aligned e) (packed e) (active e) (effect e)
+      sameOwner retired last (eq ▸ c.low) w
+    refine ⟨i,⟨slot,dec⟩,?_⟩
+    intro j ⟨other,done⟩
+    rcases lt_trichotomy j i with lt|eq|gt
+    · exact False.elim (noLater lt done (other.trans slot.symm))
+    · exact eq
+    · exact False.elim (noLater gt dec (slot.trans other.symm))
+  refine ⟨joined.1,exactly,?_⟩
+  intro positive
+  obtain ⟨someIndex,_,_⟩ := exactly ⟨0,positive⟩
+  have nonempty := someIndex.isLt
+  let final : Fin (s.count e) := ⟨s.count e - 1,by omega⟩
+  obtain ⟨j,⟨slot,flag⟩,_⟩ := exactly (worker final)
+  change s.slot e j = s.slot e final at slot
+  have same : j = final := by
+    apply Fin.ext
+    have bounds := j.isLt
+    have lastVal : final.val = s.count e - 1 := rfl
+    by_contra different
+    exact noLater (show j < final from by change j.val < final.val; omega) flag slot
+  refine ⟨final,Fin.ext ?_,same ▸ flag⟩
+  change s.offset e + (final.val + 1) = c.src.val
+  rw [joined.1]
+  dsimp [final]
+  omega
 
 end ParallelCached.ArmWorkerPath
