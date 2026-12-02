@@ -25,6 +25,26 @@ def EpochSlices.resetIndex (e : Fin epochs) : Fin (n+1) := ⟨s.offset e,by have
 def EpochSlices.updateIndex (e : Fin epochs) (i : Fin (s.count e)) : Fin (n+1) :=
   ⟨s.offset e + (i.val+1),by have := s.fits e; have := i.isLt; omega⟩
 
+/-- If the reset precedes a slot publication whose acquire precedes a
+    counter update on the helper, the reset is strictly earlier in counter
+    coherence order, even before any invocation intervals are constructed. -/
+theorem Numbering.published_after_reset (m : ArmReadback.Events E) (legal : ArmReadback.Legal m)
+    (sameCO : m.co = g.co) (reset update : Fin (n+1)) (swap read : E)
+    (resetMem : m.mem (ns.event g reset)) (updateMem : m.mem (ns.event g update))
+    (issued : m.po (ns.event g reset) swap) (release : m.release swap) (sm : m.mem swap)
+    (rf : m.rf swap read) (other : m.thread swap ≠ m.thread read)
+    (acquire : m.acquire read) (rm : m.mem read) (used : m.po read (ns.event g update))
+    (poThread : ∀ {x y}, m.po x y → m.thread x = m.thread y) : reset < update := by
+  have different : m.thread (ns.event g update) ≠ m.thread (ns.event g reset) := fun eq =>
+    other ((poThread issued).symm.trans (eq.symm.trans (poThread used).symm))
+  apply lt_of_le_of_ne _ (fun eq => different (congrArg (fun i => m.thread (ns.event g i)) eq.symm))
+  apply le_of_not_gt
+  intro back
+  have path := ((Relation.TransGen.single (ArmReadback.Edge.toRelease resetMem issued release)).tail
+    (.observedRF sm rf other rm)).tail (.fromAcquire acquire used updateMem)
+  exact legal.externalOrder _ (path.tail (.observedCA updateMem
+    (.inr (sameCO ▸ (ns.before _ _).mp back)) different resetMem))
+
 /-- The observed release of a pending slot places its owner's reset before
     the worker's counter update. This prevents a future invocation from
     contributing to an earlier counter, independently of the guard load. -/
@@ -36,20 +56,14 @@ theorem EpochSlices.not_future {swap read : E} (m : ArmReadback.Events E) (legal
     (sm : m.mem swap) (observed : m.rf swap read) (other : m.thread swap ≠ m.thread read)
     (acquire : m.acquire read) (rm : m.mem read) (used : m.po read (ns.event g (s.updateIndex e i)))
     (poThread : ∀ {x y}, m.po x y → m.thread x = m.thread y) : s.origin e i ≤ e := by
+  have causal := ns.published_after_reset g m legal sameCO _ _ _ _ reset store issued release sm observed other
+    acquire rm used poThread
   apply le_of_not_gt
   intro future
-  have order := s.separate _ _ future
-  have earlier : s.updateIndex e i < s.resetIndex (s.origin e i) := by
-    change s.offset e + (i.val+1) < s.offset (s.origin e i)
-    have := i.isLt
-    omega
-  have different : m.thread (ns.event g (s.updateIndex e i)) ≠
-      m.thread (ns.event g (s.resetIndex (s.origin e i))) := by
-    intro eq
-    exact other ((poThread issued).symm.trans (eq.symm.trans (poThread used).symm))
-  have path := ((Relation.TransGen.single (Edge.toRelease reset issued release)).tail
-    (.observedRF sm observed other rm)).tail (.fromAcquire acquire used store)
-  exact legal.externalOrder _ (path.tail (.observedCA store (.inr (sameCO ▸ (ns.before _ _).mp earlier)) different reset))
+  have bound := s.separate _ _ future
+  change s.offset (s.origin e i) < s.offset e + (i.val+1) at causal
+  have := i.isLt
+  omega
 
 /-- Every dispatch before the observed one finished with a low guard
     sample. Once its own updates are identified, that sample accounts for

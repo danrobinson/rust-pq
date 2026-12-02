@@ -73,6 +73,9 @@ def flag_edges(pc,words,landing_pads,guard):
             'incorrect pool CAS observation')
     setup = [('mov','w9, #0'),('ldr','x21, [sp, #8]'),('add','x10, x21, #0x78'),('mov','w11, #1')]
     require([(ins.mnemonic,ins.op_str) for ins in code[30:34]]==setup,'wrong busy CAS operands')
+    require([(ins.mnemonic,ins.op_str) for ins in code[40:42]]==
+            [('lsl','x9, x8, #1'),('str','x9, [x21, #0x50]')],'wrong completion-counter reset')
+    require(words[53]==0xb8eb818c,'wrong pending-slot publication')
     edges = []
     terminal = len(words)
     lost_branch = terminal+1
@@ -131,9 +134,20 @@ def check_flag_graph(decoded,root):
         require(ops in ((),('win',),('lose',),('release','win')),'dispatcher consumed a nonexistent guard')
         seen.add((node,ops))
         todo.extend((dst,(op,)+ops if op else ops) for src,op,dst in edges if src==node)
+    reset_states,todo = set(),[(0,0)]
+    while todo:
+        node,count = todo.pop()
+        if (node,count) in reset_states:
+            continue
+        require(count<=1,'dispatcher reset the completion counter twice')
+        reset_states.add((node,count))
+        todo.extend((dst,count+int(node==41)) for src,_,dst in edges if src==node)
+    counted = ','.join(f'({node},{count})' for node,count in sorted(reset_states))
     transitions = ','.join(f"({a},{'some .'+op if op else 'none'},{b})" for a,op,b in edges)
     states = ','.join(f"({pc},[{','.join('.'+op for op in ops)}])" for pc,ops in sorted(seen))
     text = f"""import Parallel.CacheArmDispatchStack
+import Parallel.LinkedWorkerCut
+open slhdsa.LinkedWorkerCut
 open ParallelCached.ArmBusy
 open ParallelPool.Borrow
 set_option maxRecDepth 100000
@@ -141,6 +155,20 @@ set_option maxHeartbeats 12000000
 private def graph : List DispatchEdge := [{transitions}]
 private def states : List DispatchState := [{states}]
 private theorem checked : dispatchCertificate graph states = true := by decide
+private def flow := graph.map (fun edge => (edge.1,edge.2.2))
+private def counts : List (Nat × Nat) := [{counted}]
+private theorem resetsChecked : countCertificate flow counts 41 0 = true := by decide
+private theorem ownedReset : states.all (fun s => s.1 != 41 || s.2 == [.win]) = true := by decide
+example (run : DispatchWalk graph 41 ops) : ops = [.win] := by
+  simpa using List.all_eq_true.mp ownedReset (41,ops) (run.in_certificate checked)
+private theorem afterReset : counts.all (fun s =>
+    !(s.1 == 53 || s.1 == {bases[0]+12} || s.1 == {bases[1]+12}) || s.2 == 1) = true := by decide
+example (run : Counted flow 41 0 pc n) : n ≤ 1 := (counted_at_most_once resetsChecked run).2
+example (run : Counted flow 41 0 pc n) (use : pc = 53 ∨ pc = {bases[0]+12} ∨ pc = {bases[1]+12}) :
+    n = 1 := by
+  have member := (counted_at_most_once resetsChecked run).1
+  have ok := List.all_eq_true.mp afterReset (pc,n) member
+  rcases use with rfl|rfl|rfl <;> simpa using ok
 private theorem sites : graph.all (fun edge =>
     match edge.2.1 with
     | some .win | some .lose => edge.1 == 34
@@ -312,4 +340,14 @@ def verify(env,path,imports):
             raise
     else:
         raise ValueError('accepted guard release after a failed CAS')
+    # Re-enter the reset after publishing a slot without relinquishing busy.
+    changed = words.copy()
+    changed[55] = 0x14000000 | ((40-55)&0x3ffffff)
+    try:
+        check_flag_graph(flag_edges(pc,changed,expected,guard_graph),root)
+    except ValueError as exc:
+        if 'reset the completion counter twice' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted repeated reset after slot publication')
     return control

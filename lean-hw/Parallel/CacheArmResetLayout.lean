@@ -1,0 +1,207 @@
+import Parallel.CacheArmEpochRouting
+import Mathlib.Order.Preorder.Finite
+
+namespace ParallelCached.ArmCoherence
+
+/- Reset instructions selected from the coherence numbering of a single
+    completion counter. The initial pool allocation need not be a dispatch. -/
+variable {n : Nat} (resets : Finset (Fin (n+1)))
+
+abbrev resetAt (e : Fin resets.card) : Fin (n+1) := (resets.orderIsoOfFin rfl e).val
+
+def stopAt (e : Fin resets.card) : Nat :=
+  if h : e.val+1 < resets.card then (resetAt resets ⟨e.val+1,h⟩).val else n+1
+
+def updateCount (e : Fin resets.card) := stopAt resets e - (resetAt resets e).val - 1
+
+theorem reset_mono {d e : Fin resets.card} (lt : d < e) : resetAt resets d < resetAt resets e :=
+  (resets.orderIsoOfFin rfl).strictMono lt
+
+theorem stop_bounds (e : Fin resets.card) : (resetAt resets e).val < stopAt resets e ∧ stopAt resets e ≤ n+1 := by
+  unfold stopAt
+  split
+  · exact ⟨reset_mono resets (Fin.lt_def.mpr (Nat.lt_succ_self _)),(resetAt resets _).isLt.le⟩
+  · exact ⟨(resetAt resets e).isLt,le_rfl⟩
+
+theorem stop_separates {d e : Fin resets.card} (lt : d < e) : stopAt resets d ≤ (resetAt resets e).val := by
+  have next : d.val+1 < resets.card := lt_of_le_of_lt (show d.val+1 ≤ e.val from lt) e.isLt
+  rw [stopAt,dite_eq_left next]
+  exact (resets.orderIsoOfFin rfl).monotone (show (⟨d.val+1,next⟩ : Fin _) ≤ e from lt)
+
+def layoutIndex (e : Fin resets.card) (i : Fin (updateCount resets e)) : Fin (n+1) :=
+  ⟨(resetAt resets e).val + (i.val+1),by
+    have := i.isLt
+    have := stop_bounds resets e
+    unfold updateCount at *
+    omega⟩
+
+theorem layout_bounds (e : Fin resets.card) (i : Fin (updateCount resets e)) :
+    resetAt resets e < layoutIndex resets e i ∧ (layoutIndex resets e i).val < stopAt resets e := by
+  have := i.isLt
+  have := stop_bounds resets e
+  change (resetAt resets e).val < _ ∧ _ < _
+  dsimp only [layoutIndex,updateCount] at *
+  omega
+
+theorem layout_not_reset (e : Fin resets.card) (i : Fin (updateCount resets e)) :
+    layoutIndex resets e i ∉ resets := by
+  intro mem
+  let hit := (resets.orderIsoOfFin rfl).symm ⟨_,mem⟩
+  have eq : resetAt resets hit = layoutIndex resets e i :=
+    congrArg Subtype.val ((resets.orderIsoOfFin rfl).apply_symm_apply ⟨_,mem⟩)
+  obtain ⟨later,within⟩ := layout_bounds resets e i
+  rw [← eq] at later within
+  exact (Nat.not_lt_of_ge (stop_separates resets ((resets.orderIsoOfFin rfl).lt_iff_lt.mp later))) within
+
+/-- Every non-reset write after a reset belongs to exactly one interval.
+    This includes adjacent resets, the last interval, and unfinished jobs. -/
+theorem layout_covers (w : Fin (n+1)) (update : w ∉ resets)
+    (prior : ∃ r ∈ resets, r < w) :
+    ∃! e : Fin resets.card, ∃ i, layoutIndex resets e i = w := by
+  classical
+  let prev := resets.filter (· < w)
+  have nonempty : prev.Nonempty := by
+    obtain ⟨r,mem,lt⟩ := prior
+    exact ⟨r,Finset.mem_filter.mpr ⟨mem,lt⟩⟩
+  let r := prev.max' nonempty
+  obtain ⟨member,before⟩ := Finset.mem_filter.mp (prev.max'_mem nonempty)
+  let e := (resets.orderIsoOfFin rfl).symm ⟨r,member⟩
+  have eq : resetAt resets e = r :=
+    congrArg Subtype.val ((resets.orderIsoOfFin rfl).apply_symm_apply ⟨_,member⟩)
+  have within : w.val < stopAt resets e := by
+    unfold stopAt
+    split
+    next h =>
+      let next : Fin resets.card := ⟨e.val+1,h⟩
+      have greater : r < resetAt resets next := eq ▸ reset_mono resets (show e < next from Nat.lt_succ_self _)
+      by_contra! late
+      have ne : resetAt resets next ≠ w := fun same => update (same ▸ (resets.orderIsoOfFin rfl next).property)
+      have smaller : resetAt resets next < w := lt_of_le_of_ne late ne
+      exact (not_lt_of_ge (prev.le_max' _ (Finset.mem_filter.mpr ⟨(resets.orderIsoOfFin rfl next).property,smaller⟩))) greater
+    next => exact w.isLt
+  have lower : (resetAt resets e).val < w.val := eq ▸ before
+  let i : Fin (updateCount resets e) := ⟨w.val - (resetAt resets e).val - 1,by unfold updateCount; omega⟩
+  refine ⟨e,⟨i,Fin.ext (by change (resetAt resets e).val + (w.val - (resetAt resets e).val - 1 + 1) = w.val; omega)⟩,?_⟩
+  rintro d ⟨j,hit⟩
+  obtain ⟨lo,hi⟩ := layout_bounds resets d j
+  rw [hit] at lo hi
+  rcases lt_trichotomy d e with lt|same|gt
+  · have := stop_separates resets lt
+    omega
+  · exact same
+  · have := stop_separates resets gt
+    change (resetAt resets d).val < w.val at lo
+    omega
+
+/-- The next interval begins at the very next write after this one ends,
+    or the end of the numbered execution is reached. -/
+theorem layout_next (e : Fin resets.card) :
+    let endIndex := (resetAt resets e).val + updateCount resets e
+    endIndex = n ∨ ∃ next : Fin resets.card, next.val = e.val+1 ∧
+      (resetAt resets next).val = endIndex+1 := by
+  have bounds := stop_bounds resets e
+  dsimp only
+  by_cases later : e.val+1 < resets.card
+  · right
+    refine ⟨⟨e.val+1,later⟩,rfl,?_⟩
+    simp only [updateCount,stopAt,dite_eq_left later] at *
+    omega
+  · left
+    simp only [updateCount,stopAt,dite_eq_right later] at *
+    omega
+
+/-- Classification of a decoded helper RMW by the publication it saw. The
+    owner's reset is a write selected from the same execution. -/
+structure HelperUpdate (workers : resets → Nat) where
+  dispatch : resets
+  worker : Fin (workers dispatch)
+  mark : Bool
+
+def layoutSlices (workers : resets → Nat)
+    (helper : ∀ w : Fin (n+1), w ≠ 0 → w ∉ resets → HelperUpdate resets workers) :
+    EpochSlices n resets.card := by
+  let job (e : Fin resets.card) (i : Fin (updateCount resets e)) :=
+    helper (layoutIndex resets e i) (ne_of_gt (lt_of_le_of_lt (Fin.zero_le _) (layout_bounds resets e i).1))
+      (layout_not_reset resets e i)
+  exact {
+    offset := fun e => (resetAt resets e).val
+    count := updateCount resets
+    fits := fun e => by have := stop_bounds resets e; unfold updateCount; omega
+    separate := fun d e lt => by
+      have := stop_separates resets lt
+      have := stop_bounds resets d
+      unfold updateCount
+      omega
+    workers := fun e => workers (resets.orderIsoOfFin rfl e)
+    origin := fun e i => (resets.orderIsoOfFin rfl).symm (job e i).dispatch
+    slot := fun e i => (job e i).worker.val
+    assigned := fun e i => by simp
+    flag := fun e i => (job e i).mark }
+
+/-- Lift interval routing back to an arbitrary raw counter write. Publication
+    causality supplies a preceding reset; the slot-routing theorem for the
+    generated slices then identifies exactly which one it was. -/
+theorem write_origin (workers : resets → Nat)
+    (helper : ∀ w : Fin (n+1), w ≠ 0 → w ∉ resets → HelperUpdate resets workers)
+    (routed : ∀ e i, (layoutSlices resets workers helper).origin e i = e)
+    (w : Fin (n+1)) (live : w ≠ 0) (update : w ∉ resets)
+    (causal : (helper w live update).dispatch.val < w) :
+    ∃! e : Fin resets.card, resetAt resets e = (helper w live update).dispatch.val ∧
+      ∃ i, layoutIndex resets e i = w := by
+  obtain ⟨e,⟨i,eq⟩,only⟩ := layout_covers resets w update
+    ⟨_,(helper w live update).dispatch.property,causal⟩
+  refine ⟨e,⟨?_,i,eq⟩,fun d h => only d h.2⟩
+  subst w
+  let h := helper (layoutIndex resets e i) live update
+  have rank : (resets.orderIsoOfFin rfl).symm h.dispatch = e := routed e i
+  exact congrArg Subtype.val ((congrArg (resets.orderIsoOfFin rfl) rank).symm.trans
+    ((resets.orderIsoOfFin rfl).apply_symm_apply _))
+
+variable {E A : Type} (g : Execution E A) {a : A} (ns : Numbering g a n)
+
+theorem Numbering.ordered_resets (arm : Legal g) (m : ArmReadback.Events E) (legal : ArmReadback.Legal m)
+    (sameCO : m.co = g.co) (threads : m.thread = g.thread)
+    (poThread : ∀ {x y}, m.po x y → m.thread x = m.thread y)
+    (position : ∀ {x y}, m.po x y → g.position x < g.position y)
+    (first next : Fin (n+1)) (wm : ∀ i, m.mem (ns.event g i))
+    (handoff : ArmReadback.ResetOrder m (ns.event g first) (ns.event g next)) : first < next := by
+  cases handoff with
+  | same sameThread po =>
+    rw [threads] at sameThread
+    have lt := position po
+    apply lt_of_le_of_ne (le_of_not_gt (fun back => arm.ww _ _ sameThread lt ((ns.before _ _).mp back)))
+    intro eq
+    rw [eq] at lt
+    exact (lt_irrefl _) lt
+  | handoff _ _ before release sm rf other acquire rm used =>
+    exact ns.published_after_reset g m legal sameCO _ _ _ _ (wm _) (wm _) before release sm rf
+      other acquire rm used poThread
+
+private theorem increasing_of_adjacent {f : Fin k → Fin k}
+    (adjacent : ∀ d e, d.val+1 = e.val → f d < f e) : StrictMono f := by
+  cases k with
+  | zero => intro d; exact Fin.elim0 d
+  | succ k => exact Fin.strictMono_iff_lt_succ.mpr (fun i => adjacent _ _ rfl)
+
+/-- The reset numbering obtained by sorting raw writes agrees with busy
+    ownership order. Only consecutive handoffs and the reset occurring
+    in each claimed frame have to be identified. -/
+theorem owner_reset_rank (arm : Legal g) (m : ArmReadback.Events E) (legal : ArmReadback.Legal m)
+    (sameCO : m.co = g.co) (threads : m.thread = g.thread)
+    (poThread : ∀ {x y}, m.po x y → m.thread x = m.thread y)
+    (position : ∀ {x y}, m.po x y → g.position x < g.position y)
+    (wm : ∀ i, m.mem (ns.event g i)) (ownerReset : Fin resets.card → resets)
+    (handoff : ∀ d e, d.val+1 = e.val → ArmReadback.ResetOrder m
+      (ns.event g (ownerReset d).val) (ns.event g (ownerReset e).val)) :
+    ∀ e, (ownerReset e).val = resetAt resets e := by
+  let iso := resets.orderIsoOfFin rfl
+  have mono : StrictMono (fun d => iso.symm (ownerReset d)) := by
+    apply increasing_of_adjacent
+    intro d e adj
+    apply iso.symm.strictMono
+    exact ns.ordered_resets g arm m legal sameCO threads poThread position _ _ wm (handoff d e adj)
+  intro e
+  have rank := congrArg iso (mono.apply_eq (x := e))
+  simpa [iso,resetAt] using congrArg Subtype.val rank
+
+end ParallelCached.ArmCoherence
