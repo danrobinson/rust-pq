@@ -24,6 +24,8 @@ def verify(env, xmss):
 def replay(env,xmss,s,result,live=False):
     """Prove the dispatcher's return contract for the supplied native invocation."""
     n = env.n
+    domain = tuple(s.solver.constraints)
+    require(s.solver.satisfiable(),'empty SHA-2 tree-node input domain')
     def fn(stem, arm=False):
         return env.fun(stem + f'Kj{n:x}_EB{6 if arm else 4}_'.encode(),b'6slhdsa')
     body = fn(b'4xmss9xmss_node' if xmss else b'4fors9fors_node')
@@ -56,6 +58,18 @@ def replay(env,xmss,s,result,live=False):
                 for ev in ('mem_read','mem_write')]
     previous_calls = s.globals.get('calls',())
     s.globals['node_guards'] = guard(s)
+    def native_batch(st,level,label):
+        if xmss:
+            from cache_sha2_tree_batch import verify as build
+        else:
+            from cache_sha2_subtree import verify as build
+        for event,bp in st.globals['node_guards']:
+            st.inspect.remove_breakpoint(event,bp=bp)
+        st,value = build(env,level,env.zero,caller=st)
+        st.globals['node_guards'] = guard(st)
+        st.globals['sha2_batch_root'] = value
+        st.globals['calls'] += (label,)
+        return st
     children = [blob('child_root',n) for _ in range(2)]
     s.globals['calls'] = ()
     todo,ends = [(s,0)],[]
@@ -72,6 +86,8 @@ def replay(env,xmss,s,result,live=False):
                 agrees(st,height==0,seq==('leaf',),'XMSS height-zero case')
             require(seq in (('batch',),('leaf',),('left','right','pair')),'missing tree-node computation')
             expected = st.globals['parent_hash'] if live and seq==('left','right','pair') else result
+            if live and seq in (('leaf',),('batch',)) and st.globals.get('solo_execution'):
+                expected = st.globals['sha2_batch_root']
             agrees(st,load(st,out,n),expected,'returned node root')
             agrees(st,st.regs.sp,stack,'node frame restoration')
             for j,v in enumerate(registers,18):
@@ -95,6 +111,19 @@ def replay(env,xmss,s,result,live=False):
             agrees(st,x[3],seed+(64 if xmss and n==16 and not recur else 0),'node public seed')
             agrees(st,load(st,x[4],28),native.get_bytes(0,28),'node child address')
             label = ('right' if right else 'left') if recur else 'batch'
+            if live and recur and st.globals.get('solo_execution'):
+                for event,bp in st.globals['node_guards']:
+                    st.inspect.remove_breakpoint(event,bp=bp)
+                returns = replay(env,xmss,st,result,live=True)
+                require(len(returns)==1,'recursive signing job has multiple child returns')
+                st,children[right] = returns[0]
+                st.globals['node_guards'] = guard(st)
+                st.globals['calls'] = seq+(label,)
+                todo.append((st,steps+1))
+                continue
+            if live and not recur and st.globals.get('solo_execution'):
+                todo.append((native_batch(st,integer(st,height),label),steps+1))
+                continue
             value = children[right] if recur else result
         elif pc==leaf:
             require(not seq,'misplaced XMSS leaf')
@@ -102,6 +131,9 @@ def replay(env,xmss,s,result,live=False):
             agrees(st,x[1],seed,'XMSS leaf public seed')
             expected = c.Concat(native.get_bytes(0,12),c.BVV(0,32),ident.reversed,c.BVV(0,64))
             agrees(st,load(st,x[2],28),expected,'XMSS WOTS leaf address')
+            if live and st.globals.get('solo_execution'):
+                todo.append((native_batch(st,0,'leaf'),steps+1))
+                continue
             label,value = 'leaf',result
         elif pc==pair:
             require(seq==('left','right'),'misplaced parent')
@@ -131,6 +163,6 @@ def replay(env,xmss,s,result,live=False):
         st.globals['calls'] += (label,)
         return_call(st)
         todo.append((st,steps+1))
-    require(ends and not c.Solver().satisfiable(extra_constraints=[*s.solver.constraints,
+    require(ends and not c.Solver().satisfiable(extra_constraints=[*domain,
             ~c.Or(*(c.And(*t.solver.constraints) for t,_ in ends))]),'uncovered tree-node input')
     return ends
