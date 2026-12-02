@@ -155,6 +155,18 @@ example (s : State) (start : s.pc={drop}) :
     from cache_packed_hash import verify as check_packed_hash
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
+    from cache_pthread_create import verify as check_pthread_create
+    check_pthread_create(env,imports)
+    thread_pc,_ = env.fun(b'4unixNtB5_6Thread3new',b'3std3sys6thread')
+    # Pass the requested stack size in place of the owned startup record.
+    mutant = replace_word(thread_pc+45*4,0xaa1403e3)
+    try:
+        check_pthread_create(ImageEnv(snapshot,mutant,16),imports)
+    except ValueError as exc:
+        if 'pthread start function, argument, or attributes' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted the wrong pthread startup record')
     from cache_new_pool import verify as check_new_pool
     from cache_pool_once import verify as check_pool_once
     from cache_spawned import verify as check_spawned
