@@ -14,6 +14,36 @@ def heapCell (i : Nat) : ParallelWorkerCells.Ref (CachePoolHeap N) (Array U8 N) 
 
 abbrev HeapTable (N : Usize) := alloc.vec.Vec (ParallelWorkerCells.Ref (CachePoolHeap N) (Array U8 N))
 
+/-- Capture the two vectors of cells as contiguous, disjoint regions of
+    the shared heap. Each index is assigned its own reference. -/
+def slotTable (offset count : Nat) (room : count≤Usize.max) : HeapTable N :=
+  alloc.vec.Vec.from ((List.range count).map fun i => heapCell (offset+i)) (by simpa using room)
+
+theorem slotTable_get (offset count : Nat) (room : count≤Usize.max) (i : Nat) (inside : i<count) :
+    (slotTable (N:=N) offset count room).val[i]?=some (heapCell (offset+i)) := by
+  have live : i<(List.range count).length := by simpa using inside
+  simp [slotTable,alloc.vec.Vec.from_val,List.getElem?_eq_getElem live]
+
+def jobQueue {J K : Type} (convert : J → K) (rows : List (U64 × J)) (room : rows.length≤Usize.max) :
+    alloc.vec.Vec K := alloc.vec.Vec.from (rows.map fun row => convert row.2) (by simpa using room)
+
+structure Captures {J K : Type} (convert : J → K) (sorted : List (U64 × J)) (xmss fors : Usize) (N : Usize) where
+  jobs : alloc.vec.Vec K
+  paths : HeapTable N
+  trees : HeapTable N
+  queue : jobs.val=sorted.map (fun row => convert row.2)
+  pathAt : ∀ i<xmss.val, paths.val[i]?=some (heapCell i)
+  treeAt : ∀ i<fors.val, trees.val[i]?=some (heapCell (xmss.val+i))
+
+def captureSorted {J K : Type} (convert : J → K) (weighted : alloc.vec.Vec (U64 × J)) (sorted : List (U64 × J))
+    (perm : sorted.Perm weighted.val) (xmss fors : Usize) : Captures convert sorted xmss fors N where
+  jobs := jobQueue convert sorted (by rw [perm.length_eq]; change weighted.length≤Usize.max; simp)
+  paths := slotTable 0 xmss.val (by scalar_tac)
+  trees := slotTable xmss.val fors.val (by scalar_tac)
+  queue := by simp [jobQueue,alloc.vec.Vec.from_val]
+  pathAt i live := by simpa using slotTable_get (N:=N) 0 xmss.val (by scalar_tac) i live
+  treeAt i live := slotTable_get xmss.val fors.val (by scalar_tac) i live
+
 def callback (jobs : alloc.vec.Vec Job) (layers : Layers) (sk : Array U8 N) (seed : hash.Seed N)
     (xmss : HeapTable N) (a : address.Adrs) (cells : HeapTable N) (stride : Usize) (p : params.Params) :=
   program.fill_worker concurrentFillOps counterRef jobs layers sk seed xmss a cells stride p
@@ -558,11 +588,11 @@ theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN
     (weighted : alloc.vec.Vec (U64 × sha2Plan.Job))
     (planned : sha2Plan.build p active cap stride (core.cmp.impls.OrdU32.min p.a 8#u32) digits.deref=ok weighted)
     (sorted : List (U64 × sha2Plan.Job)) (perm : sorted.Perm weighted.val)
-    (jobs : alloc.vec.Vec Job) (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
-    (xs fs : HeapTable N) (xt : ∀ i<xmss.val, xs.val[i]?=some (heapCell i))
-    (ft : ∀ i<total.val, fs.val[i]?=some (heapCell (xmss.val+i)))
+    (captured : Captures sourceJob sorted xmss total N := captureSorted sourceJob weighted sorted perm xmss total)
     (h : CachePoolHeap N) (returned : ParallelWorkerPool.Returned pool (requestedWorkers reported sorted.length)
-      (callback jobs layers sk seed xs addr fs stride p) CachePoolHeap.start h) :
+      (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p) CachePoolHeap.start h)
+    (reads : Option (CachePoolHeap.SlotReadback (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p) h) := none) :
+    let cells := (CachePoolHeap.readHeap xmss.val total.val reads).cells
     let P := paramsS (toSlhParams p)
     let pk := bytes seed.pk_seed.val
     let a := adrsS (toSlhAdrs addr)
@@ -575,12 +605,12 @@ theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN
       have max := slhdsa.cache.endtoend.usize_max_ge
       omega
     (do let (sig,root) ← forestRoot (.sha2 seed) p md addr r
-          (tableView h.cells xmss.val total.val (by scalar_tac))
+          (tableView cells xmss.val total.val (by scalar_tac))
         hypertree ⟨⟨layers.deref,0⟩,0#usize⟩ p sk (.sha2 seed) top hit layers
-          (tableView h.cells 0 (active.val*p.hp.val) xmssRoom) sig root)
+          (tableView cells 0 (active.val*p.hp.val) xmssRoom) sig root)
       ⦃ out => bytes out.val=bytes r.val ++ fors ++
         Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ⦄ := by
-  intro P pk a fors expectedRoot room
+  intro cells P pk a fors expectedRoot room
   have depth : active.val≤p.d.val := by rw [←levels]; exact Nat.sub_le _ _
   have facts := sha2Plan.inputs_spec p pn md digestSize active depth
   rw [inputs,WP.spec_ok] at facts
@@ -623,9 +653,14 @@ theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN
   have len := sha2Plan.traces_length _ _ _ ready
   have bound : physical.length+limit<Usize.max := by
     simpa only [limit,←len] using bounded_counter physical bounded reported
-  obtain ⟨reach,stopped⟩ := queue_return jobs layers xs fs p pn md sk seed hs addr stride active.val cut.val
+  obtain ⟨reach,stopped⟩ := queue_return captured.jobs layers captured.paths captured.trees p pn md sk seed hs addr stride active.val cut.val
     digits.deref split strideEq (by simpa using count) (by simpa using decode)
-    (by simpa only [xmssEq] using xt) (by simpa only [xmssEq,totalEq] using ft) sorted physical queue
+    (by simpa only [xmssEq] using captured.pathAt) (by simpa only [xmssEq,totalEq] using captured.treeAt) sorted physical captured.queue
     (fun row mem => sha2Plan.sorted_ticket split owned.1 perm mem) (by simpa only [xmssEq] using ready)
     pool limit live (cover.nodup_iff.mpr List.nodup_range) (lt_of_le_of_lt (Nat.add_le_add_left fits _) bound) h returned
+  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := by
+    exact cover
+  have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
+  dsimp only [cells]
+  rw [read]
   exact @finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped

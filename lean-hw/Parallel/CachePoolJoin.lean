@@ -1265,6 +1265,43 @@ theorem returned_join (jobs : TypedPlan N) (pool : PoolOutcome) (limit : Nat)
   obtain ⟨threads,ran,normal⟩ := joined.callbacks
   exact ⟨count,live,bound,terminal_of_callbacks jobs count live owns final threads ran normal⟩
 
+/-- The scheduled atomic action at this callback index introduced the observed
+    cell value. The heap and both callback lists belong to that transition. -/
+def InstalledAt (slot : Nat) (value : Array U8 N) (actor : Nat) (a b : Configuration N) : Prop :=
+  a.1.cells slot ≠ some value ∧ b.1.cells slot = some value ∧
+    AdmittedMove (fun i => i=actor) a b
+
+def clockWriter (dispatch : PostJoin.Dispatch) (trace : Nat → Configuration N)
+    (admitted : Nat → Nat → Prop) (last slot : Nat) (value : Array U8 N)
+    (setter : PostJoin.Setter dispatch.workers) : Prop :=
+  ∃ u<last, admitted u setter.callbackIndex ∧ InstalledAt slot value setter.callbackIndex (trace u) (trace (u+1))
+
+theorem clock_writer (dispatch : PostJoin.Dispatch) (cb : Replay.Worker N) (trace : Nat → Configuration N)
+    (admitted : Nat → Nat → Prop) (starts : trace 0=(start,List.replicate (dispatch.workers+1) cb))
+    (moves : ∀ u, trace (u+1)=trace u ∨ AdmittedMove (admitted u) (trace u) (trace (u+1)))
+    (last slot : Nat) (v : Array U8 N) (new : (trace last).1.cells slot=some v) :
+    ∃ setter, clockWriter dispatch trace admitted last slot v setter := by
+  induction last with
+  | zero => simp [starts,start] at new
+  | succ u ih =>
+    by_cases old : (trace u).1.cells slot=some v
+    · obtain ⟨setter,t,early,allowed,edge⟩ := ih old
+      exact ⟨setter,t,by omega,allowed,edge⟩
+    · obtain same|edge := moves u
+      · exact False.elim (old (same ▸ new))
+      have length := (callback_prefix cb _ trace starts (fun t => (moves t).imp id AdmittedMove.move) u).2
+      have locate {a b : Configuration N} (step : AdmittedMove (admitted u) a b)
+          (len : a.2.length=dispatch.workers+1) :
+          ∃ setter : PostJoin.Setter dispatch.workers, admitted u setter.callbackIndex ∧
+            AdmittedMove (fun i => i=setter.callbackIndex) a b := by
+        cases step with
+        | atomic h left right f k enabled =>
+          simp only [List.length_append,List.length_cons] at len
+          obtain ⟨setter,index⟩ := PostJoin.Setter.of_index (show left.length<dispatch.workers+1 by omega)
+          exact ⟨setter,index ▸ enabled,.atomic h left right f k index.symm⟩
+      obtain ⟨setter,allowed,atSetter⟩ := locate edge length
+      exact ⟨setter,u,by omega,allowed,old,new,atSetter⟩
+
 /-- A physical read after a terminal schedule can use the writer of the
     observed callback transition, including when the callback was extracted. -/
 theorem terminal_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (live : 0<workers)
@@ -1309,6 +1346,63 @@ theorem terminal_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (liv
         | none => rfl
         | some v => exact False.elim (hf ((slot i).mp ⟨v,h⟩))
       simp [hx, hf, empty]
+
+/-- The implementation callback trace itself supplies the physical writer.
+    The memory observation relates actual flags and payloads to that trace. -/
+theorem callback_publication (jobs : TypedPlan N) (workers xmss fors : Nat) (live : 0<workers)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors))) (final : CachePoolHeap N)
+    (run : Reach jobs workers (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N))
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step jobs (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N) next)
+    (dispatch : PostJoin.Dispatch) (co : dispatch.Coherence) (cb : Replay.Worker N)
+    (trace : Nat → Configuration N) (admitted : Nat → Nat → Prop)
+    (starts : trace 0=(start,List.replicate (dispatch.workers+1) cb))
+    (moves : ∀ u, trace (u+1)=trace u ∨ AdmittedMove (admitted u) (trace u) (trace (u+1)))
+    (last : Nat) (exitHeap : (trace last).1=final)
+    (layout : Nat → ParallelOnceRead.Layout) (flag : Nat → Nat → Nat) (memory : Nat → Nat → Array U8 N)
+    (obs : PostJoin.Observation dispatch final.cells layout flag memory (clockWriter dispatch trace admitted last)) :
+    let row := fun isFors i => if isFors then xmss+i else i
+    ofPublication final.counter xmss fors (fun b i => layout (row b i))
+      (fun b i => flag (row b i)) (fun b i => memory (row b i)) = final := by
+  apply terminal_publication jobs workers xmss fors live cover final run stopped dispatch co _ _ layout flag memory obs
+  intro i v hv
+  exact clock_writer dispatch cb trace admitted starts moves last i v (exitHeap ▸ hv)
+
+/-- Observations used by the physical readback of a completed callback trace. -/
+structure SlotReadback (cb : Replay.Worker N) (final : CachePoolHeap N) where
+  dispatch : PostJoin.Dispatch
+  coherence : dispatch.Coherence
+  trace : Nat → Configuration N
+  admitted : Nat → Nat → Prop
+  starts : trace 0=(start,List.replicate (dispatch.workers+1) cb)
+  moves : ∀ u, trace (u+1)=trace u ∨ AdmittedMove (admitted u) (trace u) (trace (u+1))
+  last : Nat
+  exitHeap : (trace last).1=final
+  layout : Nat → ParallelOnceRead.Layout
+  flag : Nat → Nat → Nat
+  memory : Nat → Nat → Array U8 N
+  observed : PostJoin.Observation dispatch final.cells layout flag memory (clockWriter dispatch trace admitted last)
+
+/-- With a physical observation, read the flag and payload fields of each
+    allocation. The heap view is also available to model-only consumers. -/
+def readHeap {cb : Replay.Worker N} {final : CachePoolHeap N}
+    (xmss fors : Nat) : Option (SlotReadback cb final) → CachePoolHeap N
+  | none => final
+  | some r =>
+    let row := fun isFors i => if isFors then xmss+i else i
+    ofPublication final.counter xmss fors (fun b i => r.layout (row b i))
+      (fun b i => r.flag (row b i)) (fun b i => r.memory (row b i))
+
+theorem readHeap_eq {cb : Replay.Worker N} {final : CachePoolHeap N} (jobs : TypedPlan N)
+    (workers xmss fors : Nat) (live : 0<workers)
+    (cover : (jobs.flatten.map Prod.fst).Perm (List.range (xmss+fors)))
+    (run : Reach jobs workers (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N))
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step jobs (⟨jobs.length,final.counter,[],final.cells⟩ : TypedHeap N) next)
+    (reads : Option (SlotReadback cb final)) : readHeap xmss fors reads=final := by
+  cases reads with
+  | none => rfl
+  | some r =>
+    exact callback_publication jobs workers xmss fors live cover final run stopped r.dispatch
+      r.coherence cb r.trace r.admitted r.starts r.moves r.last r.exitHeap r.layout r.flag r.memory r.observed
 
 /-- Every physical slot read after a normal return agrees with the corresponding
 cell of the terminal ticket heap. The planner covers both arrays exactly. -/

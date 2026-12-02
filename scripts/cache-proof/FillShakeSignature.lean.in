@@ -1,4 +1,5 @@
 open slhdsa.ParallelCachedRead ParallelCached
+open WorkerSource.cache.sha2_ops.sign_parallel.Effects (Captures captureSorted)
 
 set_option maxHeartbeats 1000000 in
 theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
@@ -20,11 +21,11 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
     (weighted : alloc.vec.Vec (U64 × shakePlan.Job))
     (planned : shakePlan.build p active cap (shakePlan.widthFor @MODE@) (core.cmp.impls.OrdU32.min p.a 7#u32)=ok weighted)
     (sorted : List (U64 × shakePlan.Job)) (perm : sorted.Perm weighted.val)
-    (jobs : alloc.vec.Vec Job) (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
-    (xs fs : HeapTable N) (xt : ∀ i<xmss.val, xs.val[i]?=some (heapCell i))
-    (ft : ∀ i<total.val, fs.val[i]?=some (heapCell (xmss.val+i)))
+    (captured : Captures sourceJob sorted xmss total N := captureSorted sourceJob weighted sorted perm xmss total)
     (h : CachePoolHeap N) (returned : ParallelWorkerPool.Returned pool (requestedWorkers reported sorted.length)
-      (callback jobs layers sk seed xs addr fs stride p digits) CachePoolHeap.start h) :
+      (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p digits) CachePoolHeap.start h)
+    (reads : Option (CachePoolHeap.SlotReadback (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p digits) h) := none) :
+    let cells := (CachePoolHeap.readHeap xmss.val total.val reads).cells
     let P := slhdsa.Shake.params (toSlhParams p)
     let pk := bytes seed.val
     let a := adrsS (toSlhAdrs addr)
@@ -33,12 +34,12 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
     let forsRoom := shakePlan.fors_room p pn
     let xmssRoom := shakePlan.xmss_room p pn active (levels ▸ Nat.sub_le _ _)
     (do let (sig,root) ← forestRoot (.shake seed) p md addr r
-          (tableView h.cells (active.val*p.hp.val) (p.k.val*(1+p.a.val)) forsRoom)
+          (tableView cells (active.val*p.hp.val) (p.k.val*(1+p.a.val)) forsRoom)
         hypertree ⟨⟨layers.deref,0⟩,0#usize⟩ p sk (.shake seed) top hit layers
-          (tableView h.cells 0 (active.val*p.hp.val) xmssRoom) sig root)
+          (tableView cells 0 (active.val*p.hp.val) xmssRoom) sig root)
       ⦃ out => bytes out.val=bytes r.val ++ fors ++
         Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ⦄ := by
-  intro P pk a fors expectedRoot forsRoom room
+  intro cells P pk a fors expectedRoot forsRoom room
   have depth : active.val≤p.d.val := by rw [←levels]; exact Nat.sub_le _ _
   have facts := sha2Plan.inputs_spec p pn md digestSize active depth
   rw [inputs,WP.spec_ok] at facts
@@ -79,11 +80,16 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
   have bound : physical.length+limit<Usize.max := by
     simpa only [limit,←len] using bounded_counter physical bounded reported
   have claims := queue_claims p pn sk seed addr md digits count (fun t live => decode t (count.symm ▸ live))
-    active cut split stride strideEq @DISPATCHARGS@ fs xs jobs layers (by simpa only [xmssEq] using xt)
-    (by simpa only [xmssEq,totalEq] using ft) sorted physical queue
+    active cut split stride strideEq @DISPATCHARGS@ captured.trees captured.paths captured.jobs layers (by simpa only [xmssEq] using captured.pathAt)
+    (by simpa only [xmssEq,totalEq] using captured.treeAt) sorted physical captured.queue
     (fun (w,job) mem => shakePlan.sorted_ticket p active _ cut width owned.1 perm w job mem) ready
   obtain ⟨threads,steps,normal⟩ := returned.callbacks
   have owns := cover.nodup_iff.mpr List.nodup_range
   have history := joined_from_claim physical _ claims n owns (lt_of_le_of_lt (Nat.add_le_add_left fits _) bound) h threads normal steps
   obtain ⟨reach,stopped⟩ := CachePoolHeap.terminal_of_callbacks physical n live owns h threads history normal
+  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := by
+    simpa only [xmssEq,totalEq,Nat.add_comm 1 p.a.val] using cover
+  have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
+  dsimp only [cells]
+  rw [read]
   exact @finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped

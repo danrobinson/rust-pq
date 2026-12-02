@@ -518,6 +518,8 @@ def audit():
         f"{module}.CachePoolHeap.observed_zero_returned",
         f"{module}.CachePoolHeap.callback_guard_return",
         f"{module}.CachePoolHeap.terminal_publication",
+        f"{module}.CachePoolHeap.clock_writer",
+        f"{module}.CachePoolHeap.callback_publication",
         f"{module}.CachePoolHeap.ObservedExecution.of_guard_exit",
         f"{module}.CachePoolHeap.fair_observed_claimed_returned",
         f"{module}.CachePoolHeap.prefix_counter_fits"
