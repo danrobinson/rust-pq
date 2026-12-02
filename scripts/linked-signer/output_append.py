@@ -6,6 +6,7 @@ from cell_drop import prove, walk
 from image import require
 from fors_output import loop_registers
 from fors_recovery import RecoverySlice
+from layer_order import check_order
 from layer_builder import check_builder
 from height_inputs import check_heights
 from cached_output import CachedRows
@@ -34,7 +35,7 @@ def check_digest_copy(s,width):
     return addresses[0]
 
 
-def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names, xmss_header):
+def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names, xmss_header, pair_slot):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
     guards = sorted(pc for pc in paths if code[pc].mnemonic=='cmp'
@@ -86,6 +87,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     result = set()
     transitions = {}
     layer_loops = []
+    pair_origins = {}
     for index,guard in enumerate([*guards,sub]):
         roots = [malloc_call+4,empty.operands[-1].imm] if index==0 else [guard-12]
         auth = AuthRows(project,code,paths,predecessors,guard-12,xmss_header,width) if index in (4,5) else None
@@ -215,6 +217,10 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                         if auth:
                             auth.copied(s,source_start)
                         if index==0:
+                            carriers = {f'x{j}':getattr(s.regs,f'x{j}') for j in range(31)}
+                            carriers[pair_slot] = s.memory.load(scratch+pair_slot,8,endness='Iend_LE',inspect=False)
+                            matches = {k for k,v in carriers.items() if c.is_true(c.simplify(v==sp+header+8))}
+                            pair_origins[s.addr] = pair_origins.get(s.addr,matches) & matches
                             prove(s,source_start==randomizer,'initial signature bytes differ from randomizer argument')
                         if index==1:
                             prove(s,c.And(source_start==row+(8 if width==24 else -width),
@@ -276,6 +282,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
                 for pc in (recovery.visited | {recovery.call})-origins),
             'unchecked entry to the FORS recovery arguments')
-    table_init,table_size,height_facts = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
+    table_init,table_size,height_facts,layer_head,advance = check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
-    return result,header,transitions
+    check_order(code,edges,paths,names,layer_head,advance,layer_loops,transitions)
+    return result,header,transitions,pair_origins

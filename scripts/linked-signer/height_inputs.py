@@ -159,7 +159,7 @@ def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loop
     for layer in range(22):
         states,inputs = until_header(header,inputs)
         check_inputs(states,layer,code,predecessors,loops,heights,fp_offset)
-    return table_init,size_slot,before
+    return table_init,size_slot,before,header,advance
 
 
 def check_inputs(states,layer,code,predecessors,loops,heights,fp_offset):

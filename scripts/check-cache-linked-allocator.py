@@ -156,6 +156,9 @@ example (s : State) (start : s.pc={drop}) :
                     # Replace the first big-endian fold with an OR that omits its shift.
                     digest_fold, = [p for p in range(start,start+256,4) if word(image,p)==0xaa0a21aa]
                     reject_append(digest_fold,0xaa0a01aa,'incorrect decoded layer tree')
+                    returned_pair, = [p for p in range(cleanups[1][4],cleanups[1][4]+192,4)
+                                      if word(image,p)==0x3c808320]
+                    reject_append(returned_pair,0x3c808321,'returned signature fields differ')
                     tree_store, = [p for p in range(start,installed-4,4)
                                    if word(image,p)==0xf81e0114 and word(image,p+4)==0xf81f411f]
                     reject_append(tree_store,0xf81e0115,'incorrect layer record value')

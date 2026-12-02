@@ -80,4 +80,29 @@ theorem Appends.readback (steps : Appends s parts last) (valid : s.valid)
   simpa [SignatureBuffer.readback,← BitVec.ofNat_add,BitVec.toNat_ofNat,exactAddress] using
     data i hi
 
+/-- The linked return stores the capacity and the pointer/length pair
+    into the caller's indirect result. The caller reads the payload using
+    that descriptor after the scratch allocations have been dropped. -/
+theorem Appends.returned_readback (steps : Appends s parts last) (valid : s.valid)
+    (empty : s.header.length=0) (result : Nat) (frame : Nat → UInt8) (payload : Nat → BitVec 8)
+    (cap : WordStored frame result last.header.capacity)
+    (ptr : WordStored frame (result+8) last.header.pointer)
+    (len : WordStored frame (result+16) last.header.length)
+    (kept : ∀ i<last.header.length, payload (last.header.pointer+i)=last.memory (last.header.pointer+i)) :
+    let returned := readHeader frame result
+    returned=last.header ∧ returned.capacity≠2^64-1 ∧
+      (SignatureBuffer.mk returned payload).readback=parts.flatten := by
+  have same : readHeader frame result=last.header := by rw [readHeader,cap.decode,ptr.decode,len.decode]
+  obtain ⟨⟨_,lenBound,capBound,room⟩,_,_⟩ := steps.from_empty valid empty
+  dsimp only
+  rw [same]
+  refine ⟨rfl,by omega,?_⟩
+  rw [← steps.readback valid empty]
+  unfold SignatureBuffer.readback
+  apply List.map_congr_left
+  intro i hi
+  have inside : i<last.header.length := List.mem_range.mp hi
+  have exactAddress : (last.header.pointer+i)%2^64=last.header.pointer+i := Nat.mod_eq_of_lt (by omega)
+  simpa only [← BitVec.ofNat_add,BitVec.toNat_ofNat,exactAddress] using kept i inside
+
 end CacheopsRust.cache.parallelSign.AppleAllocator

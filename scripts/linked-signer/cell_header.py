@@ -6,6 +6,8 @@ from capstone.arm64_const import ARM64_OP_MEM, ARM64_OP_REG
 
 from image import require
 from output_append import append_writes
+from output_randomizer import track_word
+from output_return import check_return,result_pair_slot
 from output_source import check_wots_source
 from fors_output import check_fors_loop
 
@@ -59,7 +61,12 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
                 'caller changes its frame base on a path to cleanup')
     diverging = {addr for name,addr in image.symbols if name.endswith(
         (b'_4core5slice5index16slice_index_fail',b'_4core9panicking18panic_bounds_check'))}
-    output,signature_header,transitions = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy,edges,start,frame.address,diverging,{addr:name for name,addr in image.symbols},xmss_header)
+    from cell_drop import cleanup_sites
+    drop, = [addr for name,addr in image.symbols if name.endswith(b"___rust_dealloc")]
+    words = [int.from_bytes(code[p].bytes,"little") for p in code]
+    first_cleanup = cleanup_sites(start,words,drop)[0][0]
+    pair_slot = result_pair_slot(code,first_cleanup)
+    output,signature_header,transitions,pair_origins = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy,edges,start,frame.address,diverging,{addr:name for name,addr in image.symbols},xmss_header,pair_slot)
     check_fors_loop(project,code,paths,predecessors,transitions,width,fors_header)
     bulk, = [pc for pc,(_,_,reg) in transitions.items() if reg is not None]
     copy, = [pc for pc in paths if code[pc].mnemonic=='bl' and code[pc].operands[0].imm==memcpy]
@@ -112,6 +119,7 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
     seen = {}
     entered = set()
     future = set()
+    future |= reachable(first_cleanup-16,predecessors,installed)
     for root in transitions:
         future |= reachable(root,predecessors,installed)
     while pending:
@@ -124,6 +132,9 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
             if facts==seen[key]:
                 continue
         seen[key] = facts
+        if pc==first_cleanup-16:
+            require(valid,'returned signature has no initial append')
+            continue
         if pc in transitions:
             index,after,bulk_reg = transitions[pc]
             require(index==0 or valid,'signature append reachable before vector installation')
@@ -167,3 +178,9 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
                             new.add(dest)
         pending.extend((dest,valid,frozenset(new)) for dest in edges[pc])
     require(entered==set(transitions),'unreachable signature append transition')
+    for origin,locations in pair_origins.items():
+        carried = track_word(code,edges,predecessors,origin,frozenset(locations),fp_offset,
+                             {first_cleanup-16},diverging,8,stores=stores)
+        require(pair_slot in carried[first_cleanup-16],'lost address of returned signature pair')
+    check_return(project,code,edges,predecessors,start,frame.address,fp_offset,diverging,
+                 first_cleanup,signature_header,pair_slot)

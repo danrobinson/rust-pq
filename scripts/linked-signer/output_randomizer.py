@@ -40,7 +40,7 @@ def argument_locations(project,code,edges,predecessors,start,frame,fp_offset,roo
     return track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,8)
 
 
-def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,width,cut=None,zero_extended=False):
+def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,width,cut=None,zero_extended=False,stores=None):
     """Track the low width bytes of an arbitrary GPR or direct frame slot."""
     def full(reg):
         return 'x'+reg[1:] if reg.startswith('w') else reg
@@ -53,7 +53,7 @@ def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,w
             if pc not in live:
                 live.add(pc)
                 pending.append(pc)
-    facts = {entry:frozenset({initial})}
+    facts = {entry:initial if isinstance(initial,frozenset) else frozenset({initial})}
     pending = deque([entry])
     while pending:
         pc = pending.popleft()
@@ -93,6 +93,10 @@ def track_word(code,edges,predecessors,entry,initial,fp_offset,roots,diverging,w
                 elif (ins.mnemonic in ('ldr','ldur','ldp') and size>=width and address in old and gpr(name)):
                     new.add(full(name))
                 address += size
+        elif stores and pc in stores:
+            address,size = stores[pc]
+            new -= {offset for offset in new if isinstance(offset,int) and
+                    address<offset+width and offset<address+size}
         for dest in edges[pc]:
             if dest not in live or dest==cut:
                 continue
