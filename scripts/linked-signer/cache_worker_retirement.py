@@ -147,4 +147,12 @@ def verify(image,path,root):
     cert('calledInstalledJob',[(77,78)],83)
     cert('releasedSlotBeforeRetire',[(81,82)],83)
     cert('normalOrMarkedPanic',[(78,79),(127,128)],83)
+    # After an LDADDAL the next counter update (LDSET or LDADDAL)
+    # requires both another pending-slot observation and another job copy.
+    post = dict(edges)
+    post[start] = [pc+84*4]
+    for label,grants in [('newJobAfterRetire',[(77,78)]),
+                         ('newPendingAfterRetire',[(24,74),(31,74),(40,41),(52,68)])]:
+        cut = common['cut_graph'](post,{(pc+4*i,pc+4*j) for i,j in grants},[pc+83*4,pc+127*4])
+        src.append(common['certificate'](label,cut))
     subprocess.run(['lake','env','lean','--stdin'],cwd=root/'lean-hw',input='\n'.join(src),text=True,check=True)

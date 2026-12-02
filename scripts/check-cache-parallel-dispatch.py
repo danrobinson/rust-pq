@@ -469,7 +469,7 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheArmDispatchStack", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+    facade["run"](["lake", "build", "Parallel.CacheArmCompletionWord", "Parallel.CacheArmDispatchStack", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
                    "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
@@ -567,6 +567,9 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmReadback", [
         f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCompletionWord", [
+        f"ParallelCached.ArmCoherence.Numbering.{name}" for name in ("local_position", "completion_trace", "guard_readback", "guard_release_sequences")
     ])
     facade["audit_theorems"]("Parallel.CacheArmCoherence", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("number", "Numbering.rules", "Numbering.lse_source",

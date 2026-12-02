@@ -58,6 +58,10 @@ private theorem issued {n left count history} (h : Trace n left count history) (
       · exact .inl (.inr h)
     · exact .inr (List.mem_cons_of_mem _ hr)
 
+theorem Trace.pending_of_no_decrement (h : Trace n left count history) (w : Fin n)
+    (pending : .decrement w.val ∉ history) : w.val ∈ left :=
+  (issued h w w.isLt).resolve_right pending
+
 /-- A release decrement of `w` heads a release sequence whose tail is the
 last modification observed. Relaxed panic RMWs extend this sequence too. -/
 inductive ReleaseSequence (w : Nat) : List Modification → Prop
