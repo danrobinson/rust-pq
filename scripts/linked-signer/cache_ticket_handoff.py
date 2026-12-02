@@ -325,13 +325,13 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         # to the execution where the helper processes the entire queue.
         resume_caller(done.copy(),releases[0])
         if readback and publication is not None and not read_back:
+            ordered = {}
             for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
                 base,size = [integer(done,unsigned(done,cells+off)) for off in (8,16)]
                 group = sorted(samples[kind],key=lambda sample:sample.base)
                 require([row.base for row in group]==[base+j*(env.n+8) for j in range(size)],
                         f'helper ticket summaries missed or duplicated a physical {kind} cell')
-                if kind=='FORS':
-                    ordered = group
+                ordered[kind] = group
             effects = sorted((*samples['XMSS'],*samples['FORS']),key=lambda row:(row.ticket,row.ordinal))
             require({row.ticket for row in effects}==set(range(len(sorted_rows))),
                     'helper effects omitted a sorted ticket')

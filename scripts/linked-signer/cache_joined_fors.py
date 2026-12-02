@@ -113,7 +113,7 @@ def fors_appends(env,t,signer,length,alloc,shim,signature,capacity,randomizer_pt
             signature_bytes.update(offsets)
         else:
             require(original_sp<=addr and addr+size<=STACK,'signature prefix wrote outside its frame')
-    t.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
+    write_guard = t.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
     ids = None
     def read(st):
         addr = integer(st,st.inspect.mem_read_address)
@@ -133,7 +133,7 @@ def fors_appends(env,t,signer,length,alloc,shim,signature,capacity,randomizer_pt
         if ids is not None:
             ranges.append((ids,ids+4*len(recovery.digits)))
         require(any(lo<=addr and addr+size<=hi for lo,hi in ranges),'joined signer read outside live inputs')
-    t.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
+    read_guard = t.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
     head = None
     def copied():
         require(payload_reads==set(range(n)),'incomplete physical FORS payload read')
@@ -150,7 +150,12 @@ def fors_appends(env,t,signer,length,alloc,shim,signature,capacity,randomizer_pt
             recovery.check(t,signature+n,width-n,ids)
             out = integer(t,t.regs.x8)
             require(original_sp<=out and out+n<=STACK,'joined FORS recovery output outside signer frame')
-            return
+            root = blob('joined_recovered_fors_root',n)
+            t.memory.store(out,root,size=n,endness='Iend_BE')
+            return_call(t)
+            t.inspect.remove_breakpoint('mem_write',bp=write_guard)
+            t.inspect.remove_breakpoint('mem_read',bp=read_guard)
+            return t,root,ids
         if pc==recovery.decoder:
             require(ids is None and rows_read==len(samples),'misplaced joined FORS decoder')
             ids = signature+65536

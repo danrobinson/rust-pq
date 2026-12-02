@@ -2,6 +2,9 @@
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
 from cache_joined_fors import ForsRecovery,fors_appends
+from cache_joined_auth import auth_recovery
+from cache_joined_return import cached_auth,signature_return
+from cache_joined_wots import wots_append
 from cache_ticket_handoff import follow_claimed
 from wots_chains import (KEY,STACK,RESULT,agrees,angr,blob,c,integer,load,put,require,
                          return_call,unsigned,wrbytes)
@@ -43,6 +46,12 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     decoder = env.fun(b'4util7base_2b',b'6slhdsa')[0]
     par,sk,pk,r,dig,top,sub,layers,indices,queue = [KEY+0xd00000+65536*j for j in range(10)]
     s = env.blank(pc)
+    saved = {name:getattr(s.regs,name) for name in
+             (*(f'x{i}' for i in range(18,31)),*(f'd{i}' for i in range(8,16)))}
+    cache_root = blob('joined_penultimate_cache_root',n)
+    root_ptr = sub+((2<<hp)-2)*n
+    if hit:
+        wrbytes(s,root_ptr,cache_root)
     workers = blob('available_threads',8)
     s.add_constraints(c.UGE(workers,2))
     if cold:
@@ -53,6 +62,8 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     put(s,STACK,sub if hit else 0,8)
     put(s,STACK+8,(2<<hp)-1 if hit else 0,8)
     put(s,par,n,8)
+    secret_seed = blob('signing_secret_seed',n)
+    wrbytes(s,sk,secret_seed)
     randomizer = blob('signing_randomizer',n)
     wrbytes(s,r,randomizer)
     for i,v in enumerate(geometry):
@@ -111,12 +122,47 @@ def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
             leaf = tree[hp-1:0].zero_extend(32-hp)
             tree = c.LShR(tree,hp)
 
-    def readback(t,samples,seed,address):
+    def readback(t,arrays,seed,address):
+        samples = arrays['FORS']
         capacity = n*(1+k*(a+1)+d*(2*n+3+hp))
         recovery = (env.fun(f'4simd16fors_pk_from_sigKj{n:x}_EB8_'.encode(),family) if shake else
                     env.fun(f'4fors3arm11pk_from_sigKj{n:x}_EB6_'.encode(),b'6slhdsa'))[0]
         args = ForsRecovery(recovery,decoder if shake else None,par,dig,md,a,tuple(digits),seed,address)
-        fors_appends(env,t,pc,len(ws),alloc,shim,queue+4*65536,capacity,r,randomizer,samples,args)
+        signature = queue+4*65536
+        require(capacity<=65536,'signature overlaps temporary allocations')
+        resumed,root,ids = fors_appends(env,t,pc,len(ws),alloc,shim,signature,capacity,r,randomizer,samples,args)
+        tree = address.get_bytes(0,8).reversed
+        leaf = address.get_bytes(16,4).reversed
+        prefix = n*(1+len(samples))
+        def check_keys(st):
+            for ptr,value in ((sk,secret_seed),(seed,public_seed if shake else seed_context)):
+                data = st.memory.load(ptr,value.size()//8,endness='Iend_BE',inspect=False)
+                agrees(st,data,value,'joined layer changed its signing key or public seed context')
+
+        require(len(arrays['XMSS'])==active*hp,'wrong joined XMSS cell count')
+        parts = [randomizer,*(sample.digest for sample in samples)]
+        for j in range(d):
+            key_address = c.Concat(tree.reversed,c.BVV(j,32).reversed,c.BVV(0,32),leaf.reversed,c.BVV(0,64))
+            resumed,signed = wots_append(env,resumed,pc,len(ws),imports,shim,shake,root,sk,seed,key_address,
+                                         layers+j*40,signature,prefix,ids if j==0 else None,k,
+                                         root_ptr if hit and j==d-1 else None,check_keys)
+            parts.append(signed)
+            if j<active:
+                rows = arrays['XMSS'][j*hp:(j+1)*hp]
+                resumed,root = auth_recovery(env,resumed,pc,code,shake,j,root,seed,key_address,par,signature+prefix,
+                                             signed,rows,signature+3*65536,check_keys)
+                parts.extend(row.digest for row in rows)
+            else:
+                base = top if j==d-1 else sub
+                resumed,rows = cached_auth(env,resumed,pc,len(ws),base,leaf,hp,
+                                           signature+prefix+signed.size()//8,signature+3*65536)
+                parts.extend(rows)
+                root = cache_root
+            prefix += n*(2*n+3+hp)
+            leaf = tree[hp-1:0].zero_extend(32-hp)
+            tree = c.LShR(tree,hp)
+        allocations = {p:(end-p,4 if p==indices else 8) for p,end in spans}
+        signature_return(env,resumed,pc,len(ws),allocations,signature,capacity,parts,saved)
     spans = []
     def guard(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
