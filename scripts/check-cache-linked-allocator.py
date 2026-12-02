@@ -28,6 +28,8 @@ from cell_allocator import bounds_at_calls, check_call, project_for
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
+    from cache_worker_retirement import verify as check_retirement
+    check_retirement(image,snapshot,ROOT)
     from cache_pool_guard import verify as check_guard
     check_guard(image,ROOT)
     from cache_publication import verify as check_publication
@@ -39,6 +41,17 @@ def check_image(snapshot):
         changed = bytearray(image.data)
         changed[at:at+4] = replacement.to_bytes(4,'little')
         return Image(bytes(changed))
+
+    worker_pc,worker_words = image.function(b'4pool11worker_loop',b'6slhdsa')
+    # Substitute x23 (+1) for x28 (-2) at the retiring fetch-add.
+    changed = replace_word(worker_pc+83*4,(worker_words[83]&~(31<<16))|(23<<16))
+    try:
+        check_retirement(changed,snapshot,ROOT)
+    except ValueError as exc:
+        if 'incorrect helper instruction 83' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a changed helper retirement delta')
 
     def symbol(suffix):
         addr, = [addr for name, addr in image.symbols if name.endswith(suffix)]
