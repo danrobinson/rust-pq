@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Extract the cached fill workers after lifting their immutable captures into arguments."""
+import argparse
+import json
+import re
+import runpy
+import tempfile
+from pathlib import Path
+
+tools = runpy.run_path(str(Path(__file__).with_name("check-cache-endtoend.py")))
+mir = runpy.run_path(str(Path(__file__).parent / "parallel-proof/worker_mir.py"))
+arms = runpy.run_path(str(Path(__file__).parent / "parallel-proof/cached_worker_arms.py"))
+facade = tools["facade"]
+portable = ("i686-unknown-linux-gnu", "powerpc64-unknown-linux-gnu")
+targets = (*facade["TARGETS"], *facade["X86_HOSTS"][1:], *portable)
+
+# The Rust helper receives shared references for owned vectors and the atomic.
+# Existing references pass through; addresses and machine integers are Copy.
+inputs = (
+    ("next", "&AtomicUsize", "&"), ("jobs", "&Vec<Job>", "&"),
+    ("layers", "&Vec<(Adrs,u32)>", "&"), ("sk_seed", "&[u8;N]", ""),
+    ("seed", "&Seed<N>", ""), ("pk_seed", "&[u8;N]", ""),
+    ("xmss_slots", "&Vec<OnceLock<[u8;N]>>", "&"), ("fors_adrs", "Adrs", ""),
+    ("fors_slots", "&Vec<OnceLock<[u8;N]>>", "&"), ("fors_stride", "usize", ""),
+    ("p", "&Params", ""), ("fors_indices", "&Vec<u32>", "&"),
+)
+
+
+def lift_workers(crate):
+    path = crate / "src/cache.rs"
+    source = path.read_text()
+    start = "        let next = AtomicUsize::new(0);\n        let fill = || loop {"
+    end = "\n        };\n\n        crate::pool::execute(active_workers, true, &fill);"
+    for family in ("sha2", "shake"):
+        region = source.index(start, source.index("fn sign_parallel<const N:", source.index(f"mod {family}_ops")))
+        body_start = region + len(start)
+        stop = source.index(end, body_start)
+        body = source[body_start:stop]
+        if "let fill =" in body:
+            raise ValueError(f"ambiguous {family} worker boundary")
+        args = [(name, ty, ref) for name, ty, ref in inputs if re.search(r"\b" + name + r"\b", body)]
+        params = ", ".join(f"{n}: {ty}" for n, ty, _ in args)
+        call = ", ".join(ref + n for n, _, ref in args)
+        lifted = body.replace("&fors_indices,", "fors_indices,")
+        source = (source[:region] + "        let next = AtomicUsize::new(0);\n"
+                  f"        fn fill_worker<const N:usize>({params}) {{ loop {{" + lifted
+                  + "\n        }}\n        let fill = || fill_worker(" + call + ");"
+                  + end.split(";", 1)[1] + source[stop+len(end):])
+    path.write_text(source)
+
+
+def check_worker_proofs(scratch):
+    parser = facade["common"]
+    ns = "CacheopsRust"
+    funs = parser["body"](scratch / "Funs.lean", ns)
+    types = (scratch / "TypesExternal_Template.lean").read_text()
+    externals = (scratch / "FunsExternal_Template.lean").read_text()
+    code = ["import Aeneas", "open Aeneas Aeneas.Std Result ControlFlow Error",
+            "set_option linter.unusedVariables false", "noncomputable section", types[types.index("/--"):],
+            f"namespace {ns}", parser["body"](scratch / "Types.lean", ns), f"end {ns}",
+            externals[externals.index("open CacheopsRust"):], f"namespace {ns}"]
+    for item in parser["declarations"](funs):
+        if re.search(r"\bdef\s+cache\.\w+_ops\.sign_parallel\.(?:fill_worker\b|fill_worker_loop\w*|"
+                     r"closure_4\.Insts\.CoreOpsFunctionFnTupleTuple\.call\b)", item):
+            code.append(item)
+    for family in ("sha2", "shake"):
+        stem = f"cache.{family}_ops.sign_parallel"
+        signature = re.search(r"def " + re.escape(stem) + r"\.fill_worker\n(.*?) :\n  Result Unit\n", funs, re.S)[1]
+        names = re.findall(r"\(([a-z_]+) :", signature)
+        expected = [name for name, _, _ in inputs
+                    if name not in (("pk_seed", "fors_indices") if family == "sha2" else ("seed",))]
+        if names != expected:
+            raise ValueError(f"{family} worker argument order changed")
+        fetch = re.search(r"axiom (core\.sync\.atomic\.AtomicUsizeAlign\d+Usize\.fetch_add)\b", externals)[1]
+        step_signature = re.search(r"def " + re.escape(stem) + r"\.fill_worker_loop0.body\s+(.*?) :\n  Result", funs, re.S)[1]
+        step_args = " ".join(re.findall(r"\(([a-z_]+) :", step_signature))
+        step = re.search(r"def " + re.escape(stem) + r"\.fill_worker_loop0.body\s+(.*?)(?=\n/--)", funs, re.S)[1]
+        result, computation = step.split(":\n  Result ", 1)[1].split("  := do\n", 1)
+        # Split at the return of the atomic instruction. Lean verifies that
+        # reattaching the bind yields exactly the freshly translated iteration.
+        claim_source, suffix = computation.split("  let s := alloc.vec.Vec.deref jobs", 1)
+        if " ".join(claim_source.split()) != f"let id ← {fetch} next 1#usize core.sync.atomic.Ordering.Relaxed":
+            raise ValueError(f"{family} worker no longer starts by claiming one relaxed ticket")
+        templates = Path(__file__).parent / "cache-proof"
+        proof = (templates / "FillWorker.lean.in").read_text()
+        if family == "sha2":
+            proof += (templates / "FillForsNode.lean.in").read_text()
+        code.append(proof.format(stem=stem, signature=signature, step_signature=step_signature,
+                                 result=result.strip(), suffix=suffix.rstrip(), fetch=fetch, step_args=step_args,
+                                 captures=", ".join(names), arguments=" ".join(names),
+                                 xmss="xmss.xmss_node" if family == "sha2" else "cache.shake_ops.xmss_node",
+                                 seed="seed" if family == "sha2" else "pk_seed", state="()" if family == "sha2" else "p"))
+
+    code.append(f"end {ns}")
+    names = [f"{ns}.cache.{family}_ops.sign_parallel.{name}" for family in ("sha2", "shake")
+             for name in ("step_claim", "exhausted", "after_claim_exit", "iteration_exit", "xmss_write")]
+    names.append(f"{ns}.cache.sha2_ops.sign_parallel.fors_node_write")
+    external = [fetch, "std.sync.once_lock.OnceLock.set", "fors.fors_node", "fors.fors_sk_gen", "xmss.xmss_node",
+                "cache.shake_ops.xmss_node", "cache.shake_ops.fors_node_portable", "cache.shake_ops.fors_sk_gen",
+                "cache.shake_ops.simd.available", "cache.shake_ops.simd.fors_group_level",
+                "cache.shake_ops.simd.fors_group_secrets"]
+    arms["audit_proofs"](scratch / "WorkerReturns.lean", code, names, external, facade["run"], tools["LEAN"])
+
+
+def check_worker_operands(llbc, target):
+    """Check the lifted arms against the same capture operands as the original worker."""
+    data = json.loads(llbc.read_bytes())
+    if data["has_errors"]:
+        raise ValueError(f"Charon reported errors for {target}")
+    translated = data["translated"]
+    packed = target not in portable
+    for family in ("sha2", "shake"):
+        name = ["slhdsa", "cache", family + "_ops", "sign_parallel", "fill_worker"]
+        worker, = [f for f in translated["fun_decls"] if f and
+                   [p.get("Ident", [None])[0] for p in f["item_meta"]["name"]] == name]
+        locals_ = worker["body"]["Structured"]["locals"]
+        fields = ["next", "jobs", "layers", "sk_seed", "seed" if family == "sha2" else "pk_seed", "xmss_slots"]
+        if family == "sha2":
+            fields += ["fors_adrs", "fors_slots", "fors_stride", "p"]
+            variants = ("Xmss", "ForsNode", "ForsSmall")
+        else:
+            fields += (["p", "fors_indices"] if packed else ["fors_indices", "p"]) + ["fors_adrs", "fors_stride", "fors_slots"]
+            variants = ("Xmss", "ForsGroupLevel", "ForsGroupSmall")
+        args = {arg["index"]: ("field", "closure", fields.index(arg["name"]))
+                for arg in locals_["locals"][1:1 + locals_["arg_count"]]}
+        for variant in variants:
+            arms["check_arm"](translated, worker, family, variant, packed_enabled=packed,
+                              arguments=args)
+
+
+def capture_install(parent, worker):
+    """Resolve each constructed field to the caller local supplied to execute."""
+    fields = {int(i): n for n, i in re.findall(r"debug (\w+) => \(\*\(\(\*_1\)\.(\d+):", worker)}
+    block, = [lines for lines in mir["block_map"](parent).values()
+              if any("{closure@" in line and "next: " in line for line in lines)]
+    aliases = {}
+    bindings = {}
+    closure = None
+    for line in block[:-1]:
+        line = line.strip()
+        if ref := re.fullmatch(r"(_\d+) = &(_\d+);", line):
+            aliases[ref[1]] = ref[2]
+            continue
+        definition = re.fullmatch(r"(_\d+) = (\{closure@[^}]+\}) \{ (.+) \};", line)
+        if not definition or closure:
+            raise ValueError(f"unexpected worker capture construction: {line}")
+        closure = definition[1]
+        kind = definition[2]
+        for index, item in enumerate(definition[3].split(", ")):
+            name, mode, place = re.fullmatch(r"(\w+): (copy|move) (_\d+)", item).groups()
+            if mode == "move" and place in aliases:
+                mode, place = "shared", aliases[place]
+            if fields[index] != name or f"debug {name} => {place};" not in parent:
+                raise ValueError(f"worker capture {name} does not refer to its declared caller local")
+            bindings[name] = (mode, place)
+    if len(bindings) != len(fields) or closure is None:
+        raise ValueError("incomplete worker capture construction")
+    call = re.fullmatch(r"_\d+ = (?:pool::)?execute::<" + re.escape(kind) +
+                        r">\(copy (_\d+), const true, copy (_\d+)\) -> (.+);", block[-1].strip())
+    if not call or aliases.get(call[2]) != closure or f"debug active_workers => {call[1]};" not in parent:
+        raise ValueError("pool execute no longer receives the constructed fill closure and worker limit")
+    return bindings, call[1], call[3]
+
+
+def check_capture_call(wrapper, stem, names):
+    fields = dict(re.findall(r"debug (\w+) => \(\*\(\(\*_1\)\.(\d+):", wrapper))
+    by_index = {index: name for name, index in fields.items()}
+    origins = {}
+    blocks = mir["block_map"](wrapper)
+    if set(blocks) != {0, 1} or [s.strip() for s in blocks[1]] != ["return;"]:
+        raise ValueError(f"{stem} capture adapter control flow changed")
+    for line in blocks[0][:-1]:
+        dest, source = line.strip().removesuffix(";").split(" = ")
+        capture = re.fullmatch(r"(?:no_retag )?copy (.+)", source)
+        if capture and (field := mir["CAPTURE"].fullmatch(capture[1])):
+            origins[dest] = by_index[field[1]]
+        elif load := re.fullmatch(r"copy \(\*(_\d+)\)", source):
+            origins[dest] = origins[load[1]]
+        else:
+            raise ValueError(f"unexpected {stem} capture operation: {line}")
+    call = re.fullmatch(r"_0 = " + re.escape(stem) +
+                        r"::fill_worker::<N>\(([^()]*)\) -> \[return: bb1, unwind continue\];",
+                        blocks[0][-1].strip())
+    if not call:
+        raise ValueError(f"{stem} capture adapter no longer calls the lifted worker")
+    actual = [origins[re.fullmatch(r"(?:copy|move) (_\d+)", arg)[1]] for arg in call[1].split(", ")]
+    if actual != names:
+        raise ValueError(f"{stem} capture adapter supplied {actual}, expected {names}")
+
+
+def compare_mir(crate, target, scratch):
+    pair = []
+    for label, source in (("production", tools["ROOT"] / "rust"), ("lifted", crate)):
+        output = scratch / (label + ".mir")
+        facade["run"](["cargo", "+nightly-2026-09-17", "rustc", "--locked", "--lib", "--features",
+                       "parallel,platform-sha2", "--target-dir", scratch / label, "--target", target, "--", "--emit=mir=" + str(output)], source)
+        pair.append(output.read_text())
+    original, lifted = pair
+    code = ["import Parallel.WorkerMir", "open ParallelWorkerMir", "set_option maxRecDepth 16384"]
+    for family in ("sha2", "shake"):
+        stem = family + "_ops::sign_parallel"
+        wrapper = mir["function"](lifted, stem + "::{closure#4}")
+        helper = mir["function"](lifted, stem + "::fill_worker")
+        locals_ = dict(re.findall(r"^    debug (\w+) => (_\d+);", helper, re.MULTILINE))
+        arguments = re.findall(r"(_\d+): ", helper.split(") ->", 1)[0])
+        by_local = {v: k for k, v in locals_.items()}
+        check_capture_call(wrapper, stem, [by_local[v] for v in arguments])
+        source = mir["function"](original, stem + "::{closure#4}")
+        if capture_install(mir["function"](original, stem), source) != capture_install(mir["function"](lifted, stem), wrapper):
+            raise ValueError(f"{target} {family} capture origins or pool call successors changed after lifting")
+        left, left_calls = mir["normal_graph"](source, False, region="cached_fill")
+        right, right_calls = mir["normal_graph"](helper, True, region="cached_fill")
+        if left_calls or right_calls or left != right:
+            raise ValueError(f"{target} {family} compiled worker blocks differ after lifting")
+        code.append(mir["graph_witness"](left, right, family).removesuffix(f"#print axioms {family}_runs\n"))
+    # Both graphs share one literal dictionary per pair and the checked trace theorem.
+    audit = scratch / "WorkerGraphs.lean"
+    arms["audit_proofs"](audit, code, ["sha2_runs", "shake_runs"], [], facade["run"], tools["LEAN"])
+
+
+def check(crate, target, scratch):
+    scratch.mkdir()
+    compare_mir(crate, target, scratch)
+    llbc = scratch / "worker.llbc"
+    roots = [f"crate::cache::{family}_ops::sign_parallel" for family in ("sha2", "shake")]
+    facade["run"]([tools["CHARON"], "cargo", "--preset=aeneas", "--no-dedup-serialized-ast",
+                   *(arg for root in roots for arg in ("--start-from", root, "--include", root)),
+                   "--opaque", "crate", "--include", "crate::params::Params", "--dest-file", llbc,
+                   "--", "--locked", "--features", "parallel,platform-sha2", "--target", target], crate)
+    check_worker_operands(llbc, target)
+    facade["run"]([tools["AENEAS"], "-backend", "lean", "-abort-on-error", "-no-progress-bar", "-split-files",
+                   "-namespace", "CacheopsRust", "-dest", scratch, llbc], tools["ROOT"])
+    check_worker_proofs(scratch)
+    print(f"{target}: Lean checked both fill loops, their iteration exit conditions and exhausted-queue returns.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", action="append", choices=targets)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        crate = tools["copy_rust_crate"](root)
+        lift_workers(crate)
+        for target in args.target or targets:
+            check(crate, target, root / target)
+
+
+if __name__ == "__main__":
+    main()

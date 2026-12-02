@@ -1,0 +1,19 @@
+namespace {stem}
+
+theorem fors_node_write {step_signature} (id slot : Std.Usize) (height nodeIndex : Std.U32)
+    (cell : std.sync.once_lock.OnceLock (Array Std.U8 N))
+    (ticket : jobs.val[id.val]? = some (.ForsNode height nodeIndex slot))
+    (target : fors_slots.val[slot.val]? = some cell) :
+    afterClaim {step_args} id = (do
+      let node ← fors.fors_node sk_seed nodeIndex height seed fors_adrs
+      let stored ← std.sync.once_lock.OnceLock.set cell node
+      core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) stored (toStr "unique FORS slot")
+      ok (cont ())) := by
+  have lookup : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Job)
+      (alloc.vec.Vec.deref jobs) id = ok (some (.ForsNode height nodeIndex slot)) := by
+    simp [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, Slice.getElem?_Usize_eq,
+      alloc.vec.Vec.deref, Slice.from_val, ticket]
+  simp [afterClaim, lookup, alloc.vec.Vec.index_usize, alloc.vec.Vec.getElem?_Nat_eq,
+    target, Bind.bind, instMonadResult, Std.bind_assoc, bind_ok]
+
+end {stem}

@@ -145,11 +145,10 @@ def check_group_wrappers(target, scratch):
 
 
 def check_worker_guards(target, scratch):
-    """Translate the actual workers with their closure calls opaque.
+    """Translate the callers and closure methods with only the two fill bodies opaque.
 
     Aeneas cannot yet merge the nested loans in the worker closures. Only
-    replace their impl method bodies. Keep both entry bodies and their calls
-    intact, so that reaching a closure also requires passing the source guard.
+    abstract the failing Fn::call bodies after checking the worker arms in LLBC.
     """
     scratch.mkdir()
     roots = [f"crate::cache::{family}_ops::sign_parallel" for family in families]
@@ -192,14 +191,45 @@ def check_worker_guards(target, scratch):
                     worker_arms["check_arm"](data["translated"], function, family, constructor,
                                              packed_enabled=packed_target(target))
                 callbacks.append(names[2])
-            function["body"] = "Opaque"
+                function["body"] = "Opaque"
     if (entries != {"sha2_ops", "shake_ops"} or sorted(callbacks) != sorted(entries)
             or sorted(collections) != [(entry, i) for entry in sorted(entries) for i in (1, 2, 3)]):
         raise ValueError(f"missing cached worker bodies on {target}")
     artifact.write_text(json.dumps(data))
     run([endtoend["AENEAS"], "-backend", "lean", "-abort-on-error", "-no-progress-bar",
          "-split-files", "-namespace", "CacheopsRust", "-dest", scratch, artifact], endtoend["ROOT"])
+    check_closure_methods(scratch)
     check_extracted_workers(target, scratch)
+
+
+def check_closure_methods(scratch):
+    """Kernel-check equations on the fresh Aeneas methods, retaining their external calls."""
+    parser = facade["common"]
+    types = (scratch / "TypesExternal_Template.lean").read_text()
+    external = (scratch / "FunsExternal_Template.lean").read_text()
+    declarations = parser["declarations"](parser["body"](scratch / "Funs.lean", "CacheopsRust"))
+    code = ["import Aeneas", "open Aeneas Aeneas.Std Result ControlFlow Error",
+            "noncomputable section", types[types.index("/--"):],
+            "namespace CacheopsRust", parser["body"](scratch / "Types.lean", "CacheopsRust"),
+            "end CacheopsRust", "open CacheopsRust"]
+    for item in parser["declarations"](external[external.index("/--"):]):
+        if re.search(r"\baxiom\s+(?:std\.sync\.once_lock\.OnceLock\.new|"
+                     r"cache\.(?:sha2|shake)_ops\.sign_parallel\.closure_4\.Insts\.CoreOpsFunctionFnTupleTuple\.call)\b", item):
+            code.append(item)
+    code.append("namespace CacheopsRust")
+    for item in declarations:
+        name = re.search(r"\bdef\s+(cache\.\w+_ops\.sign_parallel\.closure[^\s]*)", item)
+        if name and (".closure_4." not in name[1] or name[1].endswith((".call_mut", ".call_once"))):
+            code.append(item)
+    template = (Path(__file__).parent / "cache-proof/ClosureMethods.lean.in").read_text()
+    code.extend(template.replace("FAMILY", family) for family in families)
+    code.append("end CacheopsRust")
+    names = [f"CacheopsRust.cache.{family}_ops.sign_parallel.{name}" for family in families for name in
+             ("compare_mut", "compare_once", "sort_less", "job_mut", "job_once", "collect_jobs", "xmss_slot_mut",
+              "xmss_slot_once", "fors_slot_mut", "fors_slot_once", "worker_mut", "worker_once")]
+    external = [f"cache.{family}_ops.sign_parallel.closure_4.Insts.CoreOpsFunctionFnTupleTuple.call"
+                for family in families] + ["std.sync.once_lock.OnceLock.new"]
+    worker_arms["audit_proofs"](scratch / "ClosureMethods.lean", code, names, external, facade["run"], lean)
 
 
 def check_collections(parent, signer, target):
@@ -545,12 +575,16 @@ if __name__ == "__main__":
     check_owned_extension()
     public = runpy.run_path(str(Path(__file__).with_name("check-cache-public.py")))
     keygen = runpy.run_path(str(Path(__file__).with_name("check-cache-keygen.py")))
+    fill = runpy.run_path(str(Path(__file__).with_name("check-cache-fill-workers.py")))
     targets = (*facade["TARGETS"], *extra_x86_hosts, *portable_hosts)
     with tempfile.TemporaryDirectory() as tmp:
+        crate = endtoend["copy_rust_crate"](Path(tmp))
+        fill["lift_workers"](crate)
         for target in targets:
             directory = Path(tmp) / target
             check(target, directory)
             check_worker_guards(target, directory / "guards")
+            fill["check"](crate, target, directory / "fill")
             if packed_target(target):
                 check_group_wrappers(target, directory / "groups")
             public["check"](target, directory / "public", features="parallel,platform-sha2")

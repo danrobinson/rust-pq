@@ -1,0 +1,81 @@
+namespace {stem}
+def afterClaim {step_signature} (id : Std.Usize) : Result {result} := do
+  let s := alloc.vec.Vec.deref jobs{suffix}
+
+theorem step_claim {step_signature} :
+    fill_worker_loop0.body {step_args} =
+    (do let id ← {fetch} next 1#usize core.sync.atomic.Ordering.Relaxed
+        afterClaim {step_args} id) := rfl
+
+theorem exhausted {signature} (id : Std.Usize)
+    (claim : {fetch} next 1#usize core.sync.atomic.Ordering.Relaxed = ok id)
+    (outside : jobs.val.length ≤ id.val) :
+    closure_4.Insts.CoreOpsFunctionFnTupleTuple.call ({captures}) () = ok () := by
+  change fill_worker {arguments} = ok ()
+  unfold fill_worker fill_worker_loop0
+  rw [Aeneas.Std.loop.eq_1]
+  simp only [fill_worker_loop0.body, claim, bind_ok]
+  have empty : (alloc.vec.Vec.deref jobs)[id]? = none := by
+    rw [Slice.getElem?_Usize_eq, alloc.vec.Vec.deref, Slice.from_val]
+    exact List.getElem?_eq_none outside
+  simp [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, empty]
+
+/-- The selected XMSS row supplies its address and leaf. The computed node
+    goes to the exact cell designated by the job, including any set failure. -/
+theorem xmss_write {step_signature} (id layer slot : Std.Usize) (height leaf : Std.U32)
+    (addr : address.Adrs) (cell : std.sync.once_lock.OnceLock (Array Std.U8 N))
+    (ticket : jobs.val[id.val]? = some (.Xmss layer height slot))
+    (row : layers.val[layer.val]? = some (addr, leaf))
+    (target : xmss_slots.val[slot.val]? = some cell) :
+    afterClaim {step_args} id = (do
+      let shifted ← leaf >>> height
+      let node ← {xmss} sk_seed (shifted ^^^ 1#u32) height {seed} addr
+      let stored ← std.sync.once_lock.OnceLock.set cell node
+      core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) stored (toStr "unique XMSS slot")
+      ok (cont {state})) := by
+  have lookup : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Job)
+      (alloc.vec.Vec.deref jobs) id = ok (some (.Xmss layer height slot)) := by
+    simp [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, Slice.getElem?_Usize_eq,
+      alloc.vec.Vec.deref, Slice.from_val, ticket]
+  simp [afterClaim, lookup, alloc.vec.Vec.index_usize, alloc.vec.Vec.getElem?_Nat_eq,
+    row, target, lift, Bind.bind, instMonadResult, Std.bind_assoc, bind_ok]
+
+/-- The return/continue flag of the evaluated iteration is determined by the
+    claimed index. Both sides retain every effect of evaluating that job. -/
+theorem after_claim_exit {step_signature} (id : Std.Usize) :
+    (do let step ← afterClaim {step_args} id
+        ok (match step with | .done _ => true | .cont _ => false)) =
+    (do let _ ← afterClaim {step_args} id
+        ok (decide (jobs.val.length ≤ id.val))) := by
+  have view : (alloc.vec.Vec.deref jobs)[id]? = jobs.val[id.val]? := by
+    rw [Slice.getElem?_Usize_eq, alloc.vec.Vec.deref, Slice.from_val]
+  simp only [afterClaim, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    core.slice.index.Usize.get, view, bind_ok]
+  cases h : jobs.val[id.val]? with
+  | none =>
+    have outside := List.getElem?_eq_none_iff.mp h
+    simp [outside]
+  | some j =>
+    have inside := (List.getElem?_eq_some_iff.mp h).1
+    have live : ¬ jobs.val.length ≤ id.val := by omega
+    simp only [live, decide_false]
+    cases j <;> simp only [Bind.bind, instMonadResult, Std.bind_assoc, bind_ok]
+    all_goals
+      apply congrArg
+      funext x
+      cases x <;> simp [Bind.bind, instMonadResult, Std.bind_assoc, bind_ok]
+
+/-- One complete iteration observes the real fetch and performs all the
+    effects of its selected job before reporting its control-flow flag. -/
+theorem iteration_exit {step_signature} :
+    (do let step ← fill_worker_loop0.body {step_args}
+        ok (match step with | .done _ => true | .cont _ => false)) =
+    (do let id ← {fetch} next 1#usize core.sync.atomic.Ordering.Relaxed
+        let _ ← afterClaim {step_args} id
+        ok (decide (jobs.val.length ≤ id.val))) := by
+  rw [step_claim]
+  simp only [Bind.bind, instMonadResult, Std.bind_assoc]
+  apply congrArg
+  funext id
+  exact after_claim_exit {step_args} id
+end {stem}

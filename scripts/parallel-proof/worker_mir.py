@@ -113,6 +113,16 @@ def normal_graph(body, helper, region="dispatch"):
             define[1] + " { " + ", ".join(sorted(fields)) + " };",
             *lines[idx + 1 :],
         ]
+    elif region == "cached_fill":
+        entry = 0
+        # Model propagation to the caller as an explicit terminal block.
+        # Fail closed if a future body gains local unwind cleanup.
+        if re.search(r"^    bb\d+ \(cleanup\):", body, re.MULTILINE):
+            raise ValueError("cached worker now has a cleanup block")
+        resume = max(blocks) + 1
+        for lines in blocks.values():
+            lines[-1] = lines[-1].replace(", unwind continue]", f", unwind: bb{resume}]")
+        blocks[resume] = ["resume;"]
     elif region == "dispatch":
         entry = select(lambda text: "WorkKind));" in text and "switchInt" in text)
         boundary = (
@@ -309,7 +319,7 @@ def normal_graph(body, helper, region="dispatch"):
     captures = {
         i: n for n, i in re.findall(r"debug (\w+) => \(\*\(\(\*_1\)\.(\d+):", body)
     }
-    if not helper and region not in ("controller", "wait", "caller"):
+    if not helper and region not in ("controller", "wait", "caller", "cached_fill"):
         blocks[boundary] = ["return;"]
 
     def skip(k):
@@ -328,9 +338,10 @@ def normal_graph(body, helper, region="dispatch"):
     nexts = []
     for k in reachable:
         lines = [v.strip() for v in blocks[k]]
-        lines[-1] = re.sub(
-            r", unwind(?:: bb\d+| continue| unreachable)\]", "]", lines[-1]
-        )
+        if region != "cached_fill":
+            lines[-1] = re.sub(
+                r", unwind(?:: bb\d+| continue| unreachable)\]", "]", lines[-1]
+            )
         dests = [skip(int(b)) for b in BLOCK.findall(lines[-1])]
         for d in dests:
             if d not in reachable:
@@ -361,7 +372,8 @@ def normal_graph(body, helper, region="dispatch"):
                 if count[m[1]] != 1:
                     raise ValueError("nonunique capture temporary")
                 name = captures[cap[1]]
-                args[m[1]] = ("&" if name in BY_VALUE else "") + "$" + name
+                by_value = name in BY_VALUE or (region == "cached_fill" and name == "fors_adrs")
+                args[m[1]] = ("&" if by_value else "") + "$" + name
                 continue
             line = line.replace(
                 "shake::slh::parallel::sign::PHASE", "shake::slh::parallel::PHASE"
