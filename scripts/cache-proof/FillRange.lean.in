@@ -5,6 +5,23 @@ def actions {H T A : Type} (one : T → Program H Unit) (finish : A) : List T �
   | [] => pure finish
   | first::rest => one first >>= fun _ => actions one finish rest
 
+theorem bind_unit {H : Type} (op : Program H Unit) : ITree.bind op (fun _ => ITree.ret ()) = op := by
+  have ident : (fun _ : Unit => (pure () : Program H Unit)) = pure := by funext u; cases u; rfl
+  change (op >>= fun _ => pure ()) = op
+  rw [ident,bind_pure]
+
+theorem actions_finish {H T A : Type} (one : T → Program H Unit) (finish : A) (xs : List T) :
+    actions one finish xs = (actions one () xs >>= fun _ => pure finish) := by
+  induction xs with
+  | nil => simp [actions,Bind.bind,itree_ret_bind]
+  | cons x xs ih => simp [actions,ih,bind_assoc]
+
+theorem actions_map {H T V A : Type} (one : V → Program H Unit) (finish : A) (f : T → V) (xs : List T) :
+    actions one finish (xs.map f) = actions (one ∘ f) finish xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [actions,ih]
+
 theorem actions_congr {H T A : Type} {a b : T → Program H Unit} (finish : A) (xs : List T)
     (same : ∀ i ∈ xs, a i = b i) : actions a finish xs = actions b finish xs := by
   induction xs with

@@ -1,0 +1,105 @@
+open CacheopsRust.cache.parallelSign slhdsa slhdsa.ShakeBatch ParallelWorkerInterleave Aeneas.Data.Coinductive
+open WorkerSource.cache.sha2_ops.sign_parallel.Effects (heapCell heapPut HeapTable Writes)
+
+theorem packed_level_claim_fips {N : Usize} (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk seed : Array U8 N) (a : CacheopsRust.address.Adrs) (md : Slice U8) (digits : alloc.vec.Vec U32)
+    (count : digits.length=p.k.val)
+    (decode : ∀ t<p.k.val, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!)
+    (first active : Usize) (positive : 0<active.val) (width : active.val≤(@WIDTH@).val)
+    (size : first.val+active.val≤p.k.val) (height : U32) (below : height.val<p.a.val)
+    (permutes : PermutationCorrect) (enabled : kernel.available N = ok true)
+    (stride : Usize) (strideEq : stride.val=p.a.val+1) (cells xmss : HeapTable N) (offset : Nat)
+    (target : ∀ i < active.val, cells.val[(first.val+i)*stride.val+1+height.val]? =
+      some (heapCell (offset+((first.val+i)*stride.val+1+height.val))))
+    (next : CounterRef (CachePoolHeap N)) (h : CachePoolHeap N) (jobs : alloc.vec.Vec Job)
+    (layers : Layers) (left right : List (Program (CachePoolHeap N) Unit))
+    (job : jobs.val[(next.read h).val]? = some (.ForsGroupLevel first active height)) :
+    let worker := program.fill_worker concurrentFillOps next jobs layers sk seed xmss a cells stride p digits
+    let rows := ParallelCached.forsRows (Shake.params (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.val) (adrsS (toSlhAdrs a))
+    ∃ writes : Writes N, writes.map (fun w => (w.1,bytes w.2.val)) =
+        (List.range active.val).map (fun i => let slot := (first.val+i)*stride.val+1+height.val; (slot,rows[slot]!)) ∧
+      Step h (left ++ worker :: right) (next.write ((next.read h).wrapping_add 1#usize) h)
+        (left ++ (do WorkerRanges.actions (heapPut offset (toStr "unique FORS slot")) () writes
+                     worker) :: right) := by
+  intro worker rows
+  obtain ⟨vals,computed,writes,values,run⟩ := level_column_fips p pn sk seed a md (alloc.vec.Vec.deref digits)
+    (by simpa [alloc.vec.Vec.deref,Slice.from_val] using count)
+    (by simpa [alloc.vec.Vec.deref,Slice.from_val] using decode)
+    first active positive width size height below permutes stride strideEq cells offset target
+  refine ⟨writes,values,?_⟩
+  rw [←run]
+  unfold worker program.fill_worker program.fill_worker_loop0
+  change Step _ (_ ++ runLoop _ _ :: _) _ _
+  rw [runLoop_unfold]
+  simp only [program.fill_worker_loop0.body,bind_assoc]
+  apply schedule_fetch_result
+  have lookup : (alloc.vec.Vec.deref jobs)[next.read h]? = some (.ForsGroupLevel first active height) := by
+    rwa [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val]
+  simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,cache.shake_ops.simd.available,
+    enabled,computed,program.fill_worker_loop0.body,concurrentFillOps,Bind.bind,WorkerRanges.reassoc,itree_ret_bind]
+
+theorem packed_small_claim_fips {N : Usize} (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk seed : Array U8 N) (a : CacheopsRust.address.Adrs) (md : Slice U8) (digits : alloc.vec.Vec U32)
+    (count : digits.length=p.k.val)
+    (decode : ∀ t<p.k.val, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!)
+    (first active : Usize) (positive : 0<active.val) (width : active.val≤(@WIDTH@).val)
+    (size : first.val+active.val≤p.k.val) (stop : U32) (limit : stop.val≤p.a.val)
+    (permutes : PermutationCorrect) (enabled : kernel.available N = ok true)
+    (stride : Usize) (strideEq : stride.val=p.a.val+1) (cells xmss : HeapTable N) (offset : Nat)
+    (target : ∀ i < active.val, ∀ col ≤ stop.val, cells.val[(first.val+i)*stride.val+col]? =
+      some (heapCell (offset+((first.val+i)*stride.val+col))))
+    (next : CounterRef (CachePoolHeap N)) (h : CachePoolHeap N) (jobs : alloc.vec.Vec Job)
+    (layers : Layers) (left right : List (Program (CachePoolHeap N) Unit))
+    (job : jobs.val[(next.read h).val]? = some (.ForsGroupSmall first active stop)) :
+    let worker := program.fill_worker concurrentFillOps next jobs layers sk seed xmss a cells stride p digits
+    let rows := ParallelCached.forsRows (Shake.params (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.val) (adrsS (toSlhAdrs a))
+    let column := fun c => (List.range active.val).map (fun i => let slot := (first.val+i)*stride.val+c; (slot,rows[slot]!))
+    ∃ secrets : Writes N, ∃ auth : List (Writes N),
+      secrets.map (fun w => (w.1,bytes w.2.val)) = column 0 ∧
+      auth.map (List.map (fun w => (w.1,bytes w.2.val))) = (List.range stop.val).map (fun j => column (1+j)) ∧
+      Step h (left ++ worker :: right) (next.write ((next.read h).wrapping_add 1#usize) h)
+        (left ++ (do WorkerRanges.actions (heapPut offset (toStr "unique FORS sk slot")) () secrets
+                     WorkerRanges.actions (WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) ()) () auth
+                     worker) :: right) := by
+  intro worker rows column
+  have num : (alloc.vec.Vec.deref digits).length = p.k.val := by simpa [alloc.vec.Vec.deref,Slice.from_val] using count
+  have decoded : ∀ i<p.k.val, (alloc.vec.Vec.deref digits).val[i]!.val =
+      (Spec.base2b (bytes md.val) p.a.val p.k.val)[i]! := by simpa [alloc.vec.Vec.deref,Slice.from_val] using decode
+  obtain ⟨secs,secretCall,secrets,secretValues,secretRun⟩ := secret_column_fips p pn sk seed a md _ num decoded
+    first active positive width size permutes stride strideEq cells offset
+    (by intro i live; simpa using target i live 0 (Nat.zero_le _))
+  obtain ⟨heights,order,outer⟩ := fill_worker_loop0_loop3_sequence sk seed a cells stride p digits first active ⟨0#u32,stop⟩
+  have indices : heights.map UScalar.val = List.range stop.val := by simpa [List.range'_eq_map_range] using order
+  let checked : Writes N → Program (CachePoolHeap N) Unit := WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) ()
+  obtain ⟨auth,values,action⟩ := WorkerSource.cache.sha2_ops.sign_parallel.Effects.collect_actions
+    (fill_worker_loop0_loop3_action concurrentFillOps sk seed a cells stride p digits first active) checked
+    (List.map (fun w : Nat × Array U8 N => (w.1,bytes w.2.val))) (fun j : U32 => column (1+j.val))
+    heights (by
+      intro j inside
+      have below := List.mem_range.mp (indices ▸ List.mem_map_of_mem (f := UScalar.val) inside)
+      obtain ⟨vals,call,writes,spec,run⟩ := small_auth_column_fips p pn sk seed a md _ num decoded
+        first active positive width size j (below.trans_le limit) permutes stride strideEq cells offset
+        (by intro i live; simpa [Nat.add_assoc] using target i live (1+j.val) (by omega))
+      refine ⟨writes,by simpa [column,rows,Nat.add_assoc] using spec,?_⟩
+      have discard (op : Program (CachePoolHeap N) Unit) : (op >>= fun _ => pure ()) = op := by
+        have ident : (fun _ : Unit => (pure () : Program (CachePoolHeap N) Unit)) = pure := by
+          funext u; cases u; rfl
+        rw [ident,bind_pure]
+      rw [←show program.fill_worker_loop0_loop3_loop0 concurrentFillOps ⟨0#usize,active⟩ cells stride first j vals =
+        checked writes from run]
+      simp only [fill_worker_loop0_loop3_action,call,lifted_ok,pure_bind,discard])
+  refine ⟨secrets,auth,by simpa [column,rows] using secretValues,?_,?_⟩
+  · rw [values,←indices,List.map_map]; rfl
+  · rw [←secretRun,←show program.fill_worker_loop0_loop3 concurrentFillOps ⟨0#u32,stop⟩
+      sk seed a cells stride p digits first active = WorkerRanges.actions checked () auth from outer.trans action]
+    unfold worker program.fill_worker program.fill_worker_loop0
+    change Step _ (_ ++ runLoop _ _ :: _) _ _
+    rw [runLoop_unfold]
+    simp only [program.fill_worker_loop0.body,bind_assoc]
+    apply schedule_fetch_result
+    have lookup : (alloc.vec.Vec.deref jobs)[next.read h]? = some (.ForsGroupSmall first active stop) := by
+      rwa [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val]
+    simp [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,cache.shake_ops.simd.available,
+      enabled,secretCall,program.fill_worker_loop0.body,concurrentFillOps,Bind.bind,WorkerRanges.reassoc,itree_ret_bind]

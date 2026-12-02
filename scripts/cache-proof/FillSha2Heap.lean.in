@@ -18,7 +18,7 @@ def callback (jobs : alloc.vec.Vec Job) (layers : Layers) (sk : Array U8 N) (see
     (xmss : HeapTable N) (a : address.Adrs) (cells : HeapTable N) (stride : Usize) (p : params.Params) :=
   program.fill_worker concurrentFillOps counterRef jobs layers sk seed xmss a cells stride p
 
-private theorem claim_counter (h : CachePoolHeap N) (room : h.counter+1 < 2^System.Platform.numBits) :
+theorem claim_counter (h : CachePoolHeap N) (room : h.counter+1 < 2^System.Platform.numBits) :
     (counterRef.read h).val = h.counter ∧
     counterRef.write ((counterRef.read h).wrapping_add 1#usize) h = {h with counter := h.counter+1} := by
   have read : (counterRef.read h).val = h.counter := slhdsa.RawFors.word_eq _ (by
@@ -86,7 +86,7 @@ theorem small_heap_node (p : params.Params) (pn : PN (toSlhParams p) N) (md : Sl
   rw [factor,calcNode]
   simp [pos,alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq,target,Bind.bind,itree_ret_bind]
 
-private theorem collect_actions {H T V B : Type} (one : T → Program H Unit) (put : V → Program H Unit)
+theorem collect_actions {H T V B : Type} (one : T → Program H Unit) (put : V → Program H Unit)
     (view : V → B) (wanted : T → B) (xs : List T)
     (each : ∀ i ∈ xs, ∃ v, view v = wanted i ∧ one i = put v) :
     ∃ vs, vs.map view = xs.map wanted ∧ WorkerRanges.actions one () xs = WorkerRanges.actions put () vs := by
@@ -192,7 +192,7 @@ theorem small_job_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss c
       Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using before
 
 unseal Result in
-private theorem split_bind {A B : Type} {m : Result A} {f : A → Result B} {y : B}
+theorem split_bind {A B : Type} {m : Result A} {f : A → Result B} {y : B}
     (ran : Aeneas.Std.bind m f = ok y) : ∃ x, m = ok x ∧ f x = ok y := by
   cases m with
   | ret x => exact ⟨x,rfl,by simpa only [bind_ok] using ran⟩

@@ -1,0 +1,6 @@
+class PackedKernel where
+  available : Usize → Result Bool
+  permute : slhdsa.ShakeBatch.Matrix @WIDTH@ → Result (slhdsa.ShakeBatch.Matrix @WIDTH@)
+
+variable [kernel : PackedKernel]
+local instance : slhdsa.ShakeBatch.Machine := ⟨@WIDTH@, kernel.permute⟩

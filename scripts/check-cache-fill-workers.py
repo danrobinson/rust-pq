@@ -49,8 +49,69 @@ def lift_workers(crate):
     path.write_text(source)
 
 
-def check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch):
-    """Interpret the extracted post-claim computation with the verified SHA-2 nodes."""
+def bind_externals(externals, bindings):
+    definitions = []
+    for name, implementation in bindings.items():
+        signature = re.search(r"^axiom " + re.escape(name) + r"\s(.*?)(?=\n\n)", externals, re.M | re.S)[1]
+        definitions.append(f"abbrev {name} {signature} := {implementation}")
+    return definitions
+
+
+def shake_publications(funs, types, externals, fetch, templates):
+    stem = "cache.shake_ops.sign_parallel"
+    packed = re.search(r"^axiom cache.shake_ops.simd.fors_group_level\b[^/]*?Array\s+\(Array\s+Std\.U8 N\) (\d+#usize)",
+                       externals, re.M | re.S)
+    code = []
+    bindings = {
+        "cache.shake_ops.xmss_node": "@CacheopsRust.cache.shake_ops.xmss_node N",
+        "cache.shake_ops.fors_sk_gen": "fun sk seed a i => slhdsa.shake.fors.fors_sk_gen sk seed (toSlhAdrs a) i",
+        "cache.shake_ops.fors_node_portable": "fun sk i h seed a => slhdsa.shake.fors.fors_node sk i h seed (toSlhAdrs a)",
+    }
+    if packed:
+        code.append((templates / "FillShakeMachine.lean.in").read_text().replace("@WIDTH@", packed[1]))
+        bindings.update({"cache.shake_ops.simd.available": "kernel.available N",
+                         "cache.shake_ops.simd.fors_group_level": "@cache.parallelSign.shakePlan.groupLevel _ N",
+                         "cache.shake_ops.simd.fors_group_secrets": "@cache.parallelSign.shakePlan.groupSecrets _ N"})
+    code.extend(bind_externals(externals, bindings))
+    code.append(re.search(r"inductive " + re.escape(stem) + r"\.Job where.*?(?=\n/--)", types, re.S)[0])
+    code.extend(re.findall(r"^def " + re.escape(stem) + r"\.fill_worker(?:_loop\d+)*(?:\.body)?\s.*?(?=\n/--)",
+                           funs, re.M | re.S))
+    code.extend(fill_effects(funs, stem, fetch, templates))
+    code.append(f"namespace {stem}.Effects")
+    if packed:
+        for kind, auth, loop, primitive, values, message in (
+            ("level_column", True, "0", "fors_group_level", "group_level_values", "unique FORS slot"),
+            ("secret_column", False, "2", "fors_group_secrets", "group_secrets_values", "unique FORS sk slot"),
+            ("small_auth_column", True, "3_loop0", "fors_group_level", "group_level_values", "unique FORS small slot"),
+        ):
+            proof = (templates / "FillShakeColumns.lean.in").read_text()
+            fields = {"KIND": kind, "WIDTH": packed[1], "LOOP": "fill_worker_loop0_loop" + loop, "PRIMITIVE": primitive,
+                      "VALUES": values, "MESSAGE": message, "HEIGHT": "(height : U32) (below : height.val<p.a.val)" if auth else "",
+                      "COL": "+1+height.val" if auth else "", "ARG": "height" if auth else "",
+                      "HEIGHTPROOF": "height below" if auth else ""}
+            for key, value in fields.items():
+                proof = proof.replace("@" + key + "@", value)
+            code.append(proof)
+        code.append((templates / "FillShakeGroup.lean.in").read_text().replace("@WIDTH@", packed[1]))
+    scalar = (templates / "FillShakeScalar.lean.in").read_text()
+    scalar = scalar.replace("@SCALAR@", "(scalar : kernel.available N = ok false)" if packed else "")
+    scalar = scalar.replace("@DECISION@", "cache.shake_ops.simd.available,scalar," if packed else "")
+    small = "fill_worker_loop0_loop" + ("4" if packed else "1")
+    scalar = scalar.replace("@SMALL@", small).replace("@INNER@", small + "_loop0")
+    code.append(scalar.replace("@LEVEL@", "fill_worker_loop0_loop" + ("1" if packed else "0")))
+    code.append(f"end {stem}.Effects")
+    names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
+        "complete_extraction", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
+        "scalar_small_lane_fips", "scalar_small_claim_fips",
+    )]
+    if packed:
+        names.extend(f"WorkerSource.{stem}.Effects.{kind}_fips" for kind in
+                     ("level_column", "secret_column", "small_auth_column", "packed_level_claim", "packed_small_claim"))
+    return code, names
+
+
+def check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch):
+    """Check both concrete workers using the same shared heap and verified hash functions."""
     templates = Path(__file__).parent / "cache-proof"
     code = [(templates / "FillSha2Bindings.lean.in").read_text()]
     bindings = {
@@ -59,9 +120,7 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
         "fors.fors_sk_gen": "fun sk seed a i => slhdsa.fors.fors_sk_gen sk (toSlhSeed seed) (toSlhAdrs a) i",
         "xmss.xmss_node": "fun sk i h seed a => slhdsa.xmss.xmss_node sk i h (toSlhSeed seed) (toSlhAdrs a)",
     }
-    for name, implementation in bindings.items():
-        signature = re.search(r"^axiom " + re.escape(name) + r"\s(.*?)(?=\n\n)", externals, re.M | re.S)[1]
-        code.append(f"abbrev {name} {signature} := {implementation}")
+    code.extend(bind_externals(externals, bindings))
     types = (scratch / "Types.lean").read_text()
     ordering = re.search(r"inductive core\.sync\.atomic\.Ordering where.*?(?=\n/--)", types, re.S)[0]
     align = re.search(r"private\.(Align\d+)", step_signature)[1]
@@ -83,13 +142,15 @@ def check_sha2_publications(scratch, funs, externals, stem, step_signature, resu
     code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
                  f"end {stem}", (templates / "FillRange.lean.in").read_text(),
                  *fill_effects(funs, stem, fetch, templates), f"namespace {stem}.Effects",
-                 (templates / "FillSha2Heap.lean.in").read_text(), f"end {stem}.Effects", "end WorkerSource"])
+                 (templates / "FillSha2Heap.lean.in").read_text(), f"end {stem}.Effects"])
+    shake_code, shake_names = shake_publications(funs, types, externals, fetch, templates)
+    code.extend([*shake_code, "end WorkerSource"])
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
         "Effects.xmss_heap_fips", "Effects.small_heap_fips",
     )]
-    arms["audit_proofs"](scratch / "WorkerSha2Writes.lean", code, names, [], facade["run"], tools["LEAN"])
+    arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 
 
 def range_sequence(name, params, body, loop_params, cell, templates):
@@ -211,7 +272,7 @@ def check_worker_proofs(scratch):
         proof = (templates / "FillWorker.lean.in").read_text()
         if family == "sha2":
             proof += (templates / "FillForsNode.lean.in").read_text()
-            check_sha2_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch)
+            check_worker_publications(scratch, funs, externals, stem, step_signature, result, suffix, fetch)
         code.append(proof.format(stem=stem, signature=signature, step_signature=step_signature,
                                  result=result.strip(), suffix=suffix.rstrip(), fetch=fetch, step_args=step_args,
                                  captures=", ".join(names), arguments=" ".join(names),
