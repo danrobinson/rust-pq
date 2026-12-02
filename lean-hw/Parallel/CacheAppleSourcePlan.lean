@@ -366,5 +366,45 @@ theorem source_chained_return {N : Usize} {computed : Result (TypedPlan N)}
     (flat ▸ calls.initialRoot) calls.signs calls.append calls.nextRoot
   exact (SignatureBuffer.returned_bytes stored result frame payload cap ptr len kept).2.2
 
+/-- Compose the generated cache root, physical signing execution, returned
+    vector and verifier. Signature equality follows from the observed calls. -/
+theorem generated_source_round_trip {N : Usize} {computed : Result (TypedPlan N)}
+    (p : Spec.Params) (valid : p.Valid) (seed prf pub : Spec.Bytes)
+    (hs : seed.length=p.n) (hr : prf.length=p.n) (hp : pub.length=p.n)
+    (nodes : List Spec.Bytes)
+    (tree : slhdsa.cache.endtoend.SpecTreeOk p seed pub {Spec.Adrs.zero with layer := p.d-1} nodes)
+    (view : TreeView p.n nodes) (message context randomness : Spec.Bytes) (short : context.length≤255)
+    (hit : Option (List Spec.Bytes)) (reported : Usize) (positive : 0<reported.val) :
+    let lastNode := BitVec.ofNat 64 view.base + BitVec.ofNat 64 nodes.length*BitVec.ofNat 64 p.n -
+      BitVec.ofNat 64 p.n
+    let root := (List.range p.n).map fun k => view.memory ((lastNode+BitVec.ofNat 64 k).toNat)
+    let key := seed++prf++pub++root
+    let publicKey := pub++root
+    let input := signInputs p (Spec.withContext message context) key randomness
+    let sk := Spec.block p key 0
+    let pk := Spec.block p key 2
+    let active := activeLayers p hit
+    let total := p.k*(1+p.a)
+    ∀ raw : Execution computed pool limit (active*p.hp) total,
+      (computed ⦃ jobs => SourcePlan jobs (active*p.hp+total)
+        (desired p input.md sk pk input.address input.tree input.leaf hit) ⦄) →
+      limit=requestedWorkers reported raw.jobs.length → raw.allocations.bits=64 → 0<N.val →
+      ∀ calls : LayerCalls p input sk pk active raw.out,
+      let last := calls.state p.d
+      ∀ (result : Nat) (frame : Nat → UInt8) (payload : Nat → BitVec 8),
+      WordStored frame result last.header.capacity → WordStored frame (result+8) last.header.pointer →
+      WordStored frame (result+16) last.header.length →
+      (∀ i<last.header.length, payload (last.header.pointer+i)=last.memory (last.header.pointer+i)) →
+      let signature := (SignatureBuffer.mk (readHeader frame result) payload).readback
+      (key,publicKey)=Spec.slhKeygenInternal p seed prf pub ∧
+        signature=Spec.slhSignInternal p (Spec.withContext message context) key randomness ∧
+        Spec.slhVerify p message signature context publicKey=true := by
+  intro lastNode root key publicKey input sk pk active total raw plan selected apple width calls last
+    result frame payload cap ptr len kept signature
+  have signed := source_chained_return p valid (Spec.withContext message context) key randomness hit reported
+    positive raw plan selected apple width calls result frame payload cap ptr len kept
+  obtain ⟨generated,accepts⟩ := generated_cache_round_trip p valid seed prf pub hs hr hp nodes tree view
+  exact ⟨generated,signed,accepts message context randomness signature short signed⟩
+
 end AppleAllocator
 end CacheopsRust.cache.parallelSign
