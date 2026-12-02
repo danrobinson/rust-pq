@@ -19,6 +19,8 @@ from pure_sign import import_address
 from reject import branch, word
 sys.path.insert(0, str(ROOT / 'scripts/linked-signer'))
 from cell_drop import check_drop, check_installed_pointer, cleanup_sites
+from cell_init import check_init
+from cell_header import check_frame_writes
 from cell_allocator import bounds_at_calls, check_call, project_for
 
 
@@ -88,10 +90,28 @@ example (s : State) (start : s.pc={drop}) :
                         raise ValueError('cell allocator accepted a changed Rust alignment')
             for allocation,cleanup in zip(reversed(sites),cleanup_sites(start, words, drop),strict=True):
                 check_installed_pointer(start, words, allocation, cleanup[3])
+                installed = check_init(project, image, allocation, width, cleanup[3])
+                check_frame_writes(image, start, 4*len(words), installed, cleanup[0], cleanup[3])
+                if not found and allocation==sites[0]:
+                    # Move the third bulk flag store eight bytes beyond its cell flag.
+                    store, = [at for at in range(allocation+4,allocation+200,4)
+                              if word(image,at)==0xf900014b]
+                    text, _, offset = image.sections[b'__text']
+                    at = offset+store-text
+                    changed = bytearray(image.data)
+                    changed[at:at+4] = (0xf900054b).to_bytes(4,'little')
+                    mutant = Image(bytes(changed))
+                    try:
+                        check_init(project_for(mutant),mutant,allocation,width,cleanup[3])
+                    except ValueError as exc:
+                        if 'initializer stored the wrong flag or address' not in str(exc):
+                            raise
+                    else:
+                        raise ValueError('cell initializer accepted a displaced flag store')
                 check_drop(project, image, cleanup, width, drop, free)
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
-    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations and cleanups in six cached callers')
+    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations, initializer loops and cleanups in six cached callers')
 
 
 def main():
@@ -108,7 +128,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleCellDrop'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleCellDrop','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 
