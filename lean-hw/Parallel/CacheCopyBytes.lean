@@ -3,7 +3,7 @@ import Parallel.CacheCopyRegisters
 import Parallel.CacheLiveArrays
 import Parallel.CacheFlagReadback
 import Parallel.CacheEpochMemory
-import Parallel.CacheRC11Model
+import Parallel.CacheArmReadback
 
 open Aeneas Aeneas.Std ParallelOnceRead
 namespace CacheopsRust.cache.parallelSign.CachePoolHeap.Replay.MachineFill
@@ -555,8 +555,8 @@ structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss for
     (last : Nat) (initialBytes : Nat → Option U8) (image : Nat → Copies) where
   events : Type
   model : Events events
-  coherent : model.coherence1
   epoch : EpochMemory model.candidate dispatch
+  visibility : ParallelCached.ArmReadback.Visibility model (epoch.guard co)
   callerReturn : events
   programOrder : ∀ {a b c}, model.po a b → model.po b c → model.po a c
   location : Nat → Location model.candidate
@@ -577,10 +577,11 @@ structure MemoryReadback (jobs : TypedPlan N) (out : PhysicalReturn N) (xmss for
   byteOrder : ∀ i<xmss+fors, ∀ k, (epoch.guard co).afterReturn callerReturn (byte i k).event
   flagEvents : ∀ i<xmss+fors, ∀ t<last, let loc := location (out.flagAddress xmss i)
     FlagStore out xmss fors trace t (out.flagAddress xmss i) 0 →
-    loc.modified (t+1) ∧ (epoch.guard co).beforeReturn callerReturn (loc.event (t+1))
+    loc.modified (t+1) ∧ visibility.access (loc.event (t+1)) (flag i).event ∧ (epoch.guard co).beforeReturn callerReturn (loc.event (t+1))
   byteEvents : ∀ i<xmss+fors, ∀ k : Fin N.val, ∀ t<last, let addr := out.payloadByte xmss i k.val
     image t addr=none → image (t+1) addr≠none →
-    (location addr).modified (t+1) ∧ (epoch.guard co).beforeReturn callerReturn ((location addr).event (t+1))
+    (location addr).modified (t+1) ∧ visibility.access ((location addr).event (t+1)) (byte i k).event ∧
+      (epoch.guard co).beforeReturn callerReturn ((location addr).event (t+1))
 
 def MemoryReadback.flags (m : MemoryReadback jobs out xmss fors dispatch co trace admitted last initialBytes image) :
     AcquireFlags jobs out xmss fors dispatch trace admitted last where
@@ -599,9 +600,9 @@ def MemoryReadback.flags (m : MemoryReadback jobs out xmss fors dispatch co trac
   coherence := by
     intro i hi t early word store before zero
     subst word
-    obtain ⟨write,storeOrder⟩ := m.flagEvents i hi t early store
+    obtain ⟨write,access,storeOrder⟩ := m.flagEvents i hi t early store
     have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.flagOrder i hi)
-    have bound := (m.flag i).after_publication m.model.candidate (m.model.fragment_coherent m.coherent) write ((m.epoch.guard co).publication path)
+    have bound := m.visibility.after_guard (m.flag i) write access m.programOrder path
     cases stamp : (m.flag i).source with
     | zero => omega
     | succ u => exact ⟨u,rfl,by omega⟩
@@ -615,9 +616,9 @@ def MemoryReadback.payload (m : MemoryReadback jobs out xmss fors dispatch co tr
   observed := m.byteValue
   coherence := by
     intro i hi k t early addr empty wrote before
-    obtain ⟨write,storeOrder⟩ := m.byteEvents i hi k t early empty wrote
+    obtain ⟨write,access,storeOrder⟩ := m.byteEvents i hi k t early empty wrote
     have path := (m.epoch.guard co).order_of_return m.programOrder storeOrder (m.byteOrder i hi k)
-    exact (m.byte i k).after_publication m.model.candidate (m.model.fragment_coherent m.coherent) write ((m.epoch.guard co).publication path)
+    exact m.visibility.after_guard (m.byte i k) write access m.programOrder path
 
 /-- Machine observations for the queue actually prepared by the signer.
     The worker semantics, queue capacity and coverage are supplied by the

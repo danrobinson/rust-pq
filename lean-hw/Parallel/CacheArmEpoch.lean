@@ -1,0 +1,77 @@
+import Parallel.CacheArmReadback
+import Parallel.CacheEpochMemory
+
+namespace CacheopsRust.cache.parallelSign
+open ParallelCached.RC11 ParallelCached.ArmReadback ParallelPool.Borrow CachePoolHeap
+
+private theorem remaining_bound (h : Trace n left count history) : ∀ w∈left, w<n := by
+  induction h with
+  | reset => exact fun _ => List.mem_range.mp
+  | flag _ ih => exact ih
+  | retire _ ih =>
+    intro w hw
+    exact ih w (by simpa only [List.mem_append, List.mem_cons] using
+      (List.mem_append.mp hw).imp id Or.inr)
+
+private theorem final_head {g : Candidate E} (run : Retirement g history final) :
+    history.head?=some final := by cases run <;> rfl
+
+/-- For a positive claimed epoch the word with fewer than two remaining
+    units came from a particular assigned helper's decrement. -/
+theorem epoch_final_helper (epochs : (e : Nat) → Epoch e) (e : Nat)
+    (co : Coherent epochs) (positive : 0<(epochs e).workers) (event : Modification → E)
+    {g : Candidate E}
+    (run : Retirement g (((epochs e).counter.seen.mods.map event) ++ [reset]) final) :
+    ∃ w : Fin (epochs e).workers, final=event (.decrement w) := by
+  obtain ⟨lo,hi⟩ := coherent_counter_bounds epochs co e
+  obtain ⟨done,_,history⟩ := terminal_sample (epochs e).legal _ ((epochs e).counter.origin lo hi) (epochs e).low
+  obtain ⟨w,prior,_,eq,legal,_⟩ := last_decrement (epochs e).legal positive done
+  have bound := remaining_bound legal w (List.mem_singleton_self w)
+  have head := final_head run
+  rw [history,eq] at head
+  exact ⟨⟨w,bound⟩,(Option.some.inj head).symm⟩
+
+/-- Supply a native modification order for the counter, distinct helper
+    threads, their decoded release instructions and the guard acquire.
+    The final slot and each helper's position then follow from the epoch. -/
+theorem epoch_arm_guard {src : ParallelCached.RC11.Events E} (p : Projection src)
+    (epochs : (e : Nat) → Epoch e) (e : Nat) (event : Modification → E) (reset final join : E)
+    (run : Retirement src.candidate (((epochs e).counter.seen.mods.map event) ++ [reset]) final)
+    (atomic rel loaded acq) (co : Coherent epochs) (positive : 0<(epochs e).workers)
+    (order : (((epochs e).counter.seen.mods.map event) ++ [reset]).Pairwise (fun newer older => p.co older newer))
+    (threads : Function.Injective (fun w : Fin (epochs e).workers => p.thread (event (.decrement w))))
+    (helpers : ∀ w : Fin (epochs e).workers, p.mem (event (.decrement w)) ∧
+      p.release (event (.decrement w)) ∧ p.thread (event (.decrement w))≠p.thread join)
+    (guard : p.acquire join ∧ p.mem join) :
+    GuardEvents p ((EpochMemory.claimed epochs e event reset final join run atomic rel loaded acq).guard co) := by
+  obtain ⟨last,eq⟩ := epoch_final_helper epochs e co positive event run
+  subst final
+  obtain ⟨fm,fl,other⟩ := helpers last
+  refine ⟨fm,fl,other,guard.1,guard.2,?_⟩
+  intro w
+  obtain ⟨wm,wl,external⟩ := helpers w
+  refine ⟨wm,wl,external,?_⟩
+  by_cases same : w=last
+  · exact .inl (congrArg (fun i : Fin (epochs e).workers => event (.decrement i)) same)
+  have different : p.thread (event (.decrement w))≠p.thread (event (.decrement last)) :=
+    fun eq => same (threads eq)
+  apply Or.inr ∘ Or.inr
+  refine ⟨?_,different⟩
+  have seq := coherent_counter_source epochs co e w w.isLt
+  have member {k h} (s : ReleaseSequence k h) : Modification.decrement k ∈ h := by
+    induction s with
+    | head => simp
+    | rmw _ _ ih => exact List.mem_cons_of_mem _ ih
+  have mem := List.mem_append_left [reset] (List.mem_map.mpr ⟨_,member seq,rfl⟩ :
+    event (.decrement w) ∈ (epochs e).counter.seen.mods.map event)
+  generalize hist : ((epochs e).counter.seen.mods.map event ++ [reset]) = xs at run order mem
+  cases xs with
+  | nil => simp at mem
+  | cons a xs =>
+    have heq := Option.some.inj (final_head run)
+    subst a
+    rcases List.mem_cons.mp mem with eq|tail
+    · exact False.elim (different (congrArg p.thread eq))
+    · exact (List.pairwise_cons.mp order).1 _ tail
+
+end CacheopsRust.cache.parallelSign
