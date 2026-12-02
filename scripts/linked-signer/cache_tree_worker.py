@@ -36,7 +36,12 @@ def verify(env,hp,chunk,shake,zero):
     put(s,num,leaves,8)
     native = blob('builder_address',32)
     wrbytes(s,ad,native)
-    vals = [blob('leaf_value',n) for _ in range(chunk)]
+    vals = [] if shake else [blob('leaf_value',n) for _ in range(chunk)]
+    if shake:
+        from cache_shake_leaves import fill_certified
+        secret,seed = blob('worker_secret_seed',n),blob('worker_public_seed',n)
+        wrbytes(s,sk,secret)
+        wrbytes(s,ctx,seed)
     total = {16:640,24:1280,32:2304}[n]
     payload = n*(2*n+3)
     endpoints = [blob('endpoint_values',payload) for _ in range(chunk)] if endpoint else []
@@ -52,6 +57,8 @@ def verify(env,hp,chunk,shake,zero):
             spans.append((out,out+n*st.globals['length']))
         if ev=='mem_read':
             spans += [(closure,closure+56),(vec+8,vec+24),(width,width+8),(num,num+8),(ad,ad+32)]
+            if shake:
+                spans += [(sk,sk+n),(ctx,ctx+n)]
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'builder worker escaped its live memory')
     for ev in ('mem_read','mem_write'):
         s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e))
@@ -123,8 +130,14 @@ def verify(env,hp,chunk,shake,zero):
                 if at==fill and shake:
                     args([sk,ctx,None,start,out,length])
                     agrees(st,load(st,x[2],28),native.get_bytes(0,28),'worker SHAKE leaf address')
-                    for j in range(length):
-                        wrbytes(st,out+j*n,vals[j])
+                    st,produced = fill_certified(env,st,length)
+                    for j,leaf in enumerate(produced):
+                        name, = leaf.variables
+                        value,pk,priv,tree,index = env.wots_leaf_calls[name]
+                        for actual,expected in ((value,leaf),(pk,seed),(priv,secret),
+                                                (tree,native.get_bytes(0,28)),(index,(base+j)[31:0])):
+                            agrees(st,actual,expected,'worker WOTS leaf provenance')
+                    st.globals['leaves'] = tuple(produced)
                     st.globals['written'] = length
                 elif at==fill:
                     args([sk,ctx])
@@ -147,14 +160,16 @@ def verify(env,hp,chunk,shake,zero):
                     wrbytes(st,x[0],vals[i])
                     st.globals['written'] += 1
                     st.globals['endpoints'] = False
-                return_call(st)
+                if not (shake and at==fill):
+                    return_call(st)
             elif at==init:
                 length = st.globals['length']
                 require(st.globals['acquired'] and not st.globals['published'],'misplaced Vec publication')
                 args([slots+32*ticket])
                 for j,v in enumerate((length,out,length)):
                     agrees(st,unsigned(st,x[1]+8*j),v,'worker published Vec descriptor')
-                for j,v in enumerate(vals[:length]):
+                published = st.globals['leaves'] if shake else vals[:length]
+                for j,v in enumerate(published):
                     agrees(st,load(st,out+j*n,n),v,'worker published leaf')
                 put(st,x[1],(1<<64)-1,8)
                 st.globals['allocated'] = False

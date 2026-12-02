@@ -90,6 +90,9 @@ class ImageEnv:
         self.path, self.image, self.n = path, image, n
         self.fors_child_calls = {}
         self.shake_absorbs = {}
+        self.xmss_node_calls = {}
+        self.leaf_frames = {}
+        self.wots_leaf_calls = {}
         self.fors_frames = {}
         self.wots_driver_layouts = {}
         self.wots_recovery_layouts = {}
