@@ -31,9 +31,11 @@ class Payload:
         self.written = set()
         self.payload_stores = []
         self.instructions = []
+        self.store_sites = []
 
     def instruction(self, pc, following, op, args):
         self.current = (op, args)
+        self.pc = pc
         # Unrecognized intervening instructions invalidate every symbolic
         # register. A PowerPC immediate write kills only its destination.
         self.instructions.append([('kill', args[0])] if op == 'li' else [('clear',)])
@@ -56,6 +58,8 @@ class Payload:
             reg = args[0]
         else:
             raise ValueError(f'unsupported payload transfer {op} {args}')
+        if direction == 'store':
+            self.store_sites.append((self.pc, len(group)))
         group.append((direction, reg, range(start, start+size)))
 
     def read_field(self,address,size):
@@ -155,11 +159,11 @@ def check(objdump,target,symbol,obj,width):
         if machine.link!='return' or any(machine.regs[reg]!=value for reg,value in machine.saved.items()):
             raise ValueError('PowerPC64 callback did not preserve its caller state')
     machine.check_payload()
-    return machine.payload_stores, [event for group in machine.instructions for event in group]
+    return machine.payload_stores, [event for group in machine.instructions for event in group], machine.store_sites
 
 
-def coverage(width, replay):
-    stores, instructions = replay
+def coverage(width, replay, linked_word=None):
+    stores, instructions, sites = replay
     def encode_rows(rows):
         # Explicit bounds make an out-of-range operand fail elaboration.
         def pair(dest, src):
@@ -186,7 +190,21 @@ def coverage(width, replay):
     first_store = next(i for i, item in enumerate(code) if item.startswith('.store '))
     killed = '[' + ','.join(code[:first_store] + ['.clear'] + code[first_store:]) + ']'
     run = f'transfers (width:={width}) id '
-    return [check_program(stores, 'true'), check_program(stores[:-1], 'false'), check_program(wrong, 'false'),
+    checks = [check_program(stores, 'true'), check_program(stores[:-1], 'false'), check_program(wrong, 'false'),
             f'example : accepts (width:={width}) {program} = true := by decide',
             f'example : {run}{program} (fun _ => none) = some {expected} := by decide',
             f'example : {run}{killed} (fun _ => none) = none := by decide']
+    if linked_word is not None:
+        rows = [(site, linked_word(site[0])) for site in sites]
+        # Retain the real store registers and alter the displacement.
+        # STR X/Q scale an imm12 at bit 10; STP Q scales an imm7 at bit 15.
+        site, word = rows[0]
+        delta = 1 << (15 if word >> 22 == 0xad000000 >> 22 else 10)
+        displaced = [(site, word ^ delta), *rows[1:]]
+        checks.extend([
+            f'example : armSites (width:={width}) {program} {rows} = true := by decide',
+            f'example : armSites (width:={width}) {program} {displaced} = false := by decide',
+            f'example : checkSites {sites} (decodedOperands (width:={width}) {program}) = true := by decide',
+            f'example : checkSites {sites[:-1]} (decodedOperands (width:={width}) {program}) = false := by decide',
+        ])
+    return checks

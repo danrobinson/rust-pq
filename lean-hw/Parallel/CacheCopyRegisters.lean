@@ -90,4 +90,64 @@ theorem accepted_stores {code : List (Transfer width)} (ok : accepts code = true
     transfers input code regs = some (mapWrites input (decodedOperands code)) :=
   transfers_sound (accepted ok).1 input regs (by simp)
 
+/-- A paired machine store has two operand rows at the same instruction. -/
+abbrev StoreSite := Nat × Nat
+
+/-- Each byte selected from a register is tagged with the instruction and
+    operand row that wrote it. The ordering within each row is memory order. -/
+def laneStores (sites : List StoreSite) (writes : Writes width α) (lane : Fin width) :
+    List (StoreSite × α) :=
+  (sites.zip writes).flatMap fun (site,row) =>
+    row.filterMap fun (dest,v) => if dest = lane then some (site,v) else none
+
+private theorem laneStores_map (sites : List StoreSite) (writes : Writes width α) (f : α → β)
+    (lane : Fin width) :
+    laneStores sites (mapWrites f writes) lane =
+      (laneStores sites writes lane).map (fun (site,v) => (site,f v)) := by
+  induction sites generalizing writes with
+  | nil => simp [laneStores]
+  | cons site rest ih =>
+    cases writes with
+    | nil => simp [mapWrites,laneStores]
+    | cons row rows =>
+      have one : (row.map (fun p => (p.1,f p.2))).filterMap
+          (fun (dest,v) => if dest = lane then some (site,v) else none) =
+          (row.filterMap (fun (dest,v) => if dest = lane then some (site,v) else none)).map
+            (fun (s,v) => (s,f v)) := by
+        induction row with
+        | nil => rfl
+        | cons p ps prior =>
+          rcases p with ⟨dest,v⟩
+          by_cases same : dest = lane <;> simp [same,prior]
+      simpa [laneStores,mapWrites,one] using congrArg
+        ((row.map (fun p => (p.1,f p.2))).filterMap
+          (fun (dest,v) => if dest = lane then some (site,v) else none) ++ ·) (ih rows)
+
+def checkSites (sites : List StoreSite) (ops : Operands width) : Bool :=
+  (sites.length == ops.length) && sites.Nodup && (List.finRange width).all fun lane =>
+    match laneStores sites ops lane with
+    | [(_,src)] => src == lane
+    | _ => false
+
+/-- At every byte offset the decoded stores write exactly once, at a
+    determined instruction and operand, with the corresponding input byte. -/
+theorem accepted_lane_site {code : List (Transfer width)} {sites : List StoreSite}
+    (ok : accepts code = true) (checked : checkSites sites (decodedOperands code) = true)
+    (lane : Fin width) :
+    ∃ site, ∀ (input : Fin width → α) (regs : Registers α),
+      ∃ writes, transfers input code regs = some writes ∧ laneStores sites writes lane = [(site,input lane)] := by
+  have each := List.all_eq_true.mp (Bool.and_eq_true_iff.mp checked).2 lane (List.mem_finRange lane)
+  cases row : laneStores sites (decodedOperands code) lane with
+  | nil => simp [row] at each
+  | cons head tail =>
+    obtain ⟨site,src⟩ := head
+    cases tail with
+    | cons => simp [row] at each
+    | nil =>
+      have eq : src = lane := by simpa [row] using each
+      subst src
+      refine ⟨site,fun input regs => ⟨_,accepted_stores ok input regs,?_⟩⟩
+      rw [laneStores_map,row]
+      rfl
+
 end ParallelCached.CopyProgram

@@ -588,8 +588,11 @@ def audit():
         f"ParallelCached.ArmCoherence.{name}" for name in ("number", "Numbering.rules", "Numbering.lse_source",
             "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.retirement")
     ])
+    facade["audit_theorems"]("Parallel.CacheArmCopyStores", [
+        "ParallelCached.CopyProgram.armSites_sound", "ParallelCached.CopyProgram.accepted_lane_site"
+    ])
     facade["audit_theorems"]("Parallel.CacheArmJoinedBytes", [
-        f"ParallelCached.ArmWorkerPath.{name}" for name in ("JoinedSlice.byte_guard", "JoinedSlice.field_reuse", "joined_read_source")
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("JoinedSlice.byte_guard", "JoinedSlice.field_reuse", "joined_read_source", "read_callback_lane")
     ])
     facade["audit_theorems"]("Parallel.CacheArmWorkerRouting", [
         f"ParallelCached.ArmWorkerPath.{name}" for name in ("WorkerSlot.project_update", "WorkerSlot.nextJob", "route_workers")

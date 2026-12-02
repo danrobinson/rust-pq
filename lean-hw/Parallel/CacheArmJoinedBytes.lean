@@ -1,4 +1,5 @@
 import Parallel.CacheArmWorkerRouting
+import Parallel.CacheArmCopyStores
 
 namespace ParallelCached.ArmWorkerPath
 open ArmCoherence ArmReadback ArmTickets
@@ -140,5 +141,43 @@ theorem joined_read_source {c : ClosedGuard g ns s p.toEvents value e}
   have lower := p.after_guard read modified write wm rd rm same guard binding trans ((ordered _ _).mpr before)
   refine ⟨lower,fun latest => congrArg loc.event (le_antisymm ?_ lower)⟩
   exact le_of_not_gt (latest _ read.valid)
+
+/-- Read the value published by a decoded Once callback. A byte may choose
+    any rf source. Its global location inventory contains initialization
+    and the payload stores issued for this cell in this allocation. The
+    certificate identifies the sole writing instruction and register lane. -/
+theorem read_callback_lane {α : Type} {width : Nat} {writes : CopyProgram.Writes width α} {code : List (CopyProgram.Transfer width)}
+    (rows : List (CopyProgram.StoreSite × Nat)) (accepted : CopyProgram.accepts code = true)
+    (linked : CopyProgram.armSites code rows = true)
+    (lane : Fin width) (input : Fin width → α) (regs : CopyProgram.Registers α)
+    (executed : CopyProgram.transfers input code regs = some writes)
+    (guard : RC11.Guard rc.candidate workers) (binding : GuardEvents p guard)
+    {loc : RC11.Location rc.candidate} (read : RC11.Read rc.candidate loc)
+    (tick : CopyProgram.StoreSite → Nat) (valueAt : E → α)
+    (trans : ∀ {a b c}, rc.po a b → rc.po b c → rc.po a c)
+    (stores : ∀ site v, (site,v) ∈ CopyProgram.laneStores (rows.map Prod.fst) writes lane →
+      let k := tick site + 1
+      loc.modified k ∧ p.write (loc.event k) ∧ p.mem (loc.event k) ∧ p.sameLoc (loc.event k) read.event ∧
+        guard.ordered (loc.event k) read.event ∧ valueAt (loc.event k) = v)
+    (inventory : ∀ k, loc.modified (k+1) →
+      ∃ site v, (site,v) ∈ CopyProgram.laneStores (rows.map Prod.fst) writes lane ∧ tick site = k)
+    (rd : p.read read.event) (rm : p.mem read.event) :
+    ∃ site, CopyProgram.laneStores (rows.map Prod.fst) writes lane = [(site,input lane)] ∧
+      read.source = tick site+1 ∧ valueAt (loc.event read.source) = input lane := by
+  obtain ⟨site,all⟩ := CopyProgram.accepted_lane_site accepted (CopyProgram.armSites_sound linked).1 lane (α := α)
+  obtain ⟨_,replayed,sole⟩ := all input regs
+  obtain rfl := Option.some.inj (replayed.symm.trans executed)
+  obtain ⟨modified,write,mem,addr,path,val⟩ := stores site (input lane) (by simp [sole])
+  have lower := p.after_guard read modified write mem rd rm addr guard binding trans path
+  have stamp : read.source = tick site+1 := by
+    cases src : read.source with
+    | zero => omega
+    | succ k =>
+      obtain ⟨other,v,found,atTime⟩ := inventory k (src ▸ read.valid)
+      rw [sole,List.mem_singleton] at found
+      have same : other = site := congrArg Prod.fst found
+      subst other
+      omega
+  exact ⟨site,sole,stamp,stamp ▸ val⟩
 
 end ParallelCached.ArmWorkerPath

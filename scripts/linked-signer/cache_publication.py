@@ -38,7 +38,7 @@ def verify(image, path, root):
             and all(backend_machine.read(k)==v for k,v in backend_machine.saved.items()),
             'Once backend lost its uncontended publication or caller state')
 
-    certificates = ['import Parallel.CacheCopyRegisters','open ParallelCached.CopyProgram']
+    certificates = ['import Parallel.CacheArmCopyStores','open ParallelCached.CopyProgram']
     from cache_vec_publication import verify as check_vec
     from wots_chains import ImageEnv
     for width,vector in ((n,v) for n in (16,24,32) for v in (False,True)):
@@ -55,7 +55,8 @@ def verify(image, path, root):
                 check_vec(ImageEnv(path,image,width),symbols[member])
             else:
                 replay = callback['check'](objdump,'aarch64-apple-darwin',member.decode()[1:],path,width)
-                certificates.extend(callback['coverage'](width,replay))
+                certificates.extend(callback['coverage'](width,replay,
+                    linked_word=lambda pc: int.from_bytes(image.read(b'__text',pc,4),'little')))
             members.append(symbols[member])
 
         class Table:
