@@ -1676,11 +1676,14 @@ def main():
         rustc_options = ()
     check_source()
     FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CacheClaimFrames', 'Parallel.CacheCopyRegisters', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
-                   'Parallel.CacheReadbackGeometry'], LEAN)
+                   'Parallel.CacheReadbackGeometry', 'Parallel.CacheArmTickets'], LEAN)
     FACADE['audit_theorems']('Parallel.CacheCopyRegisters', [f'ParallelCached.CopyProgram.{name}'
         for name in ('covers', 'operands_sound', 'store_value', 'transfers_sound', 'accepted_stores')])
     FACADE['audit_theorems']('Parallel.CacheClaimFrames', [
         'ParallelCached.ClaimOrder.Dispatch.' + name for name in ('machine', 'returned_queue', 'joined_count')
+    ])
+    FACADE['audit_theorems']('Parallel.CacheArmTickets', [
+        'ParallelCached.ArmTickets.' + name for name in ('source_precedes', 'source_index', 'history', 'returned_queue', 'retirement')
     ])
     FACADE['audit_theorems']('Parallel.CacheClaimMachine', [
         'ParallelCached.ClaimOrder.Run.' + name for name in ('holds_current', 'counter_word', 'history', 'returned_queue')
