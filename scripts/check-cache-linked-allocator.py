@@ -507,6 +507,37 @@ def batch_tree_nodes(snapshot,width):
         check_shake_node(producer,height,imports)
 
 
+def check_retired_payload(snapshot,image,imports):
+    """A stale payload in the retired helper's heap must affect public readback."""
+    from unittest.mock import patch
+    import cache_ticket_handoff
+    from cache_native_plan import verify as check_plan
+    from cache_publication import verify as check_publication
+    from wots_chains import ImageEnv
+    retire = cache_ticket_handoff.retire
+    changed = False
+    def corrupt(*args):
+        nonlocal changed
+        release,thread = retire(*args)
+        if thread.globals.get('solo_execution',False):
+            # Width 16 stores its payload before the flag.
+            cell = next(cell for kind,cell in thread.globals['solo_writes'] if kind=='FORS')
+            byte = thread.memory.load(cell.base,1,inspect=False)
+            thread.memory.store(cell.base,byte^1,size=1,inspect=False)
+            changed = True
+        return release,thread
+    env = ImageEnv(snapshot,image,16)
+    proof = check_publication(image,snapshot,ROOT,(16,))[16]
+    with patch.object(cache_ticket_handoff,'retire',corrupt):
+        try:
+            check_plan(env,(66,22,3,6,33),False,True,imports,publication=proof)
+        except ValueError as exc:
+            if not changed or 'wrong signature FORS digest' not in str(exc):
+                raise
+        else:
+            raise ValueError('public caller ignored the retired helper payload')
+
+
 def batch_worker_dispatch(snapshot,width):
     from wots_chains import ImageEnv, STACK
     from signer_inventory import import_stubs
@@ -522,6 +553,7 @@ def batch_worker_dispatch(snapshot,width):
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     producer = ImageEnv(snapshot,image,width)
     if width==16:
+        check_retired_payload(snapshot,image,imports)
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
         public,public_words = image.function(b'12TopTreeCacheKj10_E4signB4_',b'5cache')
         node,node_words = image.function(b'4xmss9xmss_nodeKj10_EB4_',b'6slhdsa')

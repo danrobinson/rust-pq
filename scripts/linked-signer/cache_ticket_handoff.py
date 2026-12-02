@@ -1,13 +1,12 @@
 """Follow a warm one-helper publication from the signer's counter reset to both worker entries."""
 from dataclasses import dataclass
 from functools import partial
-from itertools import groupby
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 from cache_callback_join import check_scrub_loop,joined_return,next_instruction,retire
-from cache_joined_fors import cell_samples,publish_before_join
+from cache_joined_fors import publish_cell
 from cache_sha2_node import replay as replay_node
-from sha2_tree_hash import replay_secret
+from sha2_tree_hash import replay_tweak
 from cache_tail_live import check_backedge,trace_reads
 from cache_worker_group import PackedGroup
 from reject import branch
@@ -121,7 +120,6 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                 'handoff wrote outside the active stack or pool record')
     handoff_guard = s.inspect.b('mem_write',when=angr.BP_BEFORE,action=write)
     installed = False
-    helper = None
     for _ in range(85):
         at = s.addr
         if at==worker:
@@ -148,14 +146,6 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             agrees(s,unsigned(s,pool+24),trampoline,'published helper target')
             agrees(s,unsigned(s,pool+32),closure,'published helper closure')
             agrees(s,unsigned(s,pool+80),2,'published one-helper remaining word')
-            helper = s.copy()
-            for reg in range(31):
-                setattr(helper.regs,f'x{reg}',blob(f'helper_x{reg}',8))
-            helper.regs.pc = loop
-            helper.regs.x0,helper.regs.x1 = pool,arc
-            helper.regs.sp = STACK-0x10000
-            helper.globals['stack_top'] = STACK-0x10000
-            helper.globals['in_dispatch'] = False
         else:
             s = next_instruction(env,s)
             continue
@@ -166,7 +156,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         body = decoder.disasm(image.read(b'__text',worker,worker_end-worker),worker)
         worker_ops = {op.address:op for op in body}
         first,back = [pc for pc,op in worker_ops.items() if op.mnemonic=='ldadd']
-    def bounds(t,fetch,old,exhausted_only=False):
+    def bounds(t,fetch,old,known=False):
         # The Arm execution chooses the old value. Both branches must
         # use this register and the original signer's job count.
         t.globals['fetch_old'] = old
@@ -182,15 +172,17 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
         succ = env.project.factory.successors(t,num_inst=1)
         target = cond.operands[0].imm
-        expected = {target} if exhausted_only else {target,fetch+16}
+        expected = {target,fetch+16}
+        if known:
+            expected = {target if integer(t,old)>=integer(t,count) else fetch+16}
         require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==expected,
                 'missing ticket branch')
         paths = c.Or(*(c.And(*u.solver.constraints) for u in succ.flat_successors))
         require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
         for u in succ.flat_successors:
             agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
-        valid = None if exhausted_only else next(u for u in succ.flat_successors if u.addr==fetch+16)
-        done, = [u for u in succ.flat_successors if u.addr==target]
+        valid = next((u for u in succ.flat_successors if u.addr==fetch+16),None)
+        done = next((u for u in succ.flat_successors if u.addr==target),None)
         return valid,done
 
     def first_fetch(t,on_return,before_fetch=None):
@@ -238,7 +230,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                 fetch = t.addr
                 if before_fetch is not None:
                     before_fetch(t)
-                    _,done = bounds(t,fetch,unsigned(t,counter),exhausted_only=True)
+                    valid,done = bounds(t,fetch,unsigned(t,counter),known=True)
+                    require(done is not None and valid is None,'caller found work after helper retirement')
                     check_return(done)
                     return fetch,None
                 old = blob('observed_ticket',8)
@@ -274,27 +267,41 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         raise ValueError('missing first ticket')
     # Run the pool loop on the thread's supplied pool and Arc. This is the
     # path whose first acquire reads the pending word from the slot exchange.
-    polled = False
-    for _ in range(48):
-        at = helper.addr
-        if at==worker:
-            break
-        if at==loop+22*4:
-            require(image.read(b'__text',at,4)==(0x99480288).to_bytes(4,'little'),'wrong helper slot acquire')
-            agrees(helper,helper.regs.x20+128,arc+128,'helper polled another slot')
-            helper.regs.w8 = unsigned(helper,arc+128,4)
-            agrees(helper,helper.regs.w8,2,'helper missed published slot')
-            helper.regs.pc = at+4
-            polled = True
-        else:
-            require(loop<=at<=loop+78*4 or runner<=at<runner+12 or at==trampoline,
-                    'unexpected helper callback path')
-            if at==runner:
-                agrees(helper,helper.regs.x0,trampoline,'helper loaded another callback')
-                agrees(helper,helper.regs.x1,closure,'helper loaded another receiver')
-            helper = next_instruction(env,helper)
-    require(polled,'helper reached callback without acquiring its slot')
-    require(helper.addr==worker,'helper missed signing worker')
+    def enter_helper(caller):
+        helper = caller.copy()
+        clobber_scratch(helper)
+        for reg in range(18,31):
+            setattr(helper.regs,f'x{reg}',blob(f'helper_x{reg}',8))
+        for reg in range(8,16):
+            setattr(helper.regs,f'q{reg}',blob(f'helper_q{reg}',16))
+        helper.regs.pc = loop
+        helper.regs.x0,helper.regs.x1 = pool,arc
+        helper.regs.sp = STACK-0x10000
+        helper.globals['stack_top'] = STACK-0x10000
+        helper.globals['in_dispatch'] = False
+        polled = False
+        for _ in range(48):
+            at = helper.addr
+            if at==worker:
+                break
+            if at==loop+22*4:
+                require(image.read(b'__text',at,4)==(0x99480288).to_bytes(4,'little'),'wrong helper slot acquire')
+                agrees(helper,helper.regs.x20+128,arc+128,'helper polled another slot')
+                helper.regs.w8 = unsigned(helper,arc+128,4)
+                agrees(helper,helper.regs.w8,2,'helper missed published slot')
+                helper.regs.pc = at+4
+                polled = True
+            else:
+                require(loop<=at<=loop+78*4 or runner<=at<runner+12 or at==trampoline,
+                        'unexpected helper callback path')
+                if at==runner:
+                    agrees(helper,helper.regs.x0,trampoline,'helper loaded another callback')
+                    agrees(helper,helper.regs.x1,closure,'helper loaded another receiver')
+                helper = next_instruction(env,helper)
+        require(polled,'helper reached callback without acquiring its slot')
+        require(helper.addr==worker,'helper missed signing worker')
+        return helper
+    helper = enter_helper(s)
     def vector(addr):
         data,length = unsigned(s,addr+8),unsigned(s,addr+16)
         agrees(helper,unsigned(helper,addr+8),data,'helper vector base differs from caller')
@@ -306,26 +313,10 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     borrows = [vector(a) for a in (layers,xmss_cells,fors_cells)]
     scrub = check_scrub_loop(env)
     releases = []
-    last_release = None
-    samples = {'FORS':[],'XMSS':[]}
     def helper_return(done):
-        nonlocal last_release
-        release = retire(env,done,loop,pool,arc,scrub)
+        release,_ = retire(env,done,loop,pool,arc,scrub)
         agrees(done,release.value,0,'completed signing helper result')
         releases.append(release)
-        if sorted_rows is not None and 'job_ticket' in done.globals:
-            last = len(sorted_rows)-1
-            final = done.copy()
-            final.add_constraints(final.globals['job_ticket']==last,final.globals['fetch_old']==last+1)
-            if final.solver.satisfiable():
-                require(last_release is None,'ambiguous final helper ticket')
-                next_old = integer(final,unsigned(final,counter))
-                require(next_old==len(sorted_rows)+1,'helper exhausted fetch did not advance the shared counter')
-                last_release = release,next_old
-        for kind,group in samples.items():
-            if kind in done.globals:
-                group.extend(cell_samples(done,done.globals['job_ticket'],len(sorted_rows),
-                                          done.globals[kind],env.n))
     fetch,head = first_fetch(helper,helper_return)
     require(releases and all((r.site,r.address)==(releases[0].site,releases[0].address) for r in releases),
             'helper exits retired different pool words')
@@ -342,28 +333,69 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             'callback ticket sites differ')
     if readback and publication is not None:
         ordered = {}
-        for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
-            base,size = [integer(caller_entry,unsigned(caller_entry,cells+off)) for off in (8,16)]
-            group = sorted(samples[kind],key=lambda sample:sample.base)
-            require([row.base for row in group]==[base+j*(env.n+8) for j in range(size)],
-                    f'helper ticket summaries missed or duplicated a physical {kind} cell')
-            ordered[kind] = group
-        effects = sorted((*samples['XMSS'],*samples['FORS']),key=lambda row:(row.ticket,row.ordinal))
-        require(last_release is not None,'final helper ticket did not retire at queue exhaustion')
-        retirement,next_old = last_release
+        retirement = None
 
-        def run_helper(t):
-            # Materialize the checked solo RMW at each ticket on the same heap as
-            # the publications. The caller is parked immediately before its first RMW.
-            for ticket,group in groupby(effects,key=lambda row:row.ticket):
-                agrees(t,unsigned(t,counter),ticket,'helper skipped or repeated a physical ticket')
-                t.memory.store(counter,c.BVV(ticket+1,64),endness='Iend_LE',inspect=False)
-                publish_before_join(t,group)
-            agrees(t,unsigned(t,counter),len(sorted_rows),'helper returned before draining the queue')
-            t.memory.store(counter,unsigned(t,counter)+1,endness='Iend_LE',inspect=False)
-            agrees(t,unsigned(t,counter),next_old,'helper retirement counter differs from exhausted fetch')
-            retirement.apply(t)
-
+        def drain_helper(caller):
+            nonlocal retirement
+            thread = enter_helper(caller)
+            saved = preserved(thread)
+            require(integer(caller,caller.regs.sp)>=thread.globals['stack_top'],'overlapping thread stacks')
+            thread.globals['solo_execution'] = True
+            thread.globals['solo_writes'] = ()
+            for _ in range(24):
+                if thread.addr==first:
+                    break
+                thread = next_instruction(env,thread)
+            for number in range(len(sorted_rows)+1):
+                site = first if number==0 else back
+                require(thread.addr==site,'helper did not return to its fetch')
+                op = worker_ops[site]
+                agrees(thread,getattr(thread.regs,op.reg_name(op.operands[2].mem.base)),counter,'solo fetch address')
+                agrees(thread,thread.regs.x8,1,'solo fetch increment')
+                old = unsigned(thread,counter)
+                agrees(thread,old,number,'solo helper lost its place in the queue')
+                valid,exhausted = bounds(thread,site,old,known=True)
+                if number==len(sorted_rows):
+                    require(exhausted is not None and valid is None,'helper failed to exhaust the queue')
+                    thread = exhausted
+                    break
+                require(valid is not None and exhausted is None,'helper abandoned a live ticket')
+                for _ in range(16):
+                    if worker_ops[valid.addr].mnemonic=='ldr' and worker_ops[valid.addr].op_str=='w9, [x8]':
+                        break
+                    valid = next_instruction(env,valid)
+                else:
+                    raise ValueError('solo worker missed the job tag')
+                agrees(valid,valid.regs.x8,rows+24*number,'solo helper selected a different row')
+                ends = []
+                check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,worker_ops,
+                                   publication,ends.append)
+                require(len(ends)==1,'concrete ticket did not have one recurrent successor')
+                thread = ends.pop()
+                thread.history.trim()
+            resume = integer(thread,saved['x30'])
+            for _ in range(24):
+                if thread.addr==resume:
+                    break
+                thread = next_instruction(env,thread)
+            require(thread.addr==resume,'solo helper missed callback return')
+            for name,value in saved.items():
+                agrees(thread,getattr(thread.regs,name),value,'solo helper return '+name)
+            retirement,finished = retire(env,thread,loop,pool,arc,scrub)
+            actual = finished.globals['solo_writes']
+            for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
+                base,size = [integer(finished,unsigned(finished,cells+off)) for off in (8,16)]
+                received = sorted((sample for label,sample in actual if label==kind),key=lambda sample:sample.base)
+                require([v.base for v in received]==[base+j*(env.n+8) for j in range(size)],
+                        f'solo helper missed or duplicated a physical {kind} cell')
+                ordered[kind] = received
+            # Context switch: retain the caller's private registers and resume it
+            # on the complete memory left by the helper, including both stacks.
+            for clause in set(finished.solver.constraints)-set(caller.solver.constraints):
+                agrees(caller,clause,True,'solo schedule restricted the public inputs')
+            caller.register_plugin('memory',finished.memory.copy({}))
+            agrees(caller,unsigned(caller,counter),len(sorted_rows)+1,'solo helper exhausted counter')
+            agrees(caller,unsigned(caller,retirement.address),0,'solo helper remaining word')
         def read_return(done):
             agrees(done,unsigned(done,counter),len(sorted_rows)+2,'caller failed to count its exhausted fetch')
             resumed = joined_return(env,done,dispatch,pool,frame,signer_resume,retirement)
@@ -372,7 +404,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             resumed.inspect.remove_breakpoint('mem_write',bp=handoff_guard)
             clobber_scratch(resumed)
             readback(resumed,ordered)
-        require(first_fetch(caller_entry,read_return,run_helper)==(fetch,None),'solo helper caller fetch changed')
+        require(first_fetch(caller_entry,read_return,drain_helper)==(fetch,None),'solo helper caller fetch changed')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
 def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,worker_ops,publication,after_job):
@@ -381,13 +413,13 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,
     state.globals['job_ticket'] = ticket
     addr = integer(state,base)
     agrees(state,c.ULT(ticket,len(sorted_rows)),True,'ticket outside sorted records')
-    rows = {i:state.memory.load(addr+24*i,24,endness='Iend_BE',inspect=False)
-            for i in range(len(sorted_rows))}
+    indices = [ticket.concrete_value] if ticket.concrete else range(len(sorted_rows))
+    rows = {i:state.memory.load(addr+24*i,24,endness='Iend_BE',inspect=False) for i in indices}
     for i,row in rows.items():
         agrees(state,row,sorted_rows[i],'worker observed a different packed row')
     # The checked bounds make the default unreachable. Read the selected
     # concrete memory object without letting angr concretize the ticket.
-    data = c.ite_dict(ticket,rows,rows[0])
+    data = rows[ticket.concrete_value] if ticket.concrete else c.ite_dict(ticket,rows,rows[0])
     tag = data.get_bytes(0,4).reversed
     state.memory.store(READBUF,data,endness='Iend_BE',inspect=False)
     def read(st):
@@ -498,7 +530,8 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
     flag_offset = 0 if env.n==24 else env.n
     # Model an indexed acquire over the dispatched allocation. Only selected
     # cells need the fresh flag for this ticket to succeed.
-    flags = {i:unsigned(t,cell_base+i*(env.n+8)+flag_offset) for i in range(cell_count)}
+    solo = t.globals.get('solo_execution',False)
+    flags = {} if solo else {i:unsigned(t,cell_base+i*(env.n+8)+flag_offset) for i in range(cell_count)}
     cell_ranges = []
     for field in (5,10 if family==b'9shake_ops' else 7):
         vector = capture(field)
@@ -522,7 +555,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
                 st.inspect.mem_read_address = READBUF
                 return
         raise ValueError(f'{kind} indexed load outside its selected records')
-    t.inspect.b('mem_read',when=angr.BP_BEFORE,action=indexed)
+    index_guard = t.inspect.b('mem_read',when=angr.BP_BEFORE,action=indexed)
     node = '4xmss9xmss_node' if xmss else '4fors9fors_node'
     producer = (env.fun(f'4simd9xmss_nodeKj{env.n:x}_EB8_'.encode(),b'5cache9shake_ops')[0]
                 if family==b'9shake_ops' else env.fun(f'{node}Kj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0])
@@ -531,7 +564,6 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
     prf = env.fun(f'4hash11thash_shortKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0] if small else None
     results = [group.value(i) if group else blob(f'selected_{kind}_result_{i}',env.n) for i in range(publications)]
     ordinal = 0
-    secret_hash = None
     def produced():
         t.memory.store(integer(t,t.regs.x8),results[ordinal],size=env.n,endness='Iend_BE')
         return_call(t)
@@ -558,8 +590,14 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             if family==b'8sha2_ops' and publication is not None:
                 invocation = t.copy()
                 invocation.globals['trace_tail'] = False
-                replay_node(env,xmss,invocation,results[ordinal])
-            produced()
+                ends = replay_node(env,xmss,invocation,results[ordinal],live=True)
+                if solo:
+                    require(len(ends)==1,'concrete node call has multiple returns')
+                    t,results[ordinal] = ends[0]
+                else:
+                    produced()
+            else:
+                produced()
             called = True
         elif t.addr==prf:
             require(not called and ordinal==0,'unexpected FORS secret call')
@@ -568,11 +606,10 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             secret_address = c.Concat(address.get_bytes(0,12),c.BVV(6,32).reversed,address.get_bytes(16,4),
                                       c.BVV(0,32),((tree<<a)+digit).reversed)
             agrees(t,load(t,t.regs.x1,28),secret_address,'selected FORS secret address')
-            if publication is not None:
-                invocation = t.copy()
-                invocation.globals['trace_tail'] = False
-                secret_hash = replay_secret(env,invocation)
-            produced()
+            if solo:
+                t,results[ordinal] = replay_tweak(env,t,'short')
+            else:
+                produced()
             called = True
         elif t.addr==setter:
             require(called and acquired,f'{kind} setter before node or acquire')
@@ -586,8 +623,9 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             option = integer(t,t.regs.x1)
             effects = publication.apply(env,t,cell,option,result,observed_flag)
             publication.check_effects(env,t,effects,cell,result)
-            prior = t.globals.get(kind,())
-            t.globals[kind] = prior+((effects,result,secret_hash if small and ordinal==0 else None),)
+            if solo:
+                sample = publish_cell(t,effects,env.n,result)
+                t.globals['solo_writes'] += ((kind,sample),)
             return_call(t)
             ordinal += 1
             if ordinal<publications:
@@ -603,6 +641,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
                 agrees(t,getattr(t.regs,op.reg_name(op.operands[0].reg)),1,'recurrent ticket increment')
                 for constraint in set(t.solver.constraints)-set(domain.solver.constraints):
                     agrees(domain,constraint,True,f'{kind} publication excluded a selected row')
+                t.inspect.remove_breakpoint('mem_read',bp=index_guard)
                 after_job(t)
                 return
             if op.mnemonic in ('ldapr','ldapur'):
@@ -611,7 +650,10 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
                 agrees(t,getattr(t.regs,op.reg_name(mem.base))+mem.disp,cell+flag_offset,f'selected {kind} flag')
                 selected = group.location(ordinal) if group else slot+ordinal
                 agrees(t,c.ULT(selected,cell_count),True,'selected worker flag outside allocation')
-                observed_flag = c.ite_dict(selected,flags,flags[0])
+                if solo:
+                    observed_flag = t.memory.load(integer(t,cell)+flag_offset,8,endness='Iend_LE',inspect=False)
+                else:
+                    observed_flag = c.ite_dict(selected,flags,flags[0])
                 agrees(t,observed_flag,3,'selected worker cell was already claimed')
                 setattr(t.regs,op.reg_name(op.operands[0].reg),observed_flag)
                 t.regs.pc = op.address+4

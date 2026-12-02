@@ -1,4 +1,5 @@
 """Check recursive SHA-2 XMSS and FORS node construction and base-case dispatch."""
+from sha2_tree_hash import replay_tweak
 from wots_chains import (KEY, RESULT, agrees, angr, blob, c, integer, load,
                          require, return_call, wrbytes)
 
@@ -20,7 +21,7 @@ def verify(env, xmss):
     replay(env,xmss,s,blob('node_result',n))
 
 
-def replay(env,xmss,s,result):
+def replay(env,xmss,s,result,live=False):
     """Prove the dispatcher's return contract for the supplied native invocation."""
     n = env.n
     def fn(stem, arm=False):
@@ -50,8 +51,11 @@ def replay(env,xmss,s,result):
         if event=='mem_read':
             spans.extend(((sk,sk+n),(addr,addr+32)))
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'tree-node memory extent')
-    for event in ('mem_read','mem_write'):
-        s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:access(st,e))
+    def guard(state):
+        return [(ev,state.inspect.b(ev,when=angr.BP_BEFORE,action=lambda st,e=ev:access(st,e)))
+                for ev in ('mem_read','mem_write')]
+    previous_calls = s.globals.get('calls',())
+    s.globals['node_guards'] = guard(s)
     children = [blob('child_root',n) for _ in range(2)]
     s.globals['calls'] = ()
     todo,ends = [(s,0)],[]
@@ -67,13 +71,17 @@ def replay(env,xmss,s,result):
             if xmss:
                 agrees(st,height==0,seq==('leaf',),'XMSS height-zero case')
             require(seq in (('batch',),('leaf',),('left','right','pair')),'missing tree-node computation')
-            agrees(st,load(st,out,n),result,'returned node root')
+            expected = st.globals['parent_hash'] if live and seq==('left','right','pair') else result
+            agrees(st,load(st,out,n),expected,'returned node root')
             agrees(st,st.regs.sp,stack,'node frame restoration')
             for j,v in enumerate(registers,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'tree-node preserved register')
             for j,v in enumerate(vectors,8):
                 agrees(st,getattr(st.regs,f'q{j}')[63:0],v,'tree-node preserved vector')
-            ends.append(st)
+            for event,bp in st.globals['node_guards']:
+                st.inspect.remove_breakpoint(event,bp=bp)
+            st.globals['calls'] = previous_calls
+            ends.append((st,expected))
             continue
         if pc==batch or (steps and pc==body[0]):
             recur = pc!=batch
@@ -103,6 +111,15 @@ def replay(env,xmss,s,result):
             agrees(st,load(st,x[1],28),expected,'tree-node parent address')
             for j,v in enumerate(children,2):
                 agrees(st,load(st,x[j],n),v,'tree-node hash child order')
+            if live:
+                for event,bp in st.globals['node_guards']:
+                    st.inspect.remove_breakpoint(event,bp=bp)
+                st,expected = replay_tweak(env,st,'pair')
+                st.globals['node_guards'] = guard(st)
+                st.globals['parent_hash'] = expected
+                st.globals['calls'] += ('pair',)
+                todo.append((st,steps+1))
+                continue
             label,value = 'pair',result
         else:
             require(body[0]<=pc<body[1],'unknown tree-node callee')
@@ -115,4 +132,5 @@ def replay(env,xmss,s,result):
         return_call(st)
         todo.append((st,steps+1))
     require(ends and not c.Solver().satisfiable(extra_constraints=[*s.solver.constraints,
-            ~c.Or(*(c.And(*t.solver.constraints) for t in ends))]),'uncovered tree-node input')
+            ~c.Or(*(c.And(*t.solver.constraints) for t,_ in ends))]),'uncovered tree-node input')
+    return ends

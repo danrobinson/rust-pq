@@ -6,57 +6,30 @@ from wots_chains import STACK,agrees,angr,blob,c,integer,load,put,require,return
 
 @dataclass(frozen=True)
 class CellSample:
-    ticket: int
-    ordinal: int
     base: int
     flag: int
-    transitions: tuple
-    writes: tuple
     digest: object
 
 
-def cell_samples(done,ticket,row_count,publications,n):
-    """Instantiate one checked helper path for every sorted ticket admitted on that path."""
-    choices = done.solver.eval_upto(ticket,row_count+1)
-    require(choices and all(i<row_count for i in choices),'helper publication outside the queue')
-    for i in choices:
-        for ordinal,(effects,result,derive) in enumerate(publications):
-            dest,updates,returned,writes = effects
-            # Specialize a proved hash transcript to this ticket. Opaque callees
-            # receive independent outputs even when their instruction paths coincide.
-            require(result.op=='BVS','worker producer result is not an independent contract input')
-            subst = {ticket.hash():c.BVV(i,64)}
-            value = derive(subst) if derive else blob(f'worker_ticket_{i}_output_{ordinal}',n)
-            subst[result.hash()] = value
-            def apply(expr):
-                return c.simplify(c.replace_dict(expr,subst))
-            def address(expr):
-                resolved = apply(expr)
-                require(resolved.concrete,'worker ticket did not determine a physical destination')
-                return resolved.concrete_value
-            base = address(dest)
-            _,_,release,_,new = updates[-1]
-            flag = address(release)
-            require(flag==base+(0 if n==24 else n),'worker release differs from selected cell')
-            require(c.is_true(apply(new)==0) and c.is_true(apply(returned)==value),
-                    'worker publication lost the instantiated producer result or release')
-            physical = tuple((address(addr),apply(data)) for _,addr,data in writes)
-            transitions = tuple((apply(before),apply(after)) for _,_,addr,before,after in updates
-                                if address(addr)==flag)
-            require(len(transitions)==2,'worker initializer changed its flag location')
-            yield CellSample(i,ordinal,base,flag,transitions,physical,value)
-
-
-def publish_before_join(t,samples):
-    """Apply disjoint helper effects to the shared allocation before the guard runs."""
-    for sample in samples:
-        (fresh,claimed),(running,completed) = sample.transitions
-        agrees(t,unsigned(t,sample.flag),fresh,'helper claimed an occupied result cell')
-        t.memory.store(sample.flag,claimed,endness='Iend_LE',inspect=False)
-        for addr,data in sample.writes:
-            t.memory.store(addr,data,endness='Iend_BE',inspect=False)
-        agrees(t,unsigned(t,sample.flag),running,'payload overwrote initializer flag')
-        t.memory.store(sample.flag,completed,endness='Iend_LE',inspect=False)
+def publish_cell(state,effects,n,value):
+    """Apply one checked initializer to the scheduled worker's shared memory."""
+    destination,updates,returned,writes = effects
+    base = integer(state,destination)
+    flag = base+(0 if n==24 else n)
+    first,last = updates
+    for update in (first,last):
+        agrees(state,update[2],flag,'initializer flag moved away from its cell')
+    agrees(state,returned,value,'initializer lost its producer result')
+    def transition(update):
+        _,_,_,old,new = update
+        word = state.memory.load(flag,8,endness='Iend_LE',inspect=False)
+        agrees(state,word,old,'initializer observed a different shared flag')
+        state.memory.store(flag,new,endness='Iend_LE',inspect=False)
+    transition(first)
+    for _,addr,data in writes:
+        state.memory.store(integer(state,addr),data,endness='Iend_BE',inspect=False)
+    transition(last)
+    return CellSample(base,flag,value)
 
 
 @dataclass(frozen=True)

@@ -98,31 +98,35 @@ def replay_seed(env,state,seed):
     return returned,expected
 
 
-def replay_secret(env,state):
-    """Check the worker's native short hash and retain its ticket-dependent SHA input."""
+def replay_tweak(env,state,operation):
+    """Execute a worker hash and return its native state and checked digest."""
     n = env.n
-    pc,words = env.image.function(b'4hash11thash_short'+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')
-    require(state.addr==pc,'wrong FORS short hash entry')
+    stem = {'short':b'11thash_short','pair':b'10thash_pair'}[operation]
+    pc,words = env.image.function(b'4hash'+stem+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')
+    require(state.addr==pc,'wrong worker tweakable hash entry')
     key,address,left = [integer(state,getattr(state.regs,f'x{i}')) for i in range(3)]
-    equal(state,state.regs.x3,n,'FORS short hash input length')
-    # seed_record places the SHA-256 words after the SHA-512 words and,
-    # only at width 32, the public seed. All eight words are little-endian.
-    prefix = key+64+(n if n==32 else 0)
-    initial = [load(state,prefix+4*i,4).reversed for i in range(8)]
+    right = 0
+    if operation=='short':
+        equal(state,state.regs.x3,n,'FORS short hash input length')
+    else:
+        right = integer(state,state.regs.x3)
+    # seed_record stores SHA-512 first. At width 32 the public seed precedes SHA-256.
+    wide = operation=='pair' and n!=16
+    prefix = key if wide else key+64+(n if n==32 else 0)
+    size = 8 if wide else 4
+    initial = [load(state,prefix+size*i,size).reversed for i in range(8)]
     native = load(state,address,28)
     compressed = c.Concat(native.get_byte(8),native.get_bytes(0,8).reversed,native.get_byte(12),
                           *(native.get_bytes(off,4).reversed for off in (16,20,24)))
     msg = c.Concat(compressed,load(state,left,n))
-    sha = Compression(16,None)
+    if operation=='pair':
+        msg = c.Concat(msg,load(state,right,n))
+    sha = Compression(32 if wide else 16,None)
     expected = hash_suffix(sha,initial,msg,n)
     with round_hooks(env,pc,words,(sha,)):
         hooks = {at:'copy' for at,symbol in env.stubs.items() if symbol=='memcpy'}
-        execute(env.project,env.image,state,pc,words,n,'short',hooks,expected,key,address,left,0)
-    def specialize(subst):
-        words = [c.simplify(c.replace_dict(word,subst)) for word in initial]
-        transcript = c.simplify(c.replace_dict(msg,subst))
-        return hash_suffix(sha,words,transcript,n)
-    return specialize
+        returned = execute(env.project,env.image,state,pc,words,n,operation,hooks,expected,key,address,left,right)
+    return returned,expected
 
 
 def verify(path, image, n, operation):

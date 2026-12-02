@@ -107,7 +107,7 @@ def retire(env,t,loop,pool,arc,scrub):
     pc = t.addr
     t.memory.store(address,old+t.regs.x28,endness='Iend_LE',inspect=False)
     t.regs.x8,t.regs.pc = old,pc+4
-    return Retirement(pc,address,unsigned(t,address),old,arc+128,unsigned(t,arc+128,4))
+    return Retirement(pc,address,unsigned(t,address),old,arc+128,unsigned(t,arc+128,4)),t
 
 
 def joined_return(env,t,dispatch,pool,frame,resume,release):
