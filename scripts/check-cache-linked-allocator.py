@@ -132,12 +132,40 @@ example (s : State) (start : s.pc={drop}) :
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
     from cache_wots_sign import verify as check_wots_driver
+    from cache_wots_recover import Recovery
+    zero, = [a for a,name in imports.items() if name=="_bzero"]
+    from cache_xmss_recover import verify as check_xmss
     for width in (16,24,32):
+        for height in ((4,8) if width==32 else (3,9)):
+            check_xmss(project,image,width,height)
+        Recovery(ImageEnv(snapshot,image,width),zero).run()
         check_chain_loop(image,width,imports)
         for kind in ('header','short','pair','secrets'):
             check_packed_hash(project,image,imports,width,kind)
         check_wots_driver(project,image,width)
         if width==16:
+            recovery_pc,recovery_words = image.function(b'4simd16wots_pk_from_sigKj10_EB8_',b'5cache9shake_ops')
+            # Change the WOTS_PK type constant in the serialized sponge prefix.
+            type_at = 207
+            require(recovery_words[type_at]&0xffc003ff==0xbd0003e0,'unexpected WOTS_PK address immediate')
+            mutant = replace_word(recovery_pc+4*type_at,(recovery_words[type_at]&0x003ffc00)|0xb90003ff)
+            try:
+                Recovery(ImageEnv(snapshot,mutant,width),zero).run()
+            except ValueError as exc:
+                if 'T absorbs seed' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted changed WOTS_PK address type')
+            xmss_pc,xmss_words = image.function(b'5cache9shake_ops16xmss_pk_from_sigKj10_EB6_',b'6slhdsa')
+            parity, = [k for k,w in enumerate(xmss_words) if w & 0xfff8001f == 0x37000019]
+            mutant = replace_word(xmss_pc+4*parity,xmss_words[parity]^(1<<24))
+            try:
+                check_xmss(project_for(mutant),mutant,width,3)
+            except ValueError as exc:
+                if 'incorrect XMSS parent hash address or child order' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted reversed XMSS sibling selection')
             chain_pc,chain_words = image.function(b'4simd6chainsKj10_EB8_',b'5cache9shake_ops')
             advance, = [k for k,w in enumerate(chain_words) if w==0x110006d6]
             mutant = replace_word(chain_pc+4*advance,chain_words[advance]+0x400)

@@ -56,6 +56,8 @@ HEAP, DIGITS, SIG, READBUF, WRITEBUF = (
 
 
 class Batch:
+    lanes = 2
+
     def __init__(self, env, kind, path):
         self.e, self.n, self.kind = env, env.n, kind
         self.chain_count = 2 * env.n + 3
@@ -96,6 +98,10 @@ class Batch:
                 env.fun(b"6Sponge6finish", b"8shake256"),
             ]
         )
+        self.initialize_state()
+
+    def initialize_state(self):
+        env,kind = self.e,self.kind
         self.seed, self.sk = blob("pk_seed", self.n), blob("sk_seed", self.n)
         self.layer, self.tree, self.kp = (
             blob("layer", 4),
@@ -229,7 +235,7 @@ class Batch:
         # Indices come from a valid permutation; every symbolic access is checked before it
         # is redirected. The scratch materializes exactly the bytes named by the proven address.
         if kind == "read":
-            for k in range(self.at, min(self.chain_count, self.at + 2)):
+            for k in range(self.at, min(self.chain_count, self.at + self.lanes)):
                 idx = self.ids[k]
                 if expr.variables != idx.variables:
                     continue
