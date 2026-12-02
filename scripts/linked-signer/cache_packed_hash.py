@@ -2,7 +2,7 @@
 import angr
 import claripy as c
 import arm_vector_ir
-from driver import clobber_scratch, integer as unique, load_blocks, store_blocks
+from driver import clobber_scratch, integer as unique, load_blocks, store_blocks, retire_frame
 from image import require
 from cell_drop import prove
 from wots_chains import matrix,padded
@@ -126,7 +126,11 @@ def run(project,image,imports,n,kind,s,body,header,permute,inputs,outputs,observ
             require(not called,'duplicate packed hash permutation')
             ptr = integer(s.regs.x0)
             if permutation_frame is not None:
-                observe_sp(permutation_frame(integer(s.regs.sp),ptr))
+                top = integer(s.regs.sp)
+                bottom = permutation_frame(top,ptr)
+                retire_frame(s,bottom,top)
+                if observe_sp is not None:
+                    observe_sp(bottom)
             prove(s,load(ptr,1600)==matrix(inputs),'incorrect packed Keccak input')
             store(ptr,matrix(outputs))
             called = True

@@ -4,7 +4,8 @@ from wots_chains import (KEY,STACK,RESULT,RETURN,agrees,angr,blob,c,integer,load
                          require,return_call,wrbytes)
 
 
-def verify(env,count,zero):
+def verify(env,count,zero,*,caller=None):
+    from driver import load_blocks,retire_frame,store_blocks
     n = env.n
     def fn(stem):
         return env.fun(b'4simd'+stem+f'Kj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
@@ -17,17 +18,29 @@ def verify(env,count,zero):
             for name,addr in env.image.symbols:
                 if addr==target and b'7try_map' in name:
                     allowed.append(env.fun(name,b''))
-    s = env.blank(begin)
-    pk,ad,src = [KEY+0x170000+j*65536 for j in range(3)]
-    seed,native,base,height = blob('public_seed',n),blob('native_address',32),blob('base',8),blob('height',4)
+    if caller is None:
+        s = env.blank(begin)
+        pk,ad,src = [KEY+0x170000+j*65536 for j in range(3)]
+        seed,native,base,height = blob('public_seed',n),blob('native_address',32),blob('base',8),blob('height',4)
+        children = [blob('child',n) for _ in range(2*count)]
+        wrbytes(s,pk,seed)
+        wrbytes(s,ad,native)
+        for j,child in enumerate(children):
+            wrbytes(s,src+j*n,child)
+        for j,v in enumerate((pk,ad,height.zero_extend(32),base,src,2*count,RESULT,count)):
+            setattr(s.regs,f'x{j}',v)
+    else:
+        s = caller
+        require(s.addr==begin,'incorrect live SHAKE parent entry')
+        pk,ad,src = [integer(s,v) for v in (s.regs.x0,s.regs.x1,s.regs.x4)]
+        agrees(s,s.regs.x5,2*count,'incorrect live child count')
+        agrees(s,s.regs.x7,count,'incorrect live parent count')
+        seed,native = load(s,pk,n),load(s,ad,28)
+        height,base = s.regs.w2,s.regs.x3
+        children = [load(s,src+j*n,n) for j in range(2*count)]
     tree,layer = native.get_bytes(0,8).reversed,native.get_bytes(8,4).reversed
-    children = [blob('child',n) for _ in range(2*count)]
-    wrbytes(s,pk,seed)
-    wrbytes(s,ad,native)
-    for j,child in enumerate(children):
-        wrbytes(s,src+j*n,child)
-    for j,v in enumerate((pk,ad,height.zero_extend(32),base,src,2*count,RESULT,count)):
-        setattr(s.regs,f'x{j}',v)
+    stack,dst,resume = [integer(s,v) for v in (s.regs.sp,s.regs.x6,s.regs.lr)]
+    domain = tuple(s.solver.constraints)
     abi = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     def guard(st,event):
@@ -35,26 +48,30 @@ def verify(env,count,zero):
         size = getattr(st.inspect,event+'_length')
         if size is None:
             size = getattr(st.inspect,event+'_expr').size()//8
-        spans = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+count*n)]
+        spans = [(integer(st,st.regs.sp),stack),(dst,dst+count*n)]
         if event=='mem_read':
             cp,cs = env.const
             spans += [(cp,cp+cs),(ad,ad+32),(pk,pk+n),(src,src+n*2*count)]
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'SHAKE XMSS parent memory extent')
-    for event in ('mem_read','mem_write'):
-        s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:guard(st,e))
+    guards = [(ev,s.inspect.b(ev,when=angr.BP_BEFORE,action=lambda t,e=ev:guard(t,e)))
+              for ev in ('mem_read','mem_write')]
     outputs = []
     for _ in range(170*(count//8+1)):
         pc = s.addr
-        if pc==RETURN:
+        if pc==resume:
             require(len(outputs)==count,'missing SHAKE parent')
             expected = c.Concat(*outputs) if count>1 else outputs[0]
-            agrees(s,load(s,RESULT,count*n),expected,'returned SHAKE parent array')
-            agrees(s,s.regs.sp,STACK,'SHAKE parent SP')
+            agrees(s,load_blocks(s,dst,count*n),expected,'returned SHAKE parent array')
+            agrees(s,s.regs.sp,stack,'SHAKE parent SP')
             for j,v in enumerate(abi,18):
                 agrees(s,getattr(s.regs,f'x{j}'),v,'SHAKE parent ABI')
             for j,v in enumerate(simd,8):
                 agrees(s,getattr(s.regs,f'q{j}')[63:0],v,'SHAKE parent SIMD ABI')
-            return
+            require(not c.Solver().satisfiable(extra_constraints=[*domain,~c.And(*s.solver.constraints)]),
+                    'SHAKE parent replay restricted its inputs')
+            for ev,bp in guards:
+                s.inspect.remove_breakpoint(ev,bp=bp)
+            return s,expected
         if pc==env.permute:
             off = len(outputs)
             require(off<count,'extra parent permutation')
@@ -66,8 +83,10 @@ def verify(env,count,zero):
                 lanes.append(padded(c.Concat(seed,adr,children[2*idx],children[2*idx+1])))
             p = integer(s,s.regs.x0)
             agrees(s,load(s,p,1600),matrix(lanes),'XMSS packed parent permutation input')
-            hashes = [blob('permuted_parent',200) for _ in range(8)]
-            wrbytes(s,p,matrix(hashes))
+            top = integer(s,s.regs.sp)
+            retire_frame(s,env.packed_lanes.frame(top,p),top)
+            hashes = [env.packed_lanes.apply(lane) for lane in lanes]
+            store_blocks(s,p,matrix(hashes))
             outputs.extend(v.get_bytes(0,n) for v in hashes[:active])
             return_call(s)
         elif pc==zero:
