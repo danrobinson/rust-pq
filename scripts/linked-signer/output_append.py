@@ -38,7 +38,7 @@ def check_digest_copy(s,width):
     return addresses[0]
 
 
-def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names, xmss_header, pair_slot):
+def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy, edges, start, frame, diverging, names, xmss_header, pair_slot, fors_header):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
     guards = sorted(pc for pc in paths if code[pc].mnemonic=='cmp'
@@ -297,7 +297,10 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
     seed_origin = check_wots_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,width,layer_head,advance,recovery)
     from fors_inputs import verify as check_fors_inputs
-    check_fors_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,recovery,seed_origin)
+    address_slot = check_fors_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,recovery,seed_origin)
+    from cache_worker_capture import verify as check_capture
+    check_capture(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,recovery,seed_origin,
+                  table_size,xmss_header,fors_header,address_slot)
     check_cached_root(project,code,edges,predecessors,start,frame,fp_offset,diverging,width,table_init,layer_head,advance,layer_loops[1],next(iter(recovery.root_slots)))
     check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,start,frame,layer_head,advance,
                           layer_loops[2:],transitions,active_origins,recovery,header,seed_origin)

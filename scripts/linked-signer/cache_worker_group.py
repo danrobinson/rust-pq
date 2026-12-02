@@ -7,7 +7,7 @@ class PackedGroup:
         self.n = env.n
         self.a,self.k = geometry
         self.active,self.small,self.first = active,small,first
-        self.cutoff = min(self.a,8)
+        self.cutoff = min(self.a,7)
         self.height = blob('group_node_height',4)
         self.digits = blob('indices_pointer',8)
         self.stages = ([None,*range(self.cutoff)] if small else [self.height.zero_extend(32)])
@@ -22,7 +22,7 @@ class PackedGroup:
     def start(self,s,indices):
         s.add_constraints(c.ULE(self.first,self.k-self.active))
         if not self.small:
-            s.add_constraints(c.ULT(self.height,self.a))
+            s.add_constraints(c.UGE(self.height,self.cutoff),c.ULT(self.height,self.a))
         put(s,indices+8,self.digits,8)
         put(s,indices+16,self.k,8)
 

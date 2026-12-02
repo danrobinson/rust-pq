@@ -8,7 +8,7 @@ import angr
 
 
 def verify(project,code,edges,preds,start,frame,fp,diverging,rec,seed_origin):
-    verify_address(project,code,edges,preds,start,fp,diverging,rec)
+    address_slot = verify_address(project,code,edges,preds,start,fp,diverging,rec)
     call = rec.call
     decode = next(iter(rec.decode)) if rec.shake else call
     require(not rec.shake or len(rec.decode)==1,'missing unique FORS digit decoder')
@@ -49,6 +49,8 @@ def verify(project,code,edges,preds,start,frame,fp,diverging,rec,seed_origin):
             prove(st,c.And(getattr(st.regs,height)==h,getattr(st.regs,count)==k,getattr(st.regs,length)==(h*k+7)//8),
                   'incorrect FORS geometry or message digest extent')
         walk(project,t,{md.address+4:result},12)
+
+    return address_slot
 
 
 def verify_address(project,code,edges,preds,start,fp,diverging,rec):
@@ -130,6 +132,8 @@ def verify_address(project,code,edges,preds,start,fp,diverging,rec):
         if dest is None:
             require(ptr.concrete and sp<=ptr.concrete_value<=sp+fp-12,'invalid FORS recovery address pointer')
         prove(s,s.memory.load(ptr,28,endness='Iend_LE',inspect=False)==adrs,'incorrect FORS recovery address copy')
+
+    return saved
 
 
 def check_decoder(env,height,count):

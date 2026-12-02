@@ -66,7 +66,7 @@ def check_frame_writes(image,start,size,installed,cleanup,header,project,width,r
     words = [int.from_bytes(code[p].bytes,"little") for p in code]
     first_cleanup = cleanup_sites(start,words,drop)[0][0]
     pair_slot = result_pair_slot(code,first_cleanup)
-    output,signature_header,transitions,pair_origins = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy,edges,start,frame.address,diverging,{addr:name for name,addr in image.symbols},xmss_header,pair_slot)
+    output,signature_header,transitions,pair_origins = append_writes(project,code,paths,predecessors,fp_offset,width,reserve,output_alloc,malloc,memcpy,edges,start,frame.address,diverging,{addr:name for name,addr in image.symbols},xmss_header,pair_slot,fors_header)
     check_fors_loop(project,code,paths,predecessors,transitions,width,fors_header)
     bulk, = [pc for pc,(_,_,reg) in transitions.items() if reg is not None]
     copy, = [pc for pc in paths if code[pc].mnemonic=='bl' and code[pc].operands[0].imm==memcpy]

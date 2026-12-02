@@ -228,7 +228,7 @@ def verify(environment,geometries,shake=False):
         for a,k in geometries:
             for first in range(0,k,8):
                 active = min(8,k-first)
-                for small in ([True,False] if a>8 else [True]):
+                for small in ([True,False] if a>7 else [True]):
                     arms.append(check_arm(environment(),False,(a,k),True,active,small,first))
             print(f'SHAKE worker checked all grouped tickets for a={a}, k={k}',flush=True)
     else:
