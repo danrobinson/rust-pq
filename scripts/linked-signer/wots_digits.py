@@ -32,6 +32,19 @@ from driver import (
 )
 
 
+def check_digit_sum(value,digits):
+    def terms(expr):
+        if expr.op == "__add__":
+            return [term for arg in expr.args for term in terms(arg)]
+        return [c.backends.z3.convert(c.simplify(expr)).sexpr()]
+
+    require(
+        sorted(terms(value))
+        == sorted(term for digit in digits for term in terms(digit)),
+        "unrolled sum of all message digits",
+    )
+
+
 def verify(path, image, n):
     row, param, _, _, hooks = objects(path, image, n, "s", "shake")
     return verify_body(image,n,Driver(row,param,"slh_sign_internal","shake"),hooks)
@@ -114,16 +127,7 @@ def verify_body(image,n,model,hooks):
 
         if s.addr == sum_pc:
 
-            def terms(expr):
-                if expr.op == "__add__":
-                    return [term for arg in expr.args for term in terms(arg)]
-                return [c.backends.z3.convert(c.simplify(expr)).sexpr()]
-
-            require(
-                sorted(terms(s.regs.w8))
-                == sorted(term for digit in digits for term in terms(digit)),
-                "unrolled sum of all message digits",
-            )
+            check_digit_sum(s.regs.w8,digits)
             s.regs.w8 = digit_sum
             s.globals["checked_sum"] = True
         if s.addr == base:

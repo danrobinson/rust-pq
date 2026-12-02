@@ -1,5 +1,6 @@
 """Follow the recovered FORS root through the per-layer WOTS signature append."""
 from cache_serial_wots import Wots
+from wots_digits_native import replay_digits
 from wots_chains import STACK,agrees,angr,c,integer,load,require,return_call
 
 
@@ -11,6 +12,7 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
     width = n*wots.count
     zero,free = [env.fun(stem,b'___rustc')[0] for stem in (b'___rust_alloc_zeroed',b'___rust_dealloc')]
     frame = integer(t,t.regs.sp)
+    digit_capacity = None
     allocated = False
     signed = None
     def access(st,event):
@@ -32,14 +34,21 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
             ranges.append((dest,dest+width))
         require(any(lo<=at and at+size<=hi for lo,hi in ranges),
                 f'joined WOTS {event} outside live storage at {at:#x}')
-    guards = []
-    for event in ('mem_read','mem_write'):
-        bp = t.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:access(st,e))
-        guards.append((event,bp))
+    def watch(st):
+        return [(ev,st.inspect.b(ev,when=angr.BP_BEFORE,action=lambda state,e=ev:access(state,e)))
+                for ev in ('mem_read','mem_write')]
+    guards = watch(t)
     for _ in range(80):
         pc = t.addr
         if pc==wots.digits:
-            wots.decode(t,root)
+            require(not wots.ready,'duplicate joined WOTS digit conversion')
+            for event,bp in guards:
+                t.inspect.remove_breakpoint(event,bp=bp)
+            t,ptr,digit_capacity = replay_digits(env,t,wots.digits,root,digits)
+            if shake:
+                digits = wots.digits_ptr = ptr
+            wots.ready = True
+            guards = watch(t)
         elif pc==wots.sign:
             check_keys(t)
             require(signed is None and ids is None,'WOTS sign before FORS cleanup or duplicate call')
@@ -61,7 +70,7 @@ def wots_append(env,t,signer,length,imports,shim,shake,root,sk,seed,address,laye
                 ids = None
             else:
                 require(shake and signed is not None and digits is not None,'unexpected pre-append free')
-                args = (digits,4*wots.count,4)
+                args = (digits,4*digit_capacity,4)
                 digits = None
             for i,arg in enumerate(args):
                 agrees(t,getattr(t.regs,f'x{i}'),arg,'joined WOTS temporary deallocation')

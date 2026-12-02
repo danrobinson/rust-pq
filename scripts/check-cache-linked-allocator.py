@@ -56,6 +56,35 @@ def replace_word(image,pc, replacement):
     return Image(bytes(changed))
 
 
+def check_digit_growth(snapshot,image):
+    from cache_serial_wots import Wots
+    from wots_chains import KEY,STACK,ImageEnv,blob,wrbytes
+    from wots_digits_native import replay_digits
+    def run(im,n,move):
+        env = ImageEnv(snapshot,im,n)
+        entry = Wots(env,True,KEY+0x20000).digits
+        s = env.blank(entry)
+        s.regs.x0,s.regs.x8 = KEY,STACK+64
+        message = blob('root_for_WOTS_digits',n)
+        wrbytes(s,KEY,message)
+        _,ptr,capacity = replay_digits(env,s,entry,message,KEY+0x20000,move_on_growth=move)
+        return ptr,capacity
+    for n in (16,24,32):
+        _,a = run(image,n,False)
+        _,b = run(image,n,True)
+        require(a==b,'moving a digit allocation changed its returned capacity')
+    pc,words = image.function(b'4wots11wots_digitsKj10_EB4_',b'6slhdsa4wots')
+    index, = [i for i,w in enumerate(words) if w==0x5283c009]
+    mutant = replace_word(image,pc+4*index,words[index]^(1<<10))
+    try:
+        run(mutant,16,True)
+    except ValueError as exc:
+        if 'incorrect WOTS message or checksum digit' not in str(exc):
+            raise
+    else:
+        raise ValueError('WOTS digits accepted an incorrect checksum bias')
+
+
 def check_image(snapshot):
     data = snapshot.read_bytes()
     image = Image(data)
@@ -120,6 +149,7 @@ example (s : State) (start : s.pc={drop}) :
     project = project_for(image)
     from wots_digits_native import check_digest_functions, check_vector_digits
     code,names = check_digest_functions(project,image,memcpy)
+    check_digit_growth(snapshot,image)
     bias, = [i for i in code.values() if i.mnemonic=='movi' and i.op_str=='v1.4s, #0xf0']
     # Change 240 per lane to 224 by clearing bit 4 of the immediate.
     mutant = replace_word(image,bias.address,word(image,bias.address) ^ (1 << 9))
