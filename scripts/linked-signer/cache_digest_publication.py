@@ -44,6 +44,31 @@ class FreshPublication:
                 tuple((site,destination+offset,instantiate(data)) for site,offset,data in self.writes))
 
 
+    def check_effects(self,env,t,effects,destination,expected_digest):
+        at,updates,digest,writes = effects
+        n = self.width
+        agrees(t,at,destination,'returned worker cell')
+        require(len(updates)==2,'wrong number of worker flag updates')
+        for update,(opcode,old,new) in zip(updates,((0xc8ea7e69,3,1),(0xf8e88268,1,0)),strict=True):
+            site,word,address,observed,written = update
+            require(word==opcode and env.image.read(b'__text',site,4)==word.to_bytes(4,'little'),
+                    'worker flag instruction')
+            agrees(t,address,destination+(0 if n==24 else n),'worker flag update address')
+            agrees(t,observed,old,'worker flag read half')
+            agrees(t,written,new,'worker flag write half')
+        agrees(t,digest,expected_digest,'returned worker digest')
+        require(tuple(site for site,_,_ in writes)==self.sites,'worker callback instruction order')
+        covered = set()
+        for _,addr,data in writes:
+            offset = integer(t,addr-at-(8 if n==24 else 0))
+            width = data.size()//8
+            lanes = set(range(offset,offset+width))
+            require(0<=offset and offset+width<=n and not covered & lanes,'worker store footprint')
+            agrees(t,data,expected_digest.get_bytes(offset,width),'worker stored digest bytes')
+            covered.update(lanes)
+        require(len(covered)==n,'incomplete worker digest publication')
+
+
 def verify(env, setter, backend, callback, rebases, stores, fresh):
     n = env.n
     cell, option = KEY+0x1140000, KEY+0x1141000

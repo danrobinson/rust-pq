@@ -6,7 +6,7 @@ from wots_chains import (KEY,STACK,RESULT,agrees,angr,blob,c,integer,load,put,re
                          return_call,unsigned,wrbytes)
 
 
-def verify(env,geometry,shake,hit,imports,cold=False):
+def verify(env,geometry,shake,hit,imports,cold=False,publication=None):
     n = env.n
     h,d,hp,a,k = geometry
     md = (a*k+7)//8
@@ -148,7 +148,7 @@ def verify(env,geometry,shake,hit,imports,cold=False):
             require(not todo,'sort omitted a scheduled job')
             rows = [load(s,queue+32*j+8,24) for j in range(len(planned))]
             check_dispatch_inputs(env,s,spans,alloc,shim,family,queue,capacity,rows,active*hp,k*(a+1),
-                                  layers,indices,shake,workers,guards,operands)
+                                  layers,indices,shake,workers,guards,operands,publication)
             return
         if at==alloc:
             require(stage in (0,2),'unexpected job-planner allocation')
@@ -198,7 +198,7 @@ def verify(env,geometry,shake,hit,imports,cold=False):
     raise ValueError('native queue planning failed to finish')
 
 def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, capacity, rows,
-                          xmss_count, fors_count, layers, indices, shake, workers, guards, operands):
+                          xmss_count, fors_count, layers, indices, shake, workers, guards, operands, publication):
     """Continue the planner's machine state through compaction and cell allocation to dispatch."""
     n = env.n
     dispatch, = [at for name,at in env.image.symbols if b'4pool7execute' in name and
@@ -278,4 +278,4 @@ def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, 
         for event,bp in guards:
             t.inspect.remove_breakpoint(event,bp=bp)
         follow_claimed(env,t,family,dispatch,worker,trampoline,pool,closure,capture(0),capture(1)+16,
-                       c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows)
+                       c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows,publication=publication)

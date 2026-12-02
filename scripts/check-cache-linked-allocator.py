@@ -530,6 +530,15 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('worker accepted exchanged FORS variants')
+        require(words[80]==0x52000121,'unexpected XMSS sibling index instruction')
+        mutant = replace_word(image,pc+80*4,0x2a0903e1)  # MOV W1,W9
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,False,imports)
+        except ValueError as exc:
+            if 'selected XMSS node argument' not in str(exc):
+                raise
+        else:
+            raise ValueError('worker accepted the selected leaf in place of its XMSS sibling')
         pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.
@@ -565,6 +574,7 @@ def batch_worker_dispatch(snapshot,width):
 
 
 def batch_signer_geometry(snapshot,width):
+    from cache_publication import verify as check_publication
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
     from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
@@ -577,6 +587,7 @@ def batch_signer_geometry(snapshot,width):
     from cache_sha2_digest_leaves import verify as check_digest_leaves
     from cache_public_entry import verify as check_public_entry
     image = Image(snapshot.read_bytes())
+    publication = check_publication(image,snapshot,ROOT,(width,))[width]
     imports = import_stubs(image,snapshot)
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     memcpy = import_address(image,snapshot,'_memcpy')
@@ -599,7 +610,7 @@ def batch_signer_geometry(snapshot,width):
             for hit in (False,True):
                 check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                 for cold in (False,True):
-                    check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold)
+                    check_native_plan(ImageEnv(snapshot,image,width),geometry,shake,hit,imports,cold,publication)
             check_public_digest(ImageEnv(snapshot,image,width),shake,m)
         check_digest_leaves(ImageEnv(snapshot,image,width),snapshot,(width,m,*geometry),memcpy,drop,reserve,
                             padding=(width,h)==(16,63) or (width,h)==(32,64))

@@ -70,7 +70,7 @@ def verify(env, family, dispatch, worker, trampoline, pool):
     return follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows)
 
 
-def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows,sorted_rows=None):
+def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows,sorted_rows=None,publication=None):
     """Use the caller's live state for publication, callback entry and the first job lookup."""
     image = env.image
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
@@ -197,7 +197,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                         require(head is not None,'worker skipped row pointer load')
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
                         if sorted_rows is not None:
-                            check_selected_job(env,valid,decoder,old,rows,sorted_rows)
+                            check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,publication)
                         return fetch,head
                     require(worker<=site<worker+256,'left worker before reading job tag')
                     valid = next_instruction(env,valid)
@@ -241,7 +241,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
-def check_selected_job(env,state,decoder,ticket,base,sorted_rows):
+def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,publication):
     """Execute the actual tag load and dispatch for any in-range ticket in the sorted plan."""
     start = state.addr
     addr = integer(state,base)
@@ -260,7 +260,7 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows):
         size = integer(st,st.inspect.mem_read_length)
         require(0<=offset and offset+size<=24,'worker tag dispatch read outside selected row')
         st.inspect.mem_read_address = READBUF+offset
-    state.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
+    row_guard = state.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
     code = list(decoder.disasm(env.image.read(b'__text',start,24),start))
     zero, = [ins for ins in code if ins.mnemonic=='cbz' and ins.op_str.startswith('w9,')]
     other, = [ins for ins in code if ins.mnemonic=='b.ne']
@@ -273,6 +273,9 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows):
         if t.addr in targets:
             agrees(t,tag,targets[t.addr],'worker dispatched wrong sorted job variant')
             seen.append(c.And(*t.solver.constraints))
+            if targets[t.addr]==0:
+                t.inspect.remove_breakpoint('mem_read',bp=row_guard)
+                check_xmss_call(env,t,decoder,base+24*ticket,data,closure,family,publication)
         else:
             require(start<=t.addr<=other.address,'unexpected control while decoding job tag')
             if t.addr==zero.address:
@@ -283,3 +286,82 @@ def check_selected_job(env,state,decoder,ticket,base,sorted_rows):
                 require(u.addr>t.addr or u.addr in targets,'unexpected job dispatch back edge')
                 todo.append(u)
     require(not state.solver.satisfiable(extra_constraints=[~c.Or(*seen)]),'missing sorted ticket branch')
+
+
+def check_xmss_call(env,t,decoder,row_addr,row,closure,family,publication):
+    """Follow the selected XMSS row through its node call into the real setter arguments."""
+    from wots_chains import load, return_call
+    def capture(i):
+        return integer(t,unsigned(t,closure+8*i))
+    layers,cells = capture(2),capture(5)
+    layers_base,layer_count = [integer(t,unsigned(t,layers+off)) for off in (8,16)]
+    cell_base,cell_count = [integer(t,unsigned(t,cells+off)) for off in (8,16)]
+    sk,seed = capture(3),capture(4)
+    layer = row.get_bytes(8,8).reversed
+    slot = row.get_bytes(16,8).reversed
+    height = row.get_bytes(4,4).reversed
+    agrees(t,c.ULT(layer,layer_count),True,'selected XMSS layer out of bounds')
+    agrees(t,c.ULT(slot,cell_count),True,'selected XMSS destination out of bounds')
+    layer_rows = {i:load(t,layers_base+40*i,40) for i in range(layer_count)}
+    layer_row = c.ite_dict(layer,layer_rows,layer_rows[0])
+    cell = cell_base+slot*(env.n+8)
+    flag_offset = 0 if env.n==24 else env.n
+    for i in range(cell_count):
+        agrees(t,unsigned(t,cell_base+i*(env.n+8)+flag_offset),3,'XMSS cell modified before first job')
+    def indexed(st):
+        address = st.inspect.mem_read_address
+        if isinstance(address,int) or not address.symbolic:
+            return
+        size = integer(st,st.inspect.mem_read_length)
+        # A paired load can produce two accesses at one PC. Prove the
+        # effective displacement of each access against the actual records.
+        for ptr,data in ((row_addr,row),(layers_base+40*layer,layer_row)):
+            delta = c.simplify(address-ptr)
+            off = st.solver.eval(delta)
+            if off+size<=data.size()//8 and not st.solver.satisfiable(extra_constraints=[delta!=off]):
+                st.memory.store(READBUF,data.get_bytes(off,size),endness='Iend_BE',inspect=False)
+                st.inspect.mem_read_address = READBUF
+                return
+        raise ValueError('XMSS indexed load outside its selected records')
+    t.inspect.b('mem_read',when=angr.BP_BEFORE,action=indexed)
+    producer = (env.fun(f'4simd9xmss_nodeKj{env.n:x}_EB8_'.encode(),b'5cache9shake_ops')[0]
+                if family==b'9shake_ops' else env.fun(f'4xmss9xmss_nodeKj{env.n:x}_EB4_'.encode(),b'6slhdsa')[0])
+    setter, = [a for name,a in env.image.symbols if name.startswith(b'__RINvM') and
+               f'8OnceLockAhj{env.n:x}_E10initialize'.encode() in name and b'10try_insert' in name]
+    result = blob('selected_xmss_node_result',env.n)
+    domain = t.copy()
+    called = acquired = False
+    for _ in range(84):
+        if t.addr==producer:
+            require(not called,'duplicate XMSS node call')
+            leaf = layer_row.get_bytes(32,4).reversed
+            for i,arg in enumerate((sk,(c.LShR(leaf,height)^1).zero_extend(32),height.zero_extend(32),seed)):
+                agrees(t,getattr(t.regs,f'x{i}'),arg,'selected XMSS node argument')
+            agrees(t,load(t,t.regs.x4,32),layer_row.get_bytes(0,32),'selected XMSS node address')
+            t.memory.store(integer(t,t.regs.x8),result,size=env.n,endness="Iend_BE")
+            return_call(t)
+            called = True
+        elif t.addr==setter:
+            require(called and acquired,'XMSS setter before node or acquire')
+            agrees(t,t.regs.x0,cell,'selected XMSS setter destination')
+            agrees(t,unsigned(t,t.regs.x1,1),1,'selected XMSS setter Option tag')
+            agrees(t,load(t,t.regs.x1+1,env.n),result,'selected XMSS setter payload')
+            if publication is not None:
+                option = integer(t,t.regs.x1)
+                effects = publication.apply(env,t,cell,option,result,3)
+                publication.check_effects(env,t,effects,cell,result)
+            for constraint in set(t.solver.constraints)-set(domain.solver.constraints):
+                agrees(domain,constraint,True,'XMSS publication excluded a selected row')
+            return
+        else:
+            op, = decoder.disasm(env.image.read(b'__text',t.addr,4),t.addr)
+            if op.mnemonic in ('ldapr','ldapur'):
+                require(called and not acquired,'unexpected XMSS acquire')
+                mem = op.operands[1].mem
+                agrees(t,getattr(t.regs,op.reg_name(mem.base))+mem.disp,cell+flag_offset,'selected XMSS flag')
+                setattr(t.regs,op.reg_name(op.operands[0].reg),3)
+                t.regs.pc = op.address+4
+                acquired = True
+            else:
+                t = next_instruction(env,t)
+    raise ValueError('selected XMSS job did not reach setter')

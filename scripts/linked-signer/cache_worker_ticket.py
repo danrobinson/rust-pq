@@ -256,28 +256,9 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
         require(t.globals['events']==expected,'incomplete worker job')
         agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
         require(len(t.globals['publications'])==expected.count('publish'),'missing initializer return')
-        for ordinal,(at,updates,digest,writes) in enumerate(t.globals['publications']):
+        for ordinal,effects in enumerate(t.globals['publications']):
             expected_digest = group.value(ordinal) if group else values[ordinal]
-            agrees(t,at,destination(ordinal),'returned worker cell')
-            require(len(updates)==2,'wrong number of worker flag updates')
-            for update,(opcode,old,new) in zip(updates,((0xc8ea7e69,3,1),(0xf8e88268,1,0)),strict=True):
-                site,word,address,observed,written = update
-                require(word==opcode and env.image.read(b'__text',site,4)==word.to_bytes(4,'little'),
-                        'worker flag instruction')
-                agrees(t,address,destination(ordinal)+(0 if n==24 else n),'worker flag update address')
-                agrees(t,observed,old,'worker flag read half')
-                agrees(t,written,new,'worker flag write half')
-            agrees(t,digest,expected_digest,'returned worker digest')
-            require(tuple(site for site,_,_ in writes)==publication.sites,'worker callback instruction order')
-            covered = set()
-            for _,addr,data in writes:
-                offset = integer(t,addr-at-(8 if n==24 else 0))
-                width = data.size()//8
-                lanes = set(range(offset,offset+width))
-                require(0<=offset and offset+width<=n and not covered & lanes,'worker store footprint')
-                agrees(t,data,expected_digest.get_bytes(offset,width),'worker stored digest bytes')
-                covered.update(lanes)
-            require(len(covered)==n,'incomplete worker digest publication')
+            publication.check_effects(env,t,effects,destination(ordinal),expected_digest)
         if t.addr==RETURN:
             agrees(t,t.regs.sp,STACK,'worker exit after last job')
             for j,v in enumerate(stack_saved,18):
