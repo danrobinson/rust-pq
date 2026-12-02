@@ -167,6 +167,18 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted the wrong pthread startup record')
+    from cache_thread_capture import verify as check_thread_capture
+    check_thread_capture(ImageEnv(snapshot,image,16),snapshot)
+    callback,_ = env.fun(b'9call_once6vtableB1b_',b'14ensure_workers00uEs_0')
+    # Forward the pool in both argument registers when entering the worker.
+    mutant = replace_word(callback+15*4,0xaa1503e1)
+    try:
+        check_thread_capture(ImageEnv(snapshot,mutant,16),snapshot)
+    except ValueError as exc:
+        if 'worker received a different slot' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a worker running against the wrong slot')
     from cache_new_pool import verify as check_new_pool
     from cache_pool_once import verify as check_pool_once
     from cache_spawned import verify as check_spawned
