@@ -7,7 +7,7 @@ namespace CacheopsRust.cache.parallelSign
 
 abbrev rows {N : Usize} (s : Slice (Array U8 N)) := s.val.map (fun row => bytes row.val)
 
-private def address (p : Spec.Params) (d : Spec.Bytes) :=
+def digestAddress (p : Spec.Params) (d : Spec.Bytes) :=
   { { Spec.Adrs.zero with tree := Spec.digestTree p d }.setTypeAndClear Spec.FORS_TREE with
     keypair := Spec.digestLeaf p d }
 
@@ -20,7 +20,7 @@ def Published {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N) (digest : Sli
   let md := d.take p.mdBytes
   let tree := Spec.digestTree p d
   let leaf := Spec.digestLeaf p d
-  let a := address p d
+  let a := digestAddress p d
   let cached := hit.map rows
   match result with
   | none => True
@@ -41,13 +41,13 @@ theorem published_extension {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N)
     let md := d.take p.mdBytes
     let tree := Spec.digestTree p d
     let leaf := Spec.digestLeaf p d
-    let want := ParallelCached.desired p md (bytes sk.val) (bytes pk.val) (address p d) tree leaf (hit.map rows)
+    let want := ParallelCached.desired p md (bytes sk.val) (bytes pk.val) (digestAddress p d) tree leaf (hit.map rows)
     let plan := ParallelCached.Tickets.valued jobs want
     ∀ {st}, ParallelCached.Tickets.Reach plan workers st →
       ∃ final, Relation.ReflTransGen (ParallelCached.Tickets.Step plan) st final ∧
         final.counter=jobs.length+workers ∧
         ∀ sig : alloc.vec.Vec U8, bytes sig.val = ParallelCached.assemble p (bytes r.val)
-          md (bytes sk.val) (bytes pk.val) (address p d) tree leaf (rows top) (hit.map rows) final.cells →
+          md (bytes sk.val) (bytes pk.val) (digestAddress p d) tree leaf (rows top) (hit.map rows) final.cells →
           Published p sk pk r digest top hit (some sig) := by
   intro d md tree leaf want plan st run
   obtain ⟨final,path,reached,stopped⟩ := ParallelCached.Tickets.maximal_extension run
@@ -57,7 +57,7 @@ theorem published_extension {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N)
 def signatureBody {N : Usize} (p : Spec.Params) (sk pk r : Array U8 N) (digest : Slice U8) :=
   let d := bytes digest.val
   let md := d.take p.mdBytes
-  let a := address p d
+  let a := digestAddress p d
   let fors := Spec.forsSign p md (bytes sk.val) (bytes pk.val) a
   bytes r.val ++ fors ++ Spec.htSign p (Spec.forsPkFromSig p fors md (bytes pk.val) a)
     (bytes sk.val) (bytes pk.val) (Spec.digestTree p d) (Spec.digestLeaf p d)

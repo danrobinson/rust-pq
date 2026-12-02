@@ -1,5 +1,6 @@
 import Parallel.CacheSha2Writes
 import Parallel.CachePoolJoin
+import Parallel.CacheMessagePrefix
 
 open Aeneas Aeneas.Std Result ControlFlow CacheopsRust
 namespace WorkerSource

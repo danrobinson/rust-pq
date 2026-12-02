@@ -38,7 +38,8 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
         hypertree ⟨⟨layers.deref,0⟩,0#usize⟩ p sk (.shake seed) top hit layers
           (tableView cells 0 (active.val*p.hp.val) xmssRoom) sig root)
       ⦃ out => bytes out.val=bytes r.val ++ fors ++
-        Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ⦄ := by
+        Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ∧
+          (⟨sk,r,.shake seed,addr,tree,leaf,md⟩ : MessageFields N).PublicResult .Shake p (bytes out.val) ⦄ := by
   intro cells P pk a fors expectedRoot forsRoom room
   have depth : active.val≤p.d.val := by rw [←levels]; exact Nat.sub_le _ _
   have facts := sha2Plan.inputs_spec p pn md digestSize active depth
@@ -92,4 +93,6 @@ theorem returned_signature @MACHINE@ @DISPATCH@ (p : CacheopsRust.params.Params)
   have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
   dsimp only [cells]
   rw [read]
-  exact @finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped
+  apply WP.spec_mono (@finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped)
+  intro out value
+  exact ⟨value, MessageFields.public_result _ _ p pn _ value⟩
