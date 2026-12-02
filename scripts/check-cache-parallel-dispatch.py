@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheOwnedRuntime"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheGuardReadback"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -513,6 +513,14 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheGuardReadback", [
+        f"{module}.{name}" for name in ("GuardFrames.retired", "GuardFrames.sourceFill",
+            "GuardFrames.physical_return", "directSourceFill", "direct_physical_return")
+    ])
+    facade["audit_theorems"]("Parallel.CacheByteVisibility", [
+        f"{module}.{name}" for name in ("ByteStore.copy_value", "ArrayGeometry.flag_ne_payload",
+            "HeapByte.data_at", "SourceFill.byte_sources", "SourceFill.returned_from_memory")
     ])
     facade["audit_theorems"]("Parallel.CacheFillProgress", [
         f"{module}.CachePoolHeap.Replay.OwnedMoves.{name}" for name in ("fair_callbacks", "progress_iff_return", "retire")
