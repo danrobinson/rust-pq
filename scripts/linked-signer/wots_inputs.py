@@ -3,6 +3,7 @@ import angr
 import claripy as c
 from cell_drop import prove
 from image import require
+from cache_seed import check_seed_origin,check_seed_use
 from output_randomizer import argument_locations,track_word
 from output_reserve import volatile_return
 
@@ -89,6 +90,14 @@ def check_wots_inputs(project,code,edges,predecessors,start,frame,fp_offset,dive
                         prove(st,st.memory.load(scratch+at,67*4,endness='Iend_LE',inspect=False)==stack_digits,
                               'WOTS stack digits overwritten before use')
                     prove(st,c.And(st.regs.x3==digits,st.regs.x4==count),'WOTS lost the digits of the current root')
+                if not recovery.shake:
+                    origin = check_seed_origin(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,width)
+                    check_seed_use(code,edges,predecessors,start,fp_offset,diverging,width,origin,pc)
+                    if direct:
+                        prove(st,st.regs.x2==sp+origin[1],'SHA-2 WOTS lost the seed context')
+                    else:
+                        prove(st,st.regs.x0==sp+origin[1]+64,'fused WOTS lost its SHA-256 seed state')
+                    return origin
                 return
             elif not (name.endswith(b'___rust_alloc_zeroed') or b'___rust_no_alloc_shim_is_unstable' in name):
                 raise ValueError('unchecked call before WOTS')

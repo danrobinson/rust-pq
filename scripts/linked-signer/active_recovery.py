@@ -3,6 +3,7 @@ import angr
 import claripy as c
 from cell_drop import prove,walk
 from image import require
+from cache_seed import check_seed_use
 from output_randomizer import argument_locations,track_word
 from output_reserve import volatile_return
 
@@ -35,7 +36,7 @@ def check_address_copy(project,code,edges,predecessors,fp_offset,diverging,layer
 
 
 def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,start,frame,layer,advance,
-                          loops,transitions,origins,forest,signature_header):
+                          loops,transitions,origins,forest,signature_header,seed_origin):
     bulk, = [pc for pc,(_,_,r) in transitions.items() if r is not None]
     root_slot, = forest.root_slots
     calls = {}
@@ -107,6 +108,8 @@ def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,na
             prove(s,c.And(ptr==base+begin,length==end-begin,message==sp+root_slot),
                   'XMSS recovery lost the current layer signature slice or message')
             if not forest.shake:
+                check_seed_use(code,edges,predecessors,start,fp_offset,diverging,width,seed_origin,call)
+                prove(s,s.regs.x5==sp+seed_origin[1],'SHA-2 XMSS recovery lost its seed context')
                 require(s.regs.x6.concrete,'unknown SHA-2 XMSS address pointer')
                 check_address_copy(project,code,edges,predecessors,fp_offset,diverging,layer,leaf,call,
                                    s.regs.x6.concrete_value-sp)

@@ -20,7 +20,6 @@ from driver import (
     RETURN,
     angr,
     c,
-    objects,
     clobber_scratch,
     blob,
     equal,
@@ -54,7 +53,7 @@ def seed_record(n, seed, h256, h512):
 
 
 def verify(path, image, n, operation):
-    _, _, _, _, hooks = objects(path, image, n, "s", "sha2")
+    hooks = {addr: "copy" for addr, name in import_stubs(image, path).items() if name == "_memcpy"}
     stem = {
         "prefix": b"8seed_ctx",
         "short": b"11thash_short",

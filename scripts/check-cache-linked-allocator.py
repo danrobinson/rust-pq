@@ -84,6 +84,26 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('accepted changed SIMD checksum bias')
+    from sha2_tree_hash import verify as check_sha2_hash
+    from cache_seed import inline_seed
+    for n in (16,24,32):
+        for operation in ('short','pair'):
+            check_sha2_hash(snapshot,image,n,operation)
+        if n==16:
+            entry_pc,body_words = image.function(b'5cache8sha2_ops16sign_from_digestKj10_EB6_',b'6slhdsa')
+            first,_,_ = inline_seed(image,entry_pc,body_words)
+            # Change the vector input to REV32 while preserving the seed load.
+            require(word(image,first+4)==0x6e200800,'unexpected inlined seed byte reversal')
+            mutant = replace_word(first+4,0x6e200820)
+            try:
+                inline_seed(mutant,*mutant.function(b'5cache8sha2_ops16sign_from_digestKj10_EB6_',b'6slhdsa'))
+            except ValueError as exc:
+                if 'wrong inlined SHA-256 seed record' not in str(exc):
+                    raise
+            else:
+                raise ValueError('accepted changed inlined seed input')
+        else:
+            check_sha2_hash(snapshot,image,n,'prefix')
     error, = {a for n,a in image.symbols if b"7raw_vec12handle_error" in n and n.startswith(b"__RNv")}
     for name, _ in image.symbols:
         match = re.search(rb'5cache(?:8|9)(sha2|shake)_ops16sign_from_digestKj(10|18|20)_',name)
