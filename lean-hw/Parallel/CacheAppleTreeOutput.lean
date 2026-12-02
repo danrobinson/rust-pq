@@ -3,6 +3,21 @@ import Parallel.CacheAppleXmssOutput
 namespace CacheopsRust.cache.parallelSign.AppleAllocator
 open slhdsa.cache.endtoend
 
+/-- The dense builder passes adjacent child and parent slices within its
+    allocated vector, including the single root in the last iteration. -/
+theorem dense_parent_slices (hp h : Nat) (inside : h<hp) :
+    let leaves := 2^hp
+    let count := 2^(hp-(h+1))
+    levelOff hp h=2*leaves-4*count ∧ levelOff hp (h+1)=2*leaves-2*count ∧
+      levelOff hp h+2*count=levelOff hp (h+1) ∧ levelOff hp (h+1)+count≤treeSize hp := by
+  dsimp only
+  have ex : hp+1-h=hp-(h+1)+2 := by omega
+  have ey : hp+1-(h+1)=hp-(h+1)+1 := by omega
+  have fit : 2^(hp-(h+1)+1)≤2^hp := Nat.pow_le_pow_right (by decide) (by omega)
+  have pos := Nat.two_pow_pos (hp-(h+1))
+  simp only [levelOff,treeSize,ex,ey,Nat.pow_succ] at fit ⊢
+  omega
+
 /-- A dense subtree can start at any XMSS node index. Each packed parent
     consumes consecutive nodes from the preceding level. -/
 theorem dense_subtree_nodes (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)

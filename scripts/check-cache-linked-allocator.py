@@ -189,6 +189,18 @@ example (s : State) (start : s.pc={drop}) :
     parent = bindings.apply(padded(leaf)).get_bytes(0,16)
     check_bound = bindings.public_return(env.blank(packed_pc))
     check_bound(parent,parent,True)
+    domain = env.blank(packed_pc)
+    x,y = blob('left_domain_word',env.n),blob('right_domain_word',env.n)
+    domain.add_constraints(x==y,leaf+x==leaf+y)
+    bindings.public_return(domain)
+    domain.add_constraints(leaf[0:0]==0)
+    try:
+        bindings.public_return(domain)
+    except ValueError as exc:
+        if 'constrained a bound hash result' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted a public domain that excluded odd hash results')
     try:
         check_bound(leaf,parent,True)
     except ValueError as exc:

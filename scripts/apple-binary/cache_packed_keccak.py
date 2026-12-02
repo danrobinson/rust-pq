@@ -123,13 +123,22 @@ class LaneBindings:
             self.definitions[name] = (lane,source)
         return self.inputs[key]
 
-    def public_return(self,state):
+    def public_return(self,state,additional_names=()):
         import claripy as c
         names = self.definitions.keys()
         # The dataflow check quantifies over the bound values. Its path domain
         # must admit their simultaneous substitution by the exact Keccak terms.
-        require(all(not (clause.variables & names) for clause in state.solver.constraints),
-                'public return constrained a bound permutation result')
+        bound = set(names).union(additional_names)
+        dependent,independent = [],[]
+        for clause in state.solver.constraints:
+            (dependent if bound.intersection(clause.variables) else independent).append(clause)
+        if dependent:
+            # Native equality/lookup branches can retain a tautology involving
+            # a hash. Prove it for every value of every bound result jointly.
+            domain = c.Solver()
+            domain.add(independent)
+            require(domain.satisfiable() and not domain.satisfiable(extra_constraints=[~c.And(*dependent)]),
+                    'public return constrained a bound hash result')
         @lru_cache(maxsize=16)
         def definition(name):
             _,source = self.definitions[name]
