@@ -574,7 +574,7 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheTSOReadback", [
         f"ParallelCached.TSOReadback.{name}" for name in ("edge_ghb", "visibility", "projection")
     ])
-    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_power_guard"])
+    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_arm_guard_routed", f"{module}.epoch_power_guard"])
     facade["audit_theorems"]("Parallel.CacheEpochMemory", [f"{module}.EpochMemory.guard"])
     facade["audit_theorems"]("Parallel.CacheFlagReadback", [
         f"{module}.{name}" for name in ("ArrayGeometry.flagAddress_injective", "AcquireFlags.sample", "AcquireFlags.reads_release", "AcquireFlags.writer")

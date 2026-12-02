@@ -1,5 +1,6 @@
 import Parallel.CacheArmReadback
 import Parallel.CacheEpochMemory
+import Parallel.PoolSlotRouting
 
 namespace CacheopsRust.cache.parallelSign
 open ParallelCached.RC11 ParallelCached.ArmReadback ParallelPool.Borrow CachePoolHeap
@@ -73,6 +74,37 @@ theorem epoch_arm_guard {src : ParallelCached.RC11.Events E} (p : Projection src
     rcases List.mem_cons.mp mem with eq|tail
     · exact False.elim (different (congrArg p.thread eq))
     · exact (List.pairwise_cons.mp order).1 _ tail
+
+/-- Bind retirement thread identities to the ordered prefix of successful thread
+    launches. An OS thread has one worker capture for this pool. The guard
+    caller may itself have a capture if that slot is outside the issued prefix. -/
+theorem epoch_arm_guard_routed {src : ParallelCached.RC11.Events E} (p : Projection src)
+    (epochs : (e : Nat) → Epoch e) (e : Nat) (event : Modification → E) (reset final join : E)
+    (run : Retirement src.candidate (((epochs e).counter.seen.mods.map event) ++ [reset]) final)
+    (atomic rel loaded acq) (co : Coherent epochs) (positive : 0<(epochs e).workers)
+    (order : (((epochs e).counter.seen.mods.map event) ++ [reset]).Pairwise (fun newer older => p.co older newer))
+    (slots : List S) (success : S → Bool) (limit : Nat) (fresh : slots.Nodup)
+    (capture : Nat → Option S)
+    (count : (epochs e).workers = (ParallelPool.SlotRouting.issuedSlots limit slots
+      (ParallelPool.SlotRouting.spawnedSlots success slots)).length)
+    (assigned : ∀ w : Fin (epochs e).workers, capture (p.thread (event (.decrement w))) =
+      some ((ParallelPool.SlotRouting.issuedSlots limit slots
+        (ParallelPool.SlotRouting.spawnedSlots success slots)).get (w.cast count)))
+    (caller : ∀ s ∈ ParallelPool.SlotRouting.issuedSlots limit slots
+      (ParallelPool.SlotRouting.spawnedSlots success slots), capture (p.thread join) ≠ some s)
+    (helpers : ∀ w : Fin (epochs e).workers, p.mem (event (.decrement w)) ∧ p.release (event (.decrement w)))
+    (guard : p.acquire join ∧ p.mem join) :
+    GuardEvents p ((EpochMemory.claimed epochs e event reset final join run atomic rel loaded acq).guard co) := by
+  have unique := (ParallelPool.SlotRouting.issued_identities success slots limit fresh).1
+  apply epoch_arm_guard p epochs e event reset final join run atomic rel loaded acq co positive order _ _ guard
+  · intro i j eq
+    have same := (assigned i).symm.trans ((congrArg capture eq).trans (assigned j))
+    have indices := unique.get_inj_iff.mp (Option.some.inj same)
+    exact Fin.ext (congrArg (fun k : Fin _ => k.val) indices : (i.cast count).val = (j.cast count).val)
+  · intro w
+    refine ⟨(helpers w).1,(helpers w).2,?_⟩
+    intro eq
+    exact caller _ (List.get_mem _ _) ((congrArg capture eq).symm.trans (assigned w))
 
 /-- For Power, project the consecutive successful reservation/store pairs
     in the observed modification prefix, excluding the epoch reset. -/
