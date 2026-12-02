@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheAppleAllocator", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheAppleCellDrop", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -514,6 +514,10 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheAbsentPublication", ["slhdsa.ParallelCachedRead.forest_unpublished"])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleCellDrop", [
+        f"{module}.AppleAllocator.{name}" for name in ("dropCells_complete", "granted_drop",
+            "captured_drops", "CleanupLoads.flags", "execution_drops")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleAllocator", [
         f"{module}.AppleAllocator.{name}" for name in ("calls_malloc", "calls_free", "reservation_malloc")

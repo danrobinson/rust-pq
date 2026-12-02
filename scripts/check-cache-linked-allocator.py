@@ -18,6 +18,7 @@ from image import Image, require
 from pure_sign import import_address
 from reject import branch, word
 sys.path.insert(0, str(ROOT / 'scripts/linked-signer'))
+from cell_drop import check_drop, check_installed_pointer, cleanup_sites
 from cell_allocator import bounds_at_calls, check_call, project_for
 
 
@@ -85,9 +86,12 @@ example (s : State) (start : s.pc={drop}) :
                             raise
                     else:
                         raise ValueError('cell allocator accepted a changed Rust alignment')
+            for allocation,cleanup in zip(reversed(sites),cleanup_sites(start, words, drop),strict=True):
+                check_installed_pointer(start, words, allocation, cleanup[3])
+                check_drop(project, image, cleanup, width, drop, free)
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
-    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations in six cached callers')
+    print(f'{hashlib.sha256(data).hexdigest()}: checked malloc and free shims and twelve symbolic cell reservations and cleanups in six cached callers')
 
 
 def main():
@@ -104,7 +108,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleAllocator'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleCellDrop'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 
