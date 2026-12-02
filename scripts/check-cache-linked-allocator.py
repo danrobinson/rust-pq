@@ -46,6 +46,7 @@ def check_image(snapshot):
     drop = symbol(b'___rust_dealloc')
     drop_body = symbol(b'___rdl_dealloc')
     malloc = import_address(image, snapshot, '_malloc')
+    calloc = import_address(image, snapshot, '_calloc')
     memcpy = import_address(image, snapshot, '_memcpy')
     realloc = import_address(image, snapshot, '_realloc')
     free = import_address(image, snapshot, '_free')
@@ -120,7 +121,7 @@ example (s : State) (start : s.pc={drop}) :
                 installed, stores = check_init(project, image, allocation, width, cleanup[3])
                 init_stores.update(stores)
                 check_frame_writes(image,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                   project,width,reserve,calls[4],malloc,memcpy,init_stores)
+                                   project,width,reserve,calls[4],malloc,memcpy,calloc,init_stores)
                 if not found and allocation==sites[0]:
                     # Move the third bulk flag store eight bytes beyond its cell flag.
                     store, = [at for at in range(allocation+4,allocation+200,4)
@@ -141,15 +142,23 @@ example (s : State) (start : s.pc={drop}) :
                     add = word(image,copy-12)
                     require(add & 0xffe0fc1f==0x8b000000,'unexpected signature memcpy destination')
                     mov = 0xaa0003e0 | ((add>>5 & 31)<<16)
-                    mutant = replace_word(copy-12,mov)
-                    try:
-                        check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
-                                           project_for(mutant),width,reserve,calls[4],malloc,memcpy,init_stores)
-                    except ValueError as exc:
-                        if 'signature memcpy escaped its allocation' not in str(exc):
-                            raise
-                    else:
-                        raise ValueError('signature memcpy accepted the wrong destination')
+                    def reject_append(at,replacement,reason):
+                        mutant = replace_word(at,replacement)
+                        try:
+                            check_frame_writes(mutant,start,4*len(words),installed,cleanup[0],cleanup[3],
+                                               project_for(mutant),width,reserve,calls[4],malloc,memcpy,calloc,init_stores)
+                        except ValueError as exc:
+                            if reason not in str(exc):
+                                raise
+                        else:
+                            raise ValueError(f'signature checker accepted mutation at {at:#x}')
+                    reject_append(copy-12,mov,'signature memcpy escaped its allocation')
+                    # Keep the destination intact, but store the wrong SIMD register.
+                    vector_store, = [p for p in range(installed,copy,4) if word(image,p)==0x3ca16920]
+                    reject_append(vector_store,0x3ca16921,'signature byte did not originate')
+                    # Replace the caller's load of Vec.length with zero before WOTS.
+                    saved_len, = [p for p in range(installed,copy,4) if word(image,p)==0xf85203b5]
+                    reject_append(saved_len,0xaa1f03f5,'bulk signature length')
                 check_drop(project, image, cleanup, width, drop, free)
             found.add(match.groups())
     require(len(found)==6, 'missing cached signer in linked executable')
@@ -170,7 +179,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleCellHeader','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleSignatureBuffer','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

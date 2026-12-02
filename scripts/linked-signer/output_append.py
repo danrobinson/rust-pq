@@ -7,6 +7,25 @@ from image import require
 from output_reserve import volatile_return
 
 
+def check_digest_copy(s,width):
+    # Independent symbolic bytes identify their source load even when the
+    # compiler issues the high eight-byte load before the low vector load.
+    sources = {}
+    for addr,value,size in s.globals['source_reads']:
+        for j in range(size):
+            sources[c.simplify(value[8*j+7:8*j]).hash()] = (addr+j,value[8*j+7:8*j])
+    require(len(sources)==width,'digest append did not read the full source')
+    addresses = []
+    for lane in range(width):
+        byte = c.simplify(s.memory.load(0x60000000+lane,1,inspect=False))
+        require(byte.hash() in sources,'signature byte did not originate in the input digest')
+        addr,loaded = sources[byte.hash()]
+        prove(s,byte==loaded,'signature byte differs from its source')
+        addresses.append(addr)
+    prove(s,c.And(*[addr==addresses[0]+i for i,addr in enumerate(addresses)]),
+          'signature append reordered or duplicated source digest bytes')
+
+
 def append_writes(project, code, paths, predecessors, fp_offset, width, reserve, malloc_call, malloc, memcpy):
     sp = c.BVS('caller_sp',64)
     scratch = 0x70000000
@@ -25,20 +44,28 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             and size.op_str.split(', ')[1]==empty.op_str.split(',')[0],'unexpected output Vec allocation')
     capacity_reg = size.op_str.split(', ')[1]
     require(capacity_reg in {f'x{r}' for r in range(19,29)},'output capacity must survive malloc')
-    st = project.factory.blank_state(addr=empty.address,add_options={
+    guard = code[empty.address-24]
+    require(guard.mnemonic=='tbz' and guard.operands[-1].imm==empty.address
+            and set(predecessors[empty.address])=={guard.address},'output size bypasses its signed limit')
+    for pc in range(empty.address+4,malloc_call+8,4):
+        require(set(predecessors[pc])=={pc-4},'unchecked entry into output allocation')
+    require(set(predecessors[empty.operands[-1].imm])=={empty.address},'unchecked zero-size output entry')
+    st = project.factory.blank_state(addr=guard.address,add_options={
         angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
     allocation = c.BVS('requested_output_capacity',64)
     setattr(st.regs,capacity_reg,allocation)
     def at_malloc(s):
-        prove(s,c.And(allocation!=0,s.regs.x0==allocation,s.regs.x30==malloc_call+4,
+        prove(s,c.And(allocation!=0,c.ULE(allocation,(1<<63)-1),s.regs.x0==allocation,s.regs.x30==malloc_call+4,
                       getattr(s.regs,capacity_reg)==allocation),'wrong signature allocation')
     def bypass(s):
         prove(s,c.And(allocation==0,getattr(s.regs,capacity_reg)==0),'invalid empty signature allocation')
+    def oversized(s):
+        prove(s,c.UGT(allocation,(1<<63)-1),'representable output size took the overflow branch')
     def unexpected_access(_):
         raise ValueError('output allocator modified or read memory before malloc')
     for access in ('mem_read','mem_write'):
         st.inspect.b(access,when=angr.BP_BEFORE,action=unexpected_access)
-    walk(project,st,{malloc:at_malloc,empty.operands[-1].imm:bypass},25)
+    walk(project,st,{malloc:at_malloc,empty.operands[-1].imm:bypass,guard.address+4:oversized},25)
     copy, = [pc for pc in paths if code[pc].mnemonic=='bl' and code[pc].operands[0].imm==memcpy]
     sub, = [pc for pc in range(copy-48,copy,4) if code[pc].mnemonic=='sub'
             and code[pc].op_str.startswith('x8, x8, ')]
@@ -46,6 +73,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(amount_arg.mnemonic==source_arg.mnemonic=='mov' and source_arg.op_str.startswith('x1, ')
             and amount_arg.op_str.startswith(('x2, ','w2, ')), 'unexpected copy argument setup')
     result = set()
+    transitions = {}
     for index,guard in enumerate([*guards,sub]):
         roots = [malloc_call+4,empty.operands[-1].imm] if index==0 else [guard-12]
         bulk = index==len(guards)
@@ -54,6 +82,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
         visited = set()
         finished = set()
         for root in roots:
+            commits = set()
             st = project.factory.blank_state(addr=root,add_options={
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
             cap,base,length = [c.BVS(n,64) for n in ('capacity','buffer','length')]
@@ -81,8 +110,9 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             else:
                 for off,v in enumerate((cap,base,length)):
                     st.memory.store(scratch+header+8*off,v,endness='Iend_LE')
-            st.solver.add(c.ULE(length,cap),c.ULE(cap,(1<<63)-1))
+            st.solver.add(base!=0,c.ULE(length,cap),c.ULE(cap,(1<<63)-1))
             st.globals['written'] = frozenset()
+            st.globals['source_reads'] = ()
             st.globals['reserved'] = False
             st.globals['ptr'] = base
             st.globals['cap'] = cap
@@ -91,9 +121,11 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                 if delta.concrete and delta.concrete_value<fp_offset+96:
                     s.inspect.mem_read_address = c.BVV(scratch+delta.concrete_value,64)
                 else:
-                    # Data loaded from the digest sources is arbitrary for this address proof.
+                    addr,size = s.inspect.mem_read_address,s.inspect.mem_read_length
+                    value = c.BVS('source_bytes',8*size)
+                    s.globals['source_reads'] += ((addr,value,size),)
                     s.inspect.mem_read_address = c.BVV(0x50000000,64)
-                    s.memory.store(0x50000000,c.BVS('source',8*s.inspect.mem_read_length),inspect=False)
+                    s.memory.store(0x50000000,value,endness='Iend_LE',inspect=False)
 
             def write(s):
                 addr = s.inspect.mem_write_address
@@ -133,6 +165,14 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
             while pending:
                 s,depth = pending.pop()
                 if s.globals.get('done',False):
+                    fields = [s.memory.load(scratch+header+j,8,endness='Iend_LE',inspect=False) for j in (0,8,16)]
+                    prove(s,c.And(fields[0]==s.globals['cap'],fields[1]==s.globals['ptr'],fields[1]!=0,
+                                  fields[2]==length+amount,c.ULE(length+amount,s.globals['cap']),c.UGE(length+amount,length),
+                                  c.ULE(s.globals['cap'],(1<<63)-1)),
+                          'append committed an invalid Vec length or capacity')
+                    if not bulk:
+                        check_digest_copy(s,width)
+                    commits.add(s.addr)
                     finished.add((root,s.globals['reserved']))
                     continue
                 pc = s.addr
@@ -168,10 +208,12 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
                     out = project.factory.successors(s,num_inst=1)
                     require(out.flat_successors and not out.unconstrained_successors,'invalid append instruction')
                     pending.extend((child,depth+1) for child in out.flat_successors)
+            require(len(commits)==1,'ambiguous signature length commit')
+            transitions[root] = (index,commits.pop(),code[sub].op_str.split(', ')[-1] if bulk else None)
         require(all(not ((set(predecessors[pc]) & paths)-visited) for pc in visited-set(roots)),
                 'unverified entry into digest append')
         expected = {(roots[0],False),(roots[0],True)}
         if len(roots)>1:
             expected.add((roots[1],True))
         require(finished==expected,'missing feasible fast or reserve append path')
-    return result,header
+    return result,header,transitions
