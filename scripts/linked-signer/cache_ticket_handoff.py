@@ -1,10 +1,13 @@
 """Follow a warm one-helper publication from the signer's counter reset to both worker entries."""
 from dataclasses import dataclass
 from functools import partial
+from itertools import groupby
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 from cache_callback_join import check_scrub_loop,joined_return,next_instruction,retire
 from cache_joined_fors import cell_samples,publish_before_join
+from cache_sha2_node import replay as replay_node
+from cache_tail_live import check_backedge,trace_reads
 from cache_worker_group import PackedGroup
 from reject import branch
 from wots_batch import READBUF
@@ -162,7 +165,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         body = decoder.disasm(image.read(b'__text',worker,worker_end-worker),worker)
         worker_ops = {op.address:op for op in body}
         first,back = [pc for pc,op in worker_ops.items() if op.mnemonic=='ldadd']
-    def bounds(t,fetch,old):
+    def bounds(t,fetch,old,exhausted_only=False):
         # The Arm execution chooses the old value. Both branches must
         # use this register and the original signer's job count.
         t.globals['fetch_old'] = old
@@ -178,17 +181,18 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
         require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
         succ = env.project.factory.successors(t,num_inst=1)
         target = cond.operands[0].imm
-        require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==
-                {target,fetch+16},'missing ticket branch')
+        expected = {target} if exhausted_only else {target,fetch+16}
+        require(not succ.unconstrained_successors and {u.addr for u in succ.flat_successors}==expected,
+                'missing ticket branch')
         paths = c.Or(*(c.And(*u.solver.constraints) for u in succ.flat_successors))
         require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
         for u in succ.flat_successors:
             agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
-        valid, = [u for u in succ.flat_successors if u.addr==fetch+16]
+        valid = None if exhausted_only else next(u for u in succ.flat_successors if u.addr==fetch+16)
         done, = [u for u in succ.flat_successors if u.addr==target]
         return valid,done
 
-    def first_fetch(t,on_return):
+    def first_fetch(t,on_return,before_fetch=None):
         t.globals['in_dispatch'] = False
         agrees(t,t.regs.x0,closure,'worker receiver')
         saved = preserved(t)
@@ -205,7 +209,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                 done = next_instruction(env,done)
             raise ValueError('exhausted callback did not return')
 
-        def after_job(head,site,st):
+        def after_job(head,site,backedges,st):
+            st.globals['trace_tail'] = False
             agrees(st,unsigned(st,counter),st.globals['job_ticket']+1,
                    'completed job changed the next solo helper ticket')
             next_ticket = blob('recurrent_observed_ticket',8)
@@ -217,6 +222,7 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             for _ in range(12):
                 if live.addr==site:
                     agrees(live,live.regs.x8,rows+24*next_ticket,'recurrent packed row address')
+                    backedges.append((live,next_ticket))
                     return
                 live = next_instruction(env,live)
             raise ValueError('missing recurrent tag load')
@@ -229,6 +235,11 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                 agrees(t,t.regs.x8,1,'first ticket increment')
                 agrees(t,unsigned(t,counter),0,'counter changed on setup path')
                 fetch = t.addr
+                if before_fetch is not None:
+                    before_fetch(t)
+                    _,done = bounds(t,fetch,unsigned(t,counter),exhausted_only=True)
+                    check_return(done)
+                    return fetch,None
                 old = blob('observed_ticket',8)
                 valid,done = bounds(t,fetch,old)
                 check_return(done)
@@ -245,8 +256,14 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
                         if sorted_rows is not None:
                             require(fetch==first,'unexpected first ticket site')
+                            template = valid.copy()
+                            reads = trace_reads(valid,valid.globals['stack_top'])
+                            backedges = []
                             check_selected_job(env,valid,decoder,old,rows,sorted_rows,closure,family,back,worker_ops,
-                                               publication,partial(after_job,head,site))
+                                               publication,partial(after_job,head,site,backedges))
+                            # Every predecessor must preserve the inputs of every possible next arm.
+                            for recurrent,ticket in backedges:
+                                check_backedge(recurrent,template,reads,set(),{old.hash():ticket})
                         return fetch,head
                     require(worker<=site<worker+256,'left worker before reading job tag')
                     valid = next_instruction(env,valid)
@@ -318,36 +335,43 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
             agrees(resumed,getattr(resumed.regs,name),value,'joined dispatch return '+name)
         return resumed
 
-    read_back = False
-    def caller_return(done):
-        nonlocal read_back
-        # Check every exhausted return before specializing the load observations
-        # to the execution where the helper processes the entire queue.
-        resume_caller(done.copy(),releases[0])
-        if readback and publication is not None and not read_back:
-            ordered = {}
-            for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
-                base,size = [integer(done,unsigned(done,cells+off)) for off in (8,16)]
-                group = sorted(samples[kind],key=lambda sample:sample.base)
-                require([row.base for row in group]==[base+j*(env.n+8) for j in range(size)],
-                        f'helper ticket summaries missed or duplicated a physical {kind} cell')
-                ordered[kind] = group
-            effects = sorted((*samples['XMSS'],*samples['FORS']),key=lambda row:(row.ticket,row.ordinal))
-            require({row.ticket for row in effects}==set(range(len(sorted_rows))),
-                    'helper effects omitted a sorted ticket')
-            require(last_release is not None,'final helper ticket did not retire at queue exhaustion')
-            retirement,next_old = last_release
-            done.add_constraints(done.globals['fetch_old']==next_old)
-            require(done.solver.satisfiable(),'caller cannot exhaust after the helper')
-            publish_before_join(done,effects)
-            resumed = resume_caller(done,retirement)
+    # Check every exhausted caller return, regardless of which worker claimed the jobs.
+    caller_entry = s.copy()
+    require((fetch,head)==first_fetch(s,lambda done:resume_caller(done,releases[0])),
+            'callback ticket sites differ')
+    if readback and publication is not None:
+        ordered = {}
+        for kind,cells in (('XMSS',xmss_cells),('FORS',fors_cells)):
+            base,size = [integer(caller_entry,unsigned(caller_entry,cells+off)) for off in (8,16)]
+            group = sorted(samples[kind],key=lambda sample:sample.base)
+            require([row.base for row in group]==[base+j*(env.n+8) for j in range(size)],
+                    f'helper ticket summaries missed or duplicated a physical {kind} cell')
+            ordered[kind] = group
+        effects = sorted((*samples['XMSS'],*samples['FORS']),key=lambda row:(row.ticket,row.ordinal))
+        require(last_release is not None,'final helper ticket did not retire at queue exhaustion')
+        retirement,next_old = last_release
+
+        def run_helper(t):
+            # Materialize the checked solo RMW at each ticket on the same heap as
+            # the publications. The caller is parked immediately before its first RMW.
+            for ticket,group in groupby(effects,key=lambda row:row.ticket):
+                agrees(t,unsigned(t,counter),ticket,'helper skipped or repeated a physical ticket')
+                t.memory.store(counter,c.BVV(ticket+1,64),endness='Iend_LE',inspect=False)
+                publish_before_join(t,group)
+            agrees(t,unsigned(t,counter),len(sorted_rows),'helper returned before draining the queue')
+            t.memory.store(counter,unsigned(t,counter)+1,endness='Iend_LE',inspect=False)
+            agrees(t,unsigned(t,counter),next_old,'helper retirement counter differs from exhausted fetch')
+            retirement.apply(t)
+
+        def read_return(done):
+            agrees(done,unsigned(done,counter),len(sorted_rows)+2,'caller failed to count its exhausted fetch')
+            resumed = joined_return(env,done,dispatch,pool,frame,signer_resume,retirement)
+            for name,value in signer_regs.items():
+                agrees(resumed,getattr(resumed.regs,name),value,'joined dispatch return '+name)
             resumed.inspect.remove_breakpoint('mem_write',bp=handoff_guard)
             clobber_scratch(resumed)
             readback(resumed,ordered)
-            read_back = True
-    require((fetch,head)==first_fetch(s,caller_return),'callback ticket sites differ')
-    if readback and publication is not None:
-        require(read_back,'joined signer output was never checked')
+        require(first_fetch(caller_entry,read_return,run_helper)==(fetch,None),'solo helper caller fetch changed')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
 
 def check_selected_job(env,state,decoder,ticket,base,sorted_rows,closure,family,back,worker_ops,publication,after_job):
@@ -471,14 +495,20 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
         return cell_base+(group.location(i) if group else slot+i)*(env.n+8)
     cell = destination(0)
     flag_offset = 0 if env.n==24 else env.n
-    for i in range(cell_count):
-        agrees(t,unsigned(t,cell_base+i*(env.n+8)+flag_offset),3,f'{kind} cell modified before first job')
+    # Model an indexed acquire over the dispatched allocation. Only selected
+    # cells need the fresh flag for this ticket to succeed.
+    flags = {i:unsigned(t,cell_base+i*(env.n+8)+flag_offset) for i in range(cell_count)}
+    cell_ranges = []
+    for field in (5,10 if family==b'9shake_ops' else 7):
+        vector = capture(field)
+        begin,length = [integer(t,unsigned(t,vector+off)) for off in (8,16)]
+        cell_ranges.append((begin,begin+length*(env.n+8)))
     def indexed(st):
         address = st.inspect.mem_read_address
         size = integer(st,st.inspect.mem_read_length)
         if isinstance(address,int) or not address.symbolic:
             at = integer(st,address)
-            require(at+size<=cell_base or cell_base+cell_count*(env.n+8)<=at,
+            require(all(at+size<=lo or hi<=at for lo,hi in cell_ranges),
                     'worker read a result cell outside the checked acquire')
             return
         # A paired load can produce two accesses at one PC. Prove the
@@ -523,6 +553,10 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
             for i,arg in enumerate((sk,index.zero_extend(32),height.zero_extend(32),seed)):
                 agrees(t,getattr(t.regs,f'x{i}'),arg,f'selected {kind} node argument')
             agrees(t,load(t,t.regs.x4,32),address,f'selected {kind} node address')
+            if family==b'8sha2_ops' and publication is not None:
+                invocation = t.copy()
+                invocation.globals['trace_tail'] = False
+                replay_node(env,xmss,invocation,results[ordinal])
             produced()
             called = True
         elif t.addr==prf:
@@ -544,7 +578,7 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
                 # Image mutations can be checked up to the initializer without its contract.
                 return
             option = integer(t,t.regs.x1)
-            effects = publication.apply(env,t,cell,option,result,3)
+            effects = publication.apply(env,t,cell,option,result,observed_flag)
             publication.check_effects(env,t,effects,cell,result)
             prior = t.globals.get(kind,())
             t.globals[kind] = prior+((effects,result),)
@@ -569,7 +603,11 @@ def check_job(env,t,worker_ops,row_addr,row,closure,family,variant,back,publicat
                 require(called and not acquired,f'unexpected {kind} acquire')
                 mem = op.operands[1].mem
                 agrees(t,getattr(t.regs,op.reg_name(mem.base))+mem.disp,cell+flag_offset,f'selected {kind} flag')
-                setattr(t.regs,op.reg_name(op.operands[0].reg),3)
+                selected = group.location(ordinal) if group else slot+ordinal
+                agrees(t,c.ULT(selected,cell_count),True,'selected worker flag outside allocation')
+                observed_flag = c.ite_dict(selected,flags,flags[0])
+                agrees(t,observed_flag,3,'selected worker cell was already claimed')
+                setattr(t.regs,op.reg_name(op.operands[0].reg),observed_flag)
                 t.regs.pc = op.address+4
                 acquired = True
             else:

@@ -67,7 +67,7 @@ def return_call(st, ret=None):
 
 class ImageEnv:
     def __init__(self, path, image, n):
-        self.image, self.n = image, n
+        self.path, self.image, self.n = path, image, n
         self.project = angr.load_shellcode(
             bytes(image.data), arch="aarch64", load_address=image.base
         )

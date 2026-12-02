@@ -1,9 +1,27 @@
 """Check recursive SHA-2 XMSS and FORS node construction and base-case dispatch."""
-from wots_chains import (KEY, STACK, RESULT, RETURN, agrees, angr, blob, c, integer, load,
+from wots_chains import (KEY, RESULT, agrees, angr, blob, c, integer, load,
                          require, return_call, wrbytes)
 
 
 def verify(env, xmss):
+    n = env.n
+    sk,seed,addr = [KEY+0x710000+j*65536 for j in range(3)]
+    name = b'4xmss9xmss_node' if xmss else b'4fors9fors_node'
+    pc,_ = env.fun(name+f'Kj{n:x}_EB4_'.encode(),b'6slhdsa')
+    s = env.blank(pc)
+    ident,height = blob('node_index',4),blob('node_height',4)
+    s.add_constraints(c.ULE(height,9 if xmss else 14))
+    native,secret = blob('node_address',32),blob('secret_seed',n)
+    wrbytes(s,addr,native)
+    wrbytes(s,sk,secret)
+    for j,v in enumerate((sk,ident.zero_extend(32),height.zero_extend(32),seed,addr)):
+        setattr(s.regs,f'x{j}',v)
+    s.regs.x8 = RESULT
+    replay(env,xmss,s,blob('node_result',n))
+
+
+def replay(env,xmss,s,result):
+    """Prove the dispatcher's return contract for the supplied native invocation."""
     n = env.n
     def fn(stem, arm=False):
         return env.fun(stem + f'Kj{n:x}_EB{6 if arm else 4}_'.encode(),b'6slhdsa')
@@ -15,16 +33,12 @@ def verify(env, xmss):
         batch = fn(b'4fors3arm7subtree',True)[0]
         leaf = None
     pair = fn(b'4hash10thash_pair')[0]
-    sk,seed,addr = [KEY+0x710000+j*65536 for j in range(3)]
-    s = env.blank(body[0])
-    ident,height = blob('node_index',4),blob('node_height',4)
-    s.add_constraints(c.ULE(height,9 if xmss else 14))
-    native,secret = blob('node_address',32),blob('secret_seed',n)
-    wrbytes(s,addr,native)
-    wrbytes(s,sk,secret)
-    for j,v in enumerate((sk,ident.zero_extend(32),height.zero_extend(32),seed,addr)):
-        setattr(s.regs,f'x{j}',v)
-    s.regs.x8 = RESULT
+    require(s.addr==body[0],'wrong SHA-2 node entry')
+    sk,seed,addr = [integer(s,getattr(s.regs,f'x{i}')) for i in (0,3,4)]
+    ident,height = s.regs.w1,s.regs.w2
+    agrees(s,c.ULE(height,9 if xmss else 14),True,'node height outside checked range')
+    stack,out,resume = [integer(s,v) for v in (s.regs.sp,s.regs.x8,s.regs.lr)]
+    native,secret = load(s,addr,32),load(s,sk,n)
     registers = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     vectors = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
     def access(st,event):
@@ -32,14 +46,13 @@ def verify(env, xmss):
         size = getattr(st.inspect,event+'_length')
         if size is None:
             size = getattr(st.inspect,event+'_expr').size()//8
-        spans = [(integer(st,st.regs.sp),STACK),(RESULT,RESULT+n)]
+        spans = [(integer(st,st.regs.sp),stack),(out,out+n)]
         if event=='mem_read':
             spans.extend(((sk,sk+n),(addr,addr+32)))
         require(any(lo<=at and at+size<=hi for lo,hi in spans),'tree-node memory extent')
     for event in ('mem_read','mem_write'):
         s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:access(st,e))
     children = [blob('child_root',n) for _ in range(2)]
-    result = blob('node_result',n)
     s.globals['calls'] = ()
     todo,ends = [(s,0)],[]
     while todo:
@@ -48,14 +61,14 @@ def verify(env, xmss):
         pc = st.addr
         x = [getattr(st.regs,f'x{j}') for j in range(9)]
         seq = st.globals['calls']
-        if pc==RETURN:
+        if pc==resume:
             recursive = c.UGT(height,4 if xmss else 7)
             agrees(st,recursive,seq==('left','right','pair'),'tree-node recursion threshold')
             if xmss:
                 agrees(st,height==0,seq==('leaf',),'XMSS height-zero case')
             require(seq in (('batch',),('leaf',),('left','right','pair')),'missing tree-node computation')
-            agrees(st,load(st,RESULT,n),result,'returned node root')
-            agrees(st,st.regs.sp,STACK,'node frame restoration')
+            agrees(st,load(st,out,n),result,'returned node root')
+            agrees(st,st.regs.sp,stack,'node frame restoration')
             for j,v in enumerate(registers,18):
                 agrees(st,getattr(st.regs,f'x{j}'),v,'tree-node preserved register')
             for j,v in enumerate(vectors,8):
@@ -97,7 +110,7 @@ def verify(env, xmss):
             require(nx.flat_successors and not nx.unconstrained_successors,'unresolved tree-node branch')
             todo.extend((t,steps+1) for t in nx.flat_successors)
             continue
-        wrbytes(st,integer(st,x[8]),value)
+        st.memory.store(integer(st,x[8]),value,size=n,endness='Iend_BE')
         st.globals['calls'] += (label,)
         return_call(st)
         todo.append((st,steps+1))

@@ -217,23 +217,29 @@ class Compression(SeedCompression):
                 project.hook(pc + 4 * i, step, length=4)
 
 
+def hmac_states(sha,key_bytes,n):
+    """Reference inner prefix state and truncated outer hash of the continued digest."""
+    block = sha.bits * 2
+    key = c.Concat(key_bytes, c.BVV(0, 8 * (block - n)))
+
+    def pad(byte):
+        return c.BVV(bytes([byte]) * block)
+
+    ipad = sha.block(sha.initial, key ^ pad(0x36))
+    ipad_bytes = c.Concat(*(x.reversed for x in ipad))
+    opad = sha.block(sha.initial, key ^ pad(0x5C))
+    inner = blob("segmented_inner_digest", block // 2)
+    padding = b"\x80" + bytes(block // 2 - 3) + (12 * block).to_bytes(2, "big")
+    outer = sha.block(opad, c.Concat(inner, c.BVV(padding)))
+    result = c.Concat(*outer).get_bytes(0, n)
+    return ipad_bytes,inner,result
+
+
 class Segmented(Driver):
     def __init__(self, row, param):
         super().__init__(row, param, "slh_sign_internal", "sha2")
         self.sha = Compression(self.n, self.inline_seed)
-        block = self.sha.bits * 2
-        key = c.Concat(self.sk[1], c.BVV(0, 8 * (block - self.n)))
-
-        def pad(byte):
-            return c.BVV(bytes([byte]) * block)
-
-        ipad = self.sha.block(self.sha.initial, key ^ pad(0x36))
-        self.ipad = c.Concat(*(x.reversed for x in ipad))
-        opad = self.sha.block(self.sha.initial, key ^ pad(0x5C))
-        self.inner = blob("segmented_inner_digest", block // 2)
-        padding = b"\x80" + bytes(block // 2 - 3) + (12 * block).to_bytes(2, "big")
-        outer = self.sha.block(opad, c.Concat(self.inner, c.BVV(padding)))
-        self.r = c.Concat(*outer).get_bytes(0, self.n)
+        self.ipad,self.inner,self.r = hmac_states(self.sha,self.sk[1],self.n)
         self.schedule = ("continued", "seg_digest") + self.schedule[2:]
         self.context = blob("context", 255)
 

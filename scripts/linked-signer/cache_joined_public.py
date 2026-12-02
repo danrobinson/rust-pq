@@ -156,6 +156,7 @@ def enter(env,geometry,shake,hit,signer,params,dig,top,sub,secret,public,randomi
             for event,bp in guards:
                 t.inspect.remove_breakpoint(event,bp=bp)
             t = replay_digest(env,t,shake,m,KEY+0xbc0000,dig,cap,randomizer,digest)
+            randomizer = t.globals['public_randomizer']
             guards = guard_wrapper(t)
             stage = 2
             domain = t.copy()

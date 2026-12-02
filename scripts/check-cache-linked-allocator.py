@@ -32,6 +32,22 @@ from output_reserve import check_reserve
 from cell_allocator import bounds_at_calls, check_call, project_for
 
 
+def check_segmented_prf_mutation(snapshot,image):
+    from cache_public_digest import verify as check_public_digest
+    from wots_chains import ImageEnv
+    pc,words = image.function(b'10randomizerKj10_EB6_',b'3slh7message')
+    # Count only 63 bytes for a complete 64-byte SHA-256 inner key block.
+    require(words[96]==0x52800802,'unexpected HMAC inner key block count')
+    mutant = replace_word(image,pc+4*96,0x528007e2)
+    try:
+        check_public_digest(ImageEnv(snapshot,mutant,16),False,34)
+    except ValueError as exc:
+        if 'public HMAC continued hash arguments' not in str(exc):
+            raise
+    else:
+        raise ValueError('public randomizer accepted a shortened HMAC inner key block')
+
+
 def replace_word(image,pc, replacement):
     text, _, offset = image.sections[b'__text']
     at = offset+pc-text
@@ -151,6 +167,7 @@ example (s : State) (start : s.pc={drop}) :
             raise
     else:
         raise ValueError('public digest accepted a different SHAKE domain')
+    check_segmented_prf_mutation(snapshot,image)
     require(check_order(env,snapshot,env.fun(b'4simd11chain_order',b'5cache9shake_ops'))==67,
             'missing WOTS rank, histogram or scatter checks')
     single_pc,_ = image.function(b'4sha36single')
@@ -507,12 +524,14 @@ def batch_worker_dispatch(snapshot,width):
     if width==16:
         pc,words = image.function(b'16sign_from_digestKj10_EB6_',b'8sha2_ops')
         public,public_words = image.function(b'12TopTreeCacheKj10_E4signB4_',b'5cache')
+        node,node_words = image.function(b'4xmss9xmss_nodeKj10_EB4_',b'6slhdsa')
         for start,body,index,original,replacement,diagnostic in (
+            (node,node_words,12,0x91010063,0x91000063,'node public seed'),  # Pass the hash state as the seed.
             (pc,words,652,0x3ca86940,0x3ca86941,'wrong signature FORS digest'),  # Store Q1 instead of Q0.
             (pc,words,1024,0xf9000274,0xf900027f,'joined returned signature descriptor'),  # Store XZR, losing capacity.
             (public,public_words,154,0xf9000a68,0xf9000a7f,'joined public signature descriptor'),
         ):
-            require(body[index]==original,'unexpected joined signature store')
+            require(body[index]==original,'unexpected joined signer instruction')
             mutant = replace_word(image,start+index*4,replacement)
             contract = check_publication(mutant,snapshot,ROOT,(width,))[width]
             try:
@@ -522,7 +541,7 @@ def batch_worker_dispatch(snapshot,width):
                 if diagnostic not in str(exc):
                     raise
             else:
-                raise ValueError(f'joined signer accepted a corrupted store at instruction {index}')
+                raise ValueError(f'joined signer accepted a corrupted instruction at {start+4*index:#x}')
         limit = next(j for j,w in enumerate(words) if w&0xffe0fc00==0x9bc07c00)
         index, = [j for j in range(limit) if words[j]==0x52000108]
         mutant = replace_word(image,pc+4*index,0x2a0803e8)

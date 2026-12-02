@@ -2,7 +2,7 @@
 from wots_chains import STACK,agrees,angr,c,integer
 
 
-def trace_reads(s):
+def trace_reads(s, stack_top=STACK):
     incoming = set()
     token = object()
     s.globals['trace_tail'] = token
@@ -17,7 +17,7 @@ def trace_reads(s):
                 if not isinstance(pos,int) and pos.symbolic:
                     return  # Indexed external objects are checked by the batch replay.
                 at = integer(st,pos)
-                if space=='mem' and not STACK-4096<=at<STACK:
+                if space=='mem' and not stack_top-4096<=at<stack_top:
                     return
                 size = getattr(st.inspect,e+'_length')
                 if size is None:
@@ -45,4 +45,4 @@ def check_backedge(st,template,live,mutable,replacements=None):
             checks.append((space,at,actual,expected))
     if checks and st.solver.satisfiable(extra_constraints=[c.Or(*(a!=b for _,_,a,b in checks))]):
         for space,at,actual,expected in checks:
-            agrees(st,actual,expected,f'WOTS recovery lost live {space} byte {at:#x}')
+            agrees(st,actual,expected,f'loop backedge lost live {space} byte {at:#x}')

@@ -37,6 +37,11 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
     result,resume = integer(s,s.regs.x8),integer(s,s.regs.lr)
     msg_len = s.memory.load(stack,8,endness='Iend_LE')
     total = 2+ctx_len+msg_len
+    if not shake:
+        from cache_sha2_randomizer import LiveRandomizer
+        hmac = LiveRandomizer(env,s,prf,rnd,ctx,ctx_len,msg,msg_len)
+        r = hmac.result
+    s.globals['public_randomizer'] = r
     s.globals['calls'] = ()
     saved = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     def access(st,ev):
@@ -114,12 +119,28 @@ def replay(env,s,shake,m,framed,digest,capacity,r,h):
         ret = None
         if name=='frame':
             args(st,(msg,msg_len,ctx,ctx_len))
-            dst = local(st,st.regs.x8,24)
-            for j,v in enumerate((total,framed,total)):
-                put(st,dst+8*j,v,8)
+            local(st,st.regs.x8,24)
+            from cache_context_frame import replay as frame_message
+            memcpy, = [at for at,symbol in env.stubs.items() if symbol=='memcpy']
+            for ev,bp in st.globals['digest_guards']:
+                st.inspect.remove_breakpoint(ev,bp=bp)
+            for framed_state in frame_message(env,st,memcpy,framed):
+                framed_state.globals['digest_guards'] = guard_caller(framed_state)
+                framed_state.globals['calls'] = seq+(name,)
+                todo.append((framed_state,i+1))
+            continue
         elif name in ('prf','seg_prf'):
             args(st,(prf,rnd,framed,total) if name=='prf' else (prf,rnd,ctx,ctx_len,msg,msg_len))
-            wrbytes(st,local(st,st.regs.x8,n),r)
+            out = local(st,st.regs.x8,n)
+            if name=='seg_prf':
+                for ev,bp in st.globals['digest_guards']:
+                    st.inspect.remove_breakpoint(ev,bp=bp)
+                st = hmac.replay(st)
+                st.globals['digest_guards'] = guard_caller(st)
+                st.globals['calls'] = seq+(name,)
+                todo.append((st,i+1))
+                continue
+            wrbytes(st,out,r)
         elif name in ('hash','seg_hash'):
             args(st,(params,None,seed,root,framed,total) if name=='hash' else
                     (params,None,seed,root,ctx,ctx_len,msg,msg_len))
