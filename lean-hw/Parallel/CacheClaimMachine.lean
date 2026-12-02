@@ -1,4 +1,8 @@
-import Parallel.CacheClaimOrder
+module
+
+public import Parallel.CacheClaimOrder
+
+public section
 
 namespace ParallelCached.ClaimOrder
 
@@ -59,9 +63,12 @@ private theorem Run.ranks (run : Run w word r log) :
   | atomicAdd prior actor ih =>
     exact ⟨by simp [ih.1, BitVec.ofNat_add], extend_ranked ih.2 _ _ ih.1⟩
 
+theorem Run.counter_word (run : Run w word r log) : word = BitVec.ofNat w log.length :=
+  run.ranks.1
+
 /-- Build a modification-order witness from successful machine operations.
     The output and input words come from the machine's log. -/
-def Run.history (run : Run w word r log) : History w where
+@[expose] def Run.history (run : Run w word r log) : History w where
   count := log.length
   returned i := log[i.val].old.toNat
   written i := log[i.val].newWord.toNat
