@@ -162,6 +162,8 @@ def main():
         "ParallelPool.Borrow.coherent_slot_source", "ParallelPool.Borrow.coherent_counter_source",
         "ParallelPool.Borrow.terminal_counter_source", "ParallelPool.Borrow.guard_panic_iff",
         "ParallelPool.Borrow.joined", "ParallelPool.Borrow.borrow_lifetime", "ParallelPool.Borrow.nonempty_reuse",
+        "ParallelPool.Borrow.release_later_claim", "ParallelPool.Borrow.no_nested_claim",
+        "ParallelPool.Borrow.guard_thread_separation",
         "ParallelPool.Borrow.reuse", "ParallelPool.Borrow.job_cell_race_free",
     ])
     with tempfile.TemporaryDirectory() as temp:

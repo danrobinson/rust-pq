@@ -325,6 +325,95 @@ theorem builder_missing_slot_advance (bits slot count : Nat)
   rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt slotFits, one, Nat.mod_eq_of_lt nextFits]
   exact ⟨rfl,by omega⟩
 
+/-- Each builder ticket publishes one Vec to its own Once slot. The last
+    Vec stops at the final leaf, even when its nominal chunk extends beyond it. -/
+def builderRows (leaf : Nat → V) (leaves chunk ticket : Nat) : List V :=
+  (List.range (min ((ticket+1)*chunk) leaves-ticket*chunk)).map (fun j => leaf (ticket*chunk+j))
+
+def builderJobs (leaf : Nat → V) (leaves chunk : Nat) :=
+  (List.range ((leaves+chunk-1)/chunk)).map (fun t => [(t,builderRows leaf leaves chunk t)])
+
+/-- The constructor's dispatch postcondition. Every physical slot index
+    has exactly the clipped Vec of WOTS leaves expected at copy-out. -/
+theorem builder_joined_slot (leaf : Nat → V) (leaves chunk workers : Nat)
+    (participates : 0<workers)
+    (run : ParallelCached.Tickets.Reach (builderJobs leaf leaves chunk) workers st)
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step (builderJobs leaf leaves chunk) st next)
+    (ticket : Nat) (inside : ticket < (leaves+chunk-1)/chunk) :
+    st.cells ticket = some (builderRows leaf leaves chunk ticket) := by
+  let jobs := builderJobs leaf leaves chunk
+  have owns : (jobs.flatten.map Prod.fst).Nodup := by
+    simpa [jobs,builderJobs,← List.flatMap_def,List.map_flatMap] using
+      List.nodup_range (n:=(leaves+chunk-1)/chunk)
+  have done := (ParallelCached.Tickets.maximal_join run participates owns stopped).2.2
+  apply (ParallelCached.joined done ticket _).2
+  refine ⟨ticket,by simpa [builderJobs] using inside,?_⟩
+  simp [ParallelCached.Tickets.writes,builderJobs,List.getElem?_map,List.getElem?_range inside]
+
+/-- Every global leaf read after a maximal ticket execution returns its
+    own worker-produced value, across arbitrary interleavings and clipping. -/
+theorem builder_joined_leaf (leaf : Nat → V) (leaves chunk : Nat) (positive : 0<chunk)
+    (workers : Nat) (participates : 0<workers)
+    (run : ParallelCached.Tickets.Reach (builderJobs leaf leaves chunk) workers st)
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step (builderJobs leaf leaves chunk) st next)
+    (i : Nat) (live : i<leaves) :
+    (st.cells (i/chunk)).bind (fun rows => rows[i%chunk]?) = some (leaf i) := by
+  have used : i/chunk*chunk ≤ i := Nat.div_mul_le_self i chunk
+  have localRow := Nat.mod_lt i positive
+  have coordinate := Nat.div_add_mod i chunk
+  rw [Nat.mul_comm chunk (i/chunk)] at coordinate
+  have fits : i/chunk < (leaves+chunk-1)/chunk := by
+    apply Nat.lt_of_succ_le
+    apply (Nat.le_div_iff_mul_le positive).2
+    rw [Nat.succ_mul]
+    omega
+  have cell := builder_joined_slot leaf leaves chunk workers participates run stopped (i/chunk) fits
+  have inside : i%chunk < min ((i/chunk+1)*chunk) leaves - i/chunk*chunk := by
+    rw [Nat.add_mul,Nat.one_mul]
+    omega
+  rw [cell]
+  simp [builderRows,List.getElem?_map,List.getElem?_range inside,coordinate]
+
+private theorem builder_prefix (leaf : Nat → V) (leaves chunk t : Nat) :
+    (List.range t).flatMap (builderRows leaf leaves chunk) =
+      (List.range (min (t*chunk) leaves)).map leaf := by
+  induction t with
+  | zero => simp
+  | succ t ih =>
+    rw [List.range_succ,List.flatMap_append,List.flatMap_singleton,ih]
+    let stop := min ((t+1)*chunk) leaves
+    change _ ++ (List.range (stop-t*chunk)).map _ = (List.range stop).map leaf
+    have growth : t*chunk ≤ (t+1)*chunk := by rw [Nat.add_mul,Nat.one_mul]; omega
+    by_cases before : t*chunk ≤ leaves
+    · rw [Nat.min_eq_left before]
+      have split : stop = t*chunk + (stop-t*chunk) := by dsimp [stop]; omega
+      conv_rhs => rw [split,List.range_add,List.map_append,List.map_map]
+      rfl
+    · have atEnd : stop = leaves := by dsimp [stop]; omega
+      simp [atEnd,Nat.min_eq_right (by omega : leaves ≤ t*chunk),Nat.sub_eq_zero_of_le (by omega : leaves ≤ t*chunk)]
+
+/-- Concatenating the joined Vecs in slot order recovers the whole leaf array
+    in global keypair order, regardless of publication order. -/
+theorem builder_joined_array (leaf : Nat → V) (leaves chunk workers : Nat)
+    (positive : 0<chunk) (participates : 0<workers)
+    (run : ParallelCached.Tickets.Reach (builderJobs leaf leaves chunk) workers st)
+    (stopped : ¬∃ next, ParallelCached.Tickets.Step (builderJobs leaf leaves chunk) st next) :
+    (List.range ((leaves+chunk-1)/chunk)).flatMap (fun i => (st.cells i).getD []) =
+      (List.range leaves).map leaf := by
+  let total := (leaves+chunk-1)/chunk
+  have same (i : Nat) (inside : i ∈ List.range total) :
+      (st.cells i).getD [] = builderRows leaf leaves chunk i := by
+    rw [builder_joined_slot leaf leaves chunk workers participates run stopped i (List.mem_range.mp inside)]
+    rfl
+  have endBound : leaves ≤ total*chunk := by
+    have div := Nat.div_add_mod (leaves+chunk-1) chunk
+    have rem := Nat.mod_lt (leaves+chunk-1) positive
+    dsimp [total]
+    rw [Nat.mul_comm chunk] at div
+    omega
+  change (List.range total).flatMap _ = _
+  rw [List.flatMap_congr (fun i hi => same i hi),builder_prefix,Nat.min_eq_right endBound]
+
 /-- The native copy-out comparison sees the exact endpoint for normal
 chunks and for the one-past-end bounds fixture. -/
 theorem builder_copy_endpoint (bits start length leaves : Nat)

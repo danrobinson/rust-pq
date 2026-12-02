@@ -1831,6 +1831,7 @@ def main():
             'builder_allocation_fits', 'builder_zero_vec_bytes',
             'builder_chunk_count_bound', 'builder_chunk_max', 'builder_worker_handoff', 'builder_notify_fold',
             'builder_chunk_allocation_bytes', 'builder_chunk_leaf_geometry',
+            'builder_joined_slot', 'builder_joined_leaf', 'builder_joined_array',
             'builder_notify_sequence', 'builder_claim_counter_bound', 'builder_chunk_range', 'builder_slot_flag_span',
             'builder_ticket_projection', 'builder_slot_array_deallocation', 'builder_unwind_suffix',
             'builder_missing_slot_advance', 'builder_copy_endpoint', 'builder_chunk_option',
