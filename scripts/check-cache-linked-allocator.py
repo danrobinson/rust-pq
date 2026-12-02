@@ -161,6 +161,9 @@ example (s : State) (start : s.pc={drop}) :
     from cache_fors_producers import check as check_fors_producer
     from cache_sha2_node import verify as check_sha2_node
     from cache_shake_node import verify as check_shake_node
+    from cache_shake_parents import verify as check_shake_parents
+    from cache_shake_pk import verify as check_shake_pk
+    from cache_sha2_subtree import verify as check_sha2_subtree
     from cache_sha2_order import verify as check_sha2_order
     from cache_compatible import verify as check_compatibility
     from cache_context_frame import verify as check_context_frame
@@ -185,6 +188,12 @@ example (s : State) (start : s.pc={drop}) :
                 and name.endswith(b'6slhdsa')]
     for width in (16,24,32):
         producer = ImageEnv(snapshot,image,width)
+        check_shake_pk(producer)
+        for power in range(8 if width==32 else 9):
+            check_shake_parents(producer,1<<power,zero)
+        for height in range(8):
+            for paired in ((True,) if width==16 else (True,False)):
+                check_sha2_subtree(producer,height,zero,paired)
         for xmss in (False,True):
             check_sha2_node(producer,xmss)
         for height in range(9 if width==32 else 10):
