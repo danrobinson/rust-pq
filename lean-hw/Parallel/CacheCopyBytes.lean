@@ -1,6 +1,6 @@
 import Parallel.CacheMachineFill
 import Parallel.CacheCopyRegisters
-import Parallel.CacheLiveArrays
+import Parallel.CacheAllocationHistory
 import Parallel.CacheFlagReadback
 import Parallel.CacheEpochMemory
 import Parallel.CacheArmReadback
@@ -629,7 +629,7 @@ structure Execution (computed : Result (TypedPlan N))
   queue : computed = Result.ok jobs
   out : PhysicalReturn N
   samePool : out.pool = pool
-  allocations : CapturedArrays xmss fors out
+  allocations : CapturedReservations xmss fors out
   dispatch : PostJoin.Dispatch
   coherent : dispatch.Coherence
   trace : Nat → State N

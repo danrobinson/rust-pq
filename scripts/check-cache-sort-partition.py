@@ -20,6 +20,7 @@ SLOT_LIFETIME = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 
 CHECK_PUBLICATION = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_init.py'))['check_coverage']
 PUBLICATION_SET = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_set.py'))
 PUBLICATION_BACKEND = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_backend.py'))
+CELL_RESERVATIONS = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'cell_reservations.py'))
 POOL_READBACK = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'pool_readback.py'))
 PUBLICATION_AARCH64 = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_aarch64.py'))
 PUBLICATION_X86 = runpy.run_path(str(Path(__file__).with_name('parallel-proof') / 'publication_x86.py'))
@@ -1593,6 +1594,7 @@ def check(target, path, callbacks=None, initializers=None, native_callers=None, 
           apple_runtime_sha3=False, digest_binding=None):
     llvm = path.read_text()
     functions = dict(re.findall(r'(?m)^define [^\n@]*@([\w.]+)\([^\n]*\{\n([\s\S]*?)^}', llvm))
+    CELL_RESERVATIONS['check'](functions, target)
     digests, sponge, digest_callers = PURE_DIGEST(functions, target)
     if digest_binding is not None:
         digest_binding.update(digests=digests, sponge=sponge, callers=digest_callers)

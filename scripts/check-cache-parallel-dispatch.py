@@ -515,6 +515,11 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
     ])
+    facade["audit_theorems"]("Parallel.CacheAllocationHistory", [
+        f"{module}.{name}" for name in ("AllocatorRun.disjoint", "AllocatorRun.held_before_free",
+            "Holds.at_issue", "address_reuse", "GrantAtRead.held", "checked_request", "split_request_guard",
+            "CellReservation.vector", "CompiledReservation.vector", "CapturedReservations.geometry")
+    ])
     facade["audit_theorems"]("Parallel.CacheRC11", [
         f"ParallelCached.RC11.{name}" for name in ("Retirement.to_final", "Guard.order_of_return",
             "Guard.race_free", "Publication.happens_before", "Read.after_publication")
