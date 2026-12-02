@@ -184,7 +184,13 @@ def verify(image,path,root):
                 f'private def jobs : List Nat := {region({(77,78)})}',
                 f'private def polls : List Nat := {region({(24,74),(31,74),(40,41),(52,68)})}',
                 f'private def parks : List Nat := {region({(38,42)},(0,82))}',
-                '''theorem parked_path (run : Follows graph pc 0 last) (root : pc 0 = 0) (read : pc last = 50) :
+                f'private def clears : List Nat := {region({(81,82)},(78,))}',
+                '''theorem assignment_clear {read copy decision : Nat} (run : Follows graph pc (copy+1) read) (time : copy < read)
+                    (called : pc (copy+1) = 78) (seen : Observation pc read decision) :
+                    ∃ t, copy < t ∧ t < read ∧ pc t = 81 :=
+                  clear_between (region := clears) run time called seen (by decide) (by decide) (by decide)
+
+                  theorem parked_path (run : Follows graph pc 0 last) (root : pc 0 = 0) (read : pc last = 50) :
                     ∃ cas, cas+2 < last ∧ pc cas = 36 ∧ pc (cas+2) = 38 ∧ pc (cas+3) = 42 ∧
                       ∀ i, cas < i → i < last → pc i ≠ 81 :=
                   park_source (region := parks) run root read
@@ -196,5 +202,12 @@ def verify(image,path,root):
                       pc c = 77 ∧ pc (c+1) = 78 :=
                   worker_evidence (jobs := jobs) (polls := polls) run span start update
                     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+                  theorem from_entry (run : Follows graph pc 0 last) (root : pc 0 = 0)
+                      (update : pc last = 83 ∨ pc last = 127) :
+                      ∃ r d c, r < d ∧ d < c ∧ c < last ∧ Observation pc r d ∧
+                        pc c = 77 ∧ pc (c+1) = 78 ∧ ∀ t < last, pc t = 83 → t < r :=
+                    update_assignment (jobs := jobs) (polls := polls) run root update
+                      (by decide) (by decide) (by decide) (by decide) (by decide)
+                      (by decide) (by decide) (by decide)
                 end WorkerWitness'''])
     subprocess.run(['lake','env','lean','--stdin'],cwd=root/'lean-hw',input='\n'.join(src),text=True,check=True)

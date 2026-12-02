@@ -106,16 +106,16 @@ theorem worker_evidence (run : Follows edges pc first last) (span : first ≤ la
   obtain ⟨r,lr,hr,obs⟩ := observation preds run start ld (by omega) hit
   exact ⟨r,d,c,lr,hr,hd,hi,obs,copy⟩
 
-/-- Choose the suffix following the last idle store, or the initial segment
-    when no idle store occurs. This permits arbitrarily many wakeups and jobs. -/
-private theorem clear_suffix (pc : Nat → Nat) (root : pc 0 = 0)
-    (next : ∀ t < last, pc t = 81 → pc (t+1) = 82) :
-    ∃ first ≤ last, (pc first = 0 ∨ pc first = 82) ∧
-      ∀ i, first ≤ i → i < last → pc i ≠ 81 := by
+/-- Choose the suffix following the last boundary instruction, or start at
+    entry if the trace has never crossed that boundary. -/
+private theorem boundary_suffix (boundary resume : Nat) (pc : Nat → Nat) (root : pc 0 = 0)
+    (next : ∀ t < last, pc t = boundary → pc (t+1) = resume) :
+    ∃ first ≤ last, (pc first = 0 ∨ pc first = resume) ∧
+      ∀ i, first ≤ i → i < last → pc i ≠ boundary := by
   induction last with
   | zero => exact ⟨0,le_rfl,.inl root,by omega⟩
   | succ last ih =>
-    by_cases idle : pc last = 81
+    by_cases idle : pc last = boundary
     · exact ⟨last+1,le_rfl,.inr (next last (by omega) idle),by omega⟩
     · obtain ⟨a,lo,start,free⟩ := ih (fun t h => next t (by omega))
       refine ⟨a,by omega,start,?_⟩
@@ -123,6 +123,30 @@ private theorem clear_suffix (pc : Nat → Nat) (root : pc 0 = 0)
       rcases Nat.lt_or_eq_of_le (show i ≤ last by omega) with earlier|rfl
       · exact free i left earlier
       · exact idle
+
+/-- Locate the observed job of an arbitrary counter update in a trace
+    from worker entry. Every preceding retirement is earlier than this
+    job's read. The caller need not partition the trace into episodes. -/
+theorem update_assignment {last : Nat} (run : Follows edges pc 0 last) (root : pc 0 = 0)
+    (update : pc last = 83 ∨ pc last = 127)
+    (resume : edges.all (fun e => e.1 != 83 || e.2 == 84) = true)
+    (preds : predCheck edges = true)
+    (copies : closed edges [(77,78)] jobs = true)
+    (jobEntry : 0 ∈ jobs ∧ 84 ∈ jobs) (jobEnd : 83 ∉ jobs ∧ 127 ∉ jobs)
+    (reads : closed edges grants polls = true)
+    (pollEntry : 0 ∈ polls ∧ 84 ∈ polls) (pollEnd : 77 ∉ polls) :
+    ∃ r d c, r < d ∧ d < c ∧ c < last ∧ Observation pc r d ∧
+      pc c = 77 ∧ pc (c+1) = 78 ∧ ∀ t < last, pc t = 83 → t < r := by
+  obtain ⟨a,lo,start,free⟩ := boundary_suffix 83 84 pc root (last := last) (by
+    intro t lt retire
+    simpa [retire] using List.all_eq_true.mp resume _ (run t (by omega) lt))
+  have segment : Follows edges pc a last := fun t _ lt => run t (by omega) lt
+  obtain ⟨r,d,c,lr,hr,hd,hi,obs,copy,call⟩ :=
+    worker_evidence segment lo start update preds copies jobEntry jobEnd reads pollEntry pollEnd
+  refine ⟨r,d,c,hr,hd,hi,obs,copy,call,?_⟩
+  intro t ht retire
+  have early : t < a := lt_of_not_ge (fun h => free t h ht retire)
+  omega
 
 /-- A parked recheck has an actual successful park CAS in the same worker,
     with no idle store between that CAS and the recheck. -/
@@ -133,7 +157,7 @@ theorem park_source (run : Follows edges pc 0 last) (root : pc 0 = 0) (read : pc
     (preds : predCheck edges = true) :
     ∃ cas, cas+2 < last ∧ pc cas = 36 ∧ pc (cas+2) = 38 ∧ pc (cas+3) = 42 ∧
       ∀ i, cas < i → i < last → pc i ≠ 81 := by
-  obtain ⟨a,lo,start,free⟩ := clear_suffix pc root (last := last) (by
+  obtain ⟨a,lo,start,free⟩ := boundary_suffix 81 82 pc root (last := last) (by
     intro t lt idle
     simpa [idle] using List.all_eq_true.mp idleStep _ (run t (by omega) lt))
   have segment : Follows edges pc a last := fun t _ lt => run t (by omega) lt
@@ -179,5 +203,54 @@ theorem parked_pending {E A : Type} {r : E} {a : A} {n : Nat} {src : Fin (n+1)} 
   rw [atTime] at afterIt
   obtain ⟨upper,site⟩ := idleSite j idle (by omega) prior
   exact free _ afterIt upper site
+
+/-- The worker must clear its slot after copying a descriptor and before
+    every subsequent grant read, including reads after a callback unwind. -/
+theorem clear_between {read copy decision : Nat} (run : Follows edges pc (copy+1) read) (time : copy < read)
+    (called : pc (copy+1) = 78) (seen : Observation pc read decision)
+    (cut : closed edges [(81,82)] region = true) (entry : 78 ∈ region)
+    (excluded : 22 ∉ region ∧ 29 ∉ region ∧ 36 ∉ region ∧ 50 ∉ region) :
+    ∃ t, copy < t ∧ t < read ∧ pc t = 81 := by
+  have outside : pc read ∉ region := by
+    cases seen with
+    | first h _ _ => exact h ▸ excluded.1
+    | spin h _ _ => exact h ▸ excluded.2.1
+    | cas h _ _ => exact h ▸ excluded.2.2.1
+    | parked h _ _ => exact h ▸ excluded.2.2.2
+  obtain ⟨t,lo,hi,edge⟩ := crossing cut run time (called ▸ entry) outside
+  simp only [List.mem_singleton,Prod.mk.injEq] at edge
+  exact ⟨t,lo,hi,edge.1⟩
+
+/-- On a worker trace, two assignments separated by a callback copy
+    consume strictly increasing slot writes in Arm coherence order. -/
+theorem assignment_order {first read copy decision : Nat} {E A : Type} {a : A} {n : Nat} {i j : Fin (n+1)} (g : Execution E A)
+    (ns : Numbering g a n) (m : ArmReadback.Events E) (event : Nat → E)
+    (legal : ArmReadback.Legal m) (sameCO : m.co = g.co)
+    (early : SlotRead g ns m i (event first)) (later : SlotRead g ns m j (event read))
+    (order : CounterOrderFacts m (event first)) (before : first < copy)
+    (run : Follows edges pc (copy+1) read) (time : copy < read)
+    (called : pc (copy+1) = 78) (seen : Observation pc read decision)
+    (cut : closed edges [(81,82)] region = true) (entry : 78 ∈ region)
+    (excluded : 22 ∉ region ∧ 29 ∉ region ∧ 36 ∉ region ∧ 50 ∉ region)
+    (idle : ∀ t, copy < t → t < read → pc t = 81 →
+      ∃ k, ns.event g k = event t ∧ m.write (event t) ∧ m.sameLoc (event t) (event read))
+    (po : ∀ u v, first ≤ u → u < v → v ≤ read → m.po (event u) (event v))
+    (thread : ∀ u, first ≤ u → u ≤ read → m.thread (event u) = m.thread (event first))
+    (position : ∀ u, first ≤ u → u ≤ read → g.position (event u) = u)
+    (wm : ∀ k, m.mem (ns.event g k)) : i < j := by
+  obtain ⟨t,lo,hi,site⟩ := clear_between run time called seen cut entry excluded
+  obtain ⟨k,clear,w,loc⟩ := idle t lo hi site
+  apply early.fresh_after_clear g ns m later legal order sameCO k <;> try rw [clear]
+  · exact w
+  · exact po _ _ le_rfl (by omega) (by omega)
+  · exact po _ _ (by omega) hi le_rfl
+  · exact (thread t (by omega) (by omega)).symm
+  · exact (thread read (by omega) le_rfl).trans (thread t (by omega) (by omega)).symm
+  · exact loc
+  · intro eq
+    have h := congrArg g.position eq
+    rw [position read (by omega) le_rfl, position t (by omega) (by omega)] at h
+    omega
+  · exact wm
 
 end ParallelCached.ArmWorkerPath
