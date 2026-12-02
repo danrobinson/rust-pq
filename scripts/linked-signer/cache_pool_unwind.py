@@ -56,7 +56,7 @@ def check_flag_graph(edges,root):
         todo.extend((dst,(op,)+ops if op else ops) for src,op,dst in edges if src==node)
     transitions = ','.join(f"({a},{'some .'+op if op else 'none'},{b})" for a,op,b in edges)
     states = ','.join(f"({pc},[{','.join('.'+op for op in ops)}])" for pc,ops in sorted(seen))
-    text = f"""import Parallel.CacheArmDispatchWalk
+    text = f"""import Parallel.CacheArmDispatchStack
 open ParallelCached.ArmBusy
 open ParallelPool.Borrow
 set_option maxRecDepth 100000
@@ -74,6 +74,13 @@ example {{Call : Type}} [DecidableEq Call] (w : Writes n Call)
     ∃ epoch live history, BusyMachine epoch (w.byte (Fin.last n)) live history ∧
       ∀ id, id ∈ live ↔ invocation id (w.log n (Nat.le_refl _)) = [.win] :=
   w.frame_ownership (fun _ => graph) (fun _ => states) (fun _ => checked) paths
+example (raw : Writes n Unit) (threads : Nat → StackState n)
+    (runs : ∀ t, StackRun raw (fun _ => graph) t (threads t))
+    (extent : ∀ i : Fin n, raw.counter.position i.succ < (threads (raw.counter.thread i.succ)).time) :
+    let w := raw.withActor (attributed raw threads)
+    ∃ epoch live history, BusyMachine epoch (w.byte (Fin.last n)) live history ∧
+      ∀ id, id ∈ live ↔ invocation id (w.log n (Nat.le_refl _)) = [.win] :=
+  stack_ownership raw (fun _ => graph) threads runs extent (fun _ => states) (fun _ => checked)
 """
     subprocess.run(['lake','env','lean','--stdin'],input=text,text=True,cwd=root/'lean-hw',check=True)
 
