@@ -351,9 +351,10 @@ def check_calls(objdump,path,obj,initializers,callers):
                 sites.append(pc)
         if found!=expected_count:
             raise ValueError(f'{caller}: found {found} native initializer calls for {expected_count} LLVM calls')
-        scalar_shake = (obj.pointer==4 or obj.order=='big') and (
-            caller.startswith('_RNC') and '9shake_ops13sign_parallel' in caller)
-        CALLER['check'](obj,number,code,sites,initializers[setter][0],scalar_shake=scalar_shake)
+        scalar_worker = (obj.pointer==4 or obj.order=='big') and caller.startswith('_RNC') and (
+            '9shake_ops13sign_parallel' in caller or '8sha2_ops13sign_parallel' in caller)
+        CALLER['check'](obj,number,code,sites,initializers[setter][0],scalar_worker=scalar_worker,
+                        shake='9shake_ops13sign_parallel' in caller)
 
 
 def check(objdump,readobj,target,path,initializers,callers=None,*,digest_binding=None,geometry=()):

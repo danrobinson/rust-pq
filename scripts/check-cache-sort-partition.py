@@ -1672,10 +1672,14 @@ def main():
         targets = args.target or TARGETS
         rustc_options = ()
     check_source()
-    FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CacheClaimOrder', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
+    FACADE['run'](['lake', 'build', 'Parallel.CacheSlotLifetime', 'Parallel.CacheClaimMachine', 'Parallel.CachePublicRuntime', 'Parallel.CacheJobCollect',
                    'Parallel.CacheReadbackGeometry'], LEAN)
+    FACADE['audit_theorems']('Parallel.CacheClaimMachine', [
+        'ParallelCached.ClaimOrder.Run.' + name for name in ('holds_current', 'history', 'returned_queue')
+    ])
     FACADE['audit_theorems']('Parallel.CacheClaimOrder', [
-        'ParallelCached.ClaimOrder.' + name for name in ('ticket', 'distinct', 'exhausted_prefix')
+        'ParallelCached.ClaimOrder.' + name for name in ('ticket', 'distinct', 'exhausted_prefix',
+                                                     'count_le', 'returned_exhausts_once')
     ])
     FACADE['audit_theorems']('Parallel.CacheSlotLifetime', [
         'ParallelCached.SlotLifetime.' + name for name in
