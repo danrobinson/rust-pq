@@ -166,6 +166,9 @@ example (s : State) (start : s.pc={drop}) :
                     advance = word(image,vector_store+12)
                     require(advance==0x910062b5,'unexpected FORS cursor advance')
                     reject_append(vector_store+12,advance+0x400,'FORS back edge lost or repeated a row')
+                    siblings = [p for p in range(copy,cleanup[0],4) if word(image,p)==0x52000108]
+                    require(len(siblings)>=2,'missing cached sibling instructions')
+                    reject_append(siblings[0],0x2a0803e8,'cached sibling index or length is incorrect')
                     # The XMSS loop must advance the checked index along with the byte displacement.
                     auth_indices = [p for p in range(copy,cleanup[0]-8,4) if word(image,p)==0x910006d6
                                     and word(image,p+4)==0x910062b5 and word(image,p+8)==0xf1000673]
@@ -195,7 +198,7 @@ def main():
             image = work/'aarch64-apple-darwin/release/examples/bench_cache'
         snapshot = work/'snapshot'
         snapshot.write_bytes(image.read_bytes())
-        subprocess.run(['lake','build','Parallel.CacheAppleXmssOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
+        subprocess.run(['lake','build','Parallel.CacheAppleTreeOutput','Parallel.CacheAppleCellInit'],cwd=ROOT/'lean-hw',check=True)
         check_image(snapshot)
 
 

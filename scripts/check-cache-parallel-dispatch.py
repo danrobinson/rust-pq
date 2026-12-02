@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheAppleXmssOutput", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheAppleTreeOutput", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -517,6 +517,9 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheAppleCellInit", [
         f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleTreeOutput", [
+        f"{module}.AppleAllocator.{name}" for name in ("TreeView.load_node", "cached_height_step", "cached_xmss_layer")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleXmssOutput", [
         f"{module}.AppleAllocator.{name}" for name in ("walkAuth_complete", "physical_xmss_row", "execution_xmss_layer")

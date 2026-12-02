@@ -1185,7 +1185,7 @@ theorem SpecTreeOk.of_built {N : Usize} {p : Spec.Params} {skSeed pkSeed : Spec.
   rw [getElem!_pos _ _ (by simpa using hlt), List.getElem_map, ← getElem!_pos tree.val _ hlt]
   exact htc h hh idx hidx
 
-private theorem cachedAuthPath_eq (p : Spec.Params) (skSeed pkSeed : Spec.Bytes)
+theorem cachedAuthPath_eq (p : Spec.Params) (skSeed pkSeed : Spec.Bytes)
     (adrs : Spec.Adrs) (tree : List Spec.Bytes) (leaf : Nat) (hleaf : leaf < 2 ^ p.hp)
     (htree : SpecTreeOk p skSeed pkSeed adrs tree) :
     cachedAuthPath p tree leaf =

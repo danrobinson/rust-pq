@@ -1,12 +1,15 @@
-"""Track the borrowed randomizer pointer through register copies and frame spills."""
+"""Track borrowed signing arguments through register copies and frame spills."""
 from collections import deque
 
+import angr
+import claripy as c
+from cell_drop import prove, walk
 from capstone.arm64_const import ARM64_OP_MEM, ARM64_OP_REG
 
 from image import require
 
 
-def randomizer_locations(code,edges,predecessors,start,frame,fp_offset,roots,diverging):
+def argument_locations(project,code,edges,predecessors,start,frame,fp_offset,roots,diverging,argument):
     # Stack locations use offsets from the established local SP. Ordinary
     # calls preserve the borrow and private spills. Indirect writes require
     # their respective object/stack separation contracts.
@@ -18,17 +21,33 @@ def randomizer_locations(code,edges,predecessors,start,frame,fp_offset,roots,div
                 live.add(pc)
                 pending.append(pc)
     entry = frame+4
-    for pc in range(start,entry,4):
-        ins = code[pc]
-        require(edges[pc]==[pc+4] and ins.mnemonic!='bl' and
-                not {'x3','w3'} & {ins.reg_name(r) for r in ins.regs_access()[1]},
-                'signer prologue lost the randomizer argument')
-    facts = {entry:frozenset({'x3'})}
+    st = project.factory.blank_state(addr=start,add_options={
+        angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
+    caller_sp = c.BVS('incoming_sp',64)
+    scratch = 0x70000000
+    st.regs.sp = caller_sp
+    value = c.BVS('borrowed_argument',64)
+    if isinstance(argument,int):
+        st.memory.store(scratch+argument,value,endness='Iend_LE')
+        initial = fp_offset+16+argument
+    else:
+        setattr(st.regs,argument,value)
+        initial = argument
+    for event in ('mem_read','mem_write'):
+        def translate(s,ev=event):
+            delta = c.simplify(getattr(s.inspect,ev+'_address')-caller_sp)
+            require(delta.concrete,'unexpected indirect access in cached signer prologue')
+            setattr(s.inspect,ev+'_address',delta+scratch)
+        st.inspect.b(event,when=angr.BP_BEFORE,action=translate)
+    def entered(s):
+        received = (s.memory.load(scratch+argument,8,endness='Iend_LE',inspect=False)
+                    if isinstance(argument,int) else getattr(s.regs,initial))
+        prove(s,c.And(received==value,s.regs.sp+fp_offset+16==caller_sp),'signer prologue lost an input argument')
+    walk(project,st,{entry:entered},20)
+    facts = {entry:frozenset({initial})}
     pending = deque([entry])
     while pending:
         pc = pending.popleft()
-        if pc in roots:
-            continue
         ins = code[pc]
         if ins.mnemonic=='bl' and ins.operands[0].imm in diverging:
             continue
@@ -73,5 +92,5 @@ def randomizer_locations(code,edges,predecessors,start,frame,fp_offset,roots,div
             if facts.get(dest)!=joined:
                 facts[dest] = joined
                 pending.append(dest)
-    require(all(facts.get(pc) for pc in roots),'lost borrowed randomizer before output allocation')
+    require(all(facts.get(pc) for pc in roots),f'lost signing argument {argument} on path to output')
     return {pc:facts[pc] for pc in roots}
