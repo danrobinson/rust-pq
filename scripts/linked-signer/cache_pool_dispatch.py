@@ -1,14 +1,15 @@
-"""Check selection, fallback, claim, and per-slot notifications in the six linked dispatchers."""
+"""Check selection, fallback, claim, and per-slot notifications in the linked signer and tree-builder dispatchers."""
 from cache_tail_live import trace_reads,check_backedge
 from reject import branch
 from wots_batch import READBUF
 from wots_chains import KEY,STACK,RETURN,agrees,angr,blob,c,integer,load,put,require,return_call,unsigned
 
 
-def verify(env,shake):
+def verify(env,shake,builder=False):
     image = env.image
     family = b'9shake_ops' if shake else b'8sha2_ops'
-    suffix = family+f'13sign_parallelKj{env.n:x}_'.encode()
+    job = b'21build_leaves_parallel' if builder else b'13sign_parallel'
+    suffix = family+job+f'Kj{env.n:x}_'.encode()
     def symbol(*parts):
         at, = [a for n,a in image.symbols if all(part in n for part in parts)]
         return at

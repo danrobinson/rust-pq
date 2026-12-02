@@ -155,6 +155,10 @@ example (s : State) (start : s.pc={drop}) :
     from cache_packed_hash import verify as check_packed_hash
     from signer_inventory import import_stubs
     imports = import_stubs(image,snapshot)
+    from cache_new_pool import verify as check_new_pool
+    from cache_pool_once import verify as check_pool_once
+    check_new_pool(env)
+    check_pool_once(ImageEnv(snapshot,image,16),snapshot,imports)
     from cache_wots_sign import verify as check_wots_driver
     from fors_inputs import check_decoder
     from cache_fors_recover import verify as check_fors_root
@@ -168,6 +172,7 @@ example (s : State) (start : s.pc={drop}) :
     from cache_sha2_parents import verify as check_sha2_parents
     from cache_sha2_lane_block import verify as check_sha2_lane_block
     from cache_sha2_tree_batch import verify as check_sha2_tree_batch
+    from cache_tree_builder import verify as check_tree_builder, cases as builder_cases
     from cache_precompute import verify as check_precompute
     from cache_keygen import verify as check_keygen
     from cache_serial_signer import verify as check_serial_signer
@@ -246,7 +251,8 @@ example (s : State) (start : s.pc={drop}) :
         check_compatibility(ImageEnv(snapshot,image,width))
         for shake in (False,True):
             check_job_collect(ImageEnv(snapshot,image,width),shake)
-            check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
+            for builder in (False,True):
+                check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder)
             check_worker_tickets(lambda: ImageEnv(snapshot,image,width),
                                  {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)
         for geometry in {16:((63,7,9,12,14),(66,22,3,6,33)),24:((63,7,9,14,17),(66,22,3,8,33)),
@@ -257,6 +263,8 @@ example (s : State) (start : s.pc={drop}) :
             m = (h-hp+7)//8+(hp+7)//8+(a*k+7)//8
             for shake in (False,True):
                 check_precompute(producer,d,hp,shake)
+                for chunk in builder_cases(hp):
+                    check_tree_builder(ImageEnv(snapshot,image,width),hp,shake,chunk,zero)
                 for hit in (False,True):
                     check_serial_signer(ImageEnv(snapshot,image,width),geometry,shake,hit)
                     for cold in (False,True):

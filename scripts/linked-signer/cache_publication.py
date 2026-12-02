@@ -39,16 +39,23 @@ def verify(image, path, root):
             'Once backend lost its uncontended publication or caller state')
 
     certificates = ['import Parallel.CacheCopyRegisters','open ParallelCached.CopyProgram']
-    for width in (16,24,32):
+    from cache_vec_publication import verify as check_vec
+    from wots_chains import ImageEnv
+    for width,vector in ((n,v) for n in (16,24,32) for v in (False,True)):
         tag = f'8OnceLockAhj{width:x}_E10initialize'.encode()
+        if vector:
+            tag = f'3VecAhj{width:x}_EE10initialize'.encode()
         names = [name for name in symbols if tag in name and b'10try_insert' in name]
         setter, = [name for name in names if name.startswith(b'__RINvM')]
         members = []
         for prefix in (b'__RNSNvY',b'__RNC'):
             member, = [name for name in names if name.startswith(prefix)]
             require(symbols[member] in image.starts,'publication callback is not a function entry')
-            replay = callback['check'](objdump,'aarch64-apple-darwin',member.decode()[1:],path,width)
-            certificates.extend(callback['coverage'](width,replay))
+            if vector:
+                check_vec(ImageEnv(path,image,width),symbols[member])
+            else:
+                replay = callback['check'](objdump,'aarch64-apple-darwin',member.decode()[1:],path,width)
+                certificates.extend(callback['coverage'](width,replay))
             members.append(symbols[member])
 
         class Table:
@@ -60,8 +67,8 @@ def verify(image, path, root):
                         'Once table has incorrect linked digest callbacks')
 
         cell = callback['CELL']
-        flag = cell if width==24 else cell+width
-        payload = cell+8 if width==24 else cell
+        flag = cell if vector or width==24 else cell+width
+        payload = cell+8 if vector or width==24 else cell
         for state in (0,3):
             machine = arm['Machine'](True,1,0)
             machine.registers.update(x0=cell,x1=init['OPTION'],x2='incoming-x2',x3='incoming-x3')
