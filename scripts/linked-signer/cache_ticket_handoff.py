@@ -7,13 +7,30 @@ from wots_chains import KEY, STACK, agrees, angr, blob, c, integer, put, require
 
 
 @dataclass(frozen=True)
+class CapturedVector:
+    address: int
+    data: object
+    length: object
+
+
+@dataclass(frozen=True)
 class TicketHandoff:
     image: object
     worker: int
     fetch: int
     closure: int
     counter: int
-    jobs: int
+    jobs: CapturedVector
+    layers: CapturedVector
+    xmss_cells: CapturedVector
+    fors_cells: CapturedVector
+    row_head: int
+
+
+def next_instruction(env,state):
+    nx = env.project.factory.successors(state,num_inst=1)
+    require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous handoff instruction')
+    return nx.flat_successors[0]
 
 
 def verify(env, family, dispatch, worker, trampoline, pool):
@@ -27,8 +44,6 @@ def verify(env, family, dispatch, worker, trampoline, pool):
     require(arg.mnemonic=='add' and arg.op_str.startswith('x2, sp, #'),'missing closure argument')
     closure = STACK+arg.operands[2].imm
     counter = closure-8
-    loop,_ = image.function(b'4pool11worker_loop',b'6slhdsa')
-    runner,_ = image.function(b'4pool14run_worker_job',b'6slhdsa')
     def resets(ins):
         if ins.mnemonic not in ('str','stp') or 'xzr, [sp' not in ins.op_str:
             return False
@@ -37,21 +52,43 @@ def verify(env, family, dispatch, worker, trampoline, pool):
     load, = [ins for ins,cmp in zip(block,block[1:]) if ins.mnemonic=='ldr' and
              ins.op_str.startswith('x8, [sp, #') and cmp.mnemonic=='cmp' and cmp.op_str=='x8, #1']
     length_at = STACK+load.operands[1].mem.disp
-    entry = min(reset,load.address)
+    install, = [ins for ins in block if ins.mnemonic=='add' and ins.op_str.endswith(f', sp, #{counter-STACK-24:#x}')]
+    entry = install.address
+    require(entry<=reset and entry<=load.address,'cell vector installed after ticket setup')
     s = env.blank(entry)
     count = unsigned(s,length_at)
-    def next_instruction(state):
-        nx = env.project.factory.successors(state,num_inst=1)
-        require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'ambiguous handoff instruction')
-        return nx.flat_successors[0]
+    rows = unsigned(s,length_at-8)
     for at in range(entry,call+4,4):
         require(s.addr==at,'signer bypassed counter preparation')
-        s = next_instruction(s)
+        s = next_instruction(env,s)
     require(s.addr==dispatch,'wrong signing dispatch')
     agrees(s,s.regs.x2,closure,'signer closure at pool entry')
     agrees(s,unsigned(s,closure),counter,'captured reset location')
     agrees(s,unsigned(s,counter),0,'ticket counter at dispatch entry')
     agrees(s,unsigned(s,closure+8)+16,length_at,'captured queue length address')
+    return follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows)
+
+
+def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows):
+    """Use the caller's live state for publication, callback entry and the first job lookup."""
+    image = env.image
+    decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
+    decoder.detail = True
+    frame = integer(s,s.regs.sp)
+    require(s.addr==dispatch,'ticket handoff started outside dispatch')
+    loop,_ = image.function(b'4pool11worker_loop',b'6slhdsa')
+    runner,_ = image.function(b'4pool14run_worker_job',b'6slhdsa')
+    layers,xmss_cells,fors_cells = [integer(s,unsigned(s,closure+8*i))
+                                    for i in (2,5,10 if family==b'9shake_ops' else 7)]
+    require(fors_cells==counter-24,'captured another FORS descriptor')
+    descriptors = sorted((layers,xmss_cells,fors_cells,length_at-16))
+    require(all(frame<=a and a+24<=b for a,b in zip(descriptors,[*descriptors[1:],counter])),
+            'overlapping caller vector descriptors')
+    for addr in descriptors:
+        unsigned(s,addr+8)
+        unsigned(s,addr+16)
+    # The collector returns a live allocation of 24-byte rows.
+    s.add_constraints(c.ULE(count,(2**63-1)//24),rows!=0,rows%8==0,c.UGE(rows+24*count,rows))
     spawned,slot_count = blob('spawned_helpers',8),blob('pool_slots',8)
     s.add_constraints(c.UGE(s.regs.x0,2),c.UGE(spawned,1),c.ULE(spawned,slot_count),
                       c.Or(s.regs.x0==2,spawned==1))
@@ -62,7 +99,7 @@ def verify(env, family, dispatch, worker, trampoline, pool):
         put(s,addr,value,width)
     # The caller and helper have private stacks. After preparation only the
     # named shared locations can receive writes on this prefix.
-    s.globals['stack_top'] = STACK
+    s.globals['stack_top'] = frame
     s.globals['in_dispatch'] = True
     shared = {(pool+120,1),(pool+24,8),(pool+32,8),(pool+40,1),(pool+80,8),(pool+121,1),(arc+128,4)}
     def write(st):
@@ -110,7 +147,7 @@ def verify(env, family, dispatch, worker, trampoline, pool):
             helper.globals['stack_top'] = STACK-0x10000
             helper.globals['in_dispatch'] = False
         else:
-            s = next_instruction(s)
+            s = next_instruction(env,s)
             continue
         s.regs.pc = at+4
     require(installed and s.addr==worker,'caller did not enter worker after one publication')
@@ -133,9 +170,9 @@ def verify(env, family, dispatch, worker, trampoline, pool):
                 load_word = int.from_bytes(image.read(b'__text',fetch+4,4),'little')
                 require(load_word&0xfffffc1f==0xf9400809,'unexpected worker job count load')
                 agrees(t,getattr(t.regs,f'x{(load_word>>5)&31}')+16,length_at,'worker job count address')
-                t = next_instruction(t)
+                t = next_instruction(env,t)
                 agrees(t,t.regs.x9,count,'worker job count')
-                t = next_instruction(t)
+                t = next_instruction(env,t)
                 cond, = decoder.disasm(image.read(b'__text',fetch+12,4),fetch+12)
                 require(t.addr==cond.address and cond.mnemonic=='b.hs','wrong ticket bounds branch')
                 succ = env.project.factory.successors(t,num_inst=1)
@@ -146,9 +183,24 @@ def verify(env, family, dispatch, worker, trampoline, pool):
                 require(not t.solver.satisfiable(extra_constraints=[~paths]),'restricted ticket bounds inputs')
                 for u in succ.flat_successors:
                     agrees(u,c.UGE(old,count),u.addr==target,'ticket compared with another queue')
-                return fetch
+                valid, = [u for u in succ.flat_successors if u.addr==fetch+16]
+                head = None
+                for _ in range(32):
+                    site = valid.addr
+                    op = int.from_bytes(image.read(b'__text',site,4),'little')
+                    if op&0xfffffc1f==0xf9400409:  # LDR X9,[Xn,#8]
+                        base = getattr(valid.regs,f'x{(op>>5)&31}')
+                        agrees(valid,base+8,length_at-8,'worker row descriptor')
+                        head = site
+                    if op==0xb9400109:  # LDR W9,[X8]
+                        require(head is not None,'worker skipped row pointer load')
+                        agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
+                        return fetch,head
+                    require(worker<=site<worker+256,'left worker before reading job tag')
+                    valid = next_instruction(env,valid)
+                raise ValueError('missing worker row tag')
             require(worker<=t.addr<worker+96,'left worker before first fetch')
-            t = next_instruction(t)
+            t = next_instruction(env,t)
         raise ValueError('missing first ticket')
     # Run the pool loop on the thread's supplied pool and Arc. This is the
     # path whose first acquire reads the pending word from the slot exchange.
@@ -170,9 +222,18 @@ def verify(env, family, dispatch, worker, trampoline, pool):
             if at==runner:
                 agrees(helper,helper.regs.x0,trampoline,'helper loaded another callback')
                 agrees(helper,helper.regs.x1,closure,'helper loaded another receiver')
-            helper = next_instruction(helper)
+            helper = next_instruction(env,helper)
     require(polled,'helper reached callback without acquiring its slot')
     require(helper.addr==worker,'helper missed signing worker')
-    fetch = first_fetch(s)
-    require(fetch==first_fetch(helper),'callback ticket sites differ')
-    return TicketHandoff(image,worker,fetch,closure,counter,length_at-16)
+    def vector(addr):
+        data,length = unsigned(s,addr+8),unsigned(s,addr+16)
+        agrees(helper,unsigned(helper,addr+8),data,'helper vector base differs from caller')
+        agrees(helper,unsigned(helper,addr+16),length,'helper vector length differs from caller')
+        return CapturedVector(addr,data,length)
+    jobs = vector(length_at-16)
+    agrees(s,jobs.data,rows,'compacted queue base changed during dispatch')
+    agrees(s,jobs.length,count,'compacted queue length changed during dispatch')
+    borrows = [vector(a) for a in (layers,xmss_cells,fors_cells)]
+    fetch,head = first_fetch(s)
+    require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
+    return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)

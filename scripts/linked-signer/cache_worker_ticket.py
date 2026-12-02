@@ -28,12 +28,15 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
             'ticket replay does not match the published worker')
     closure = handoff.closure
     captures = [base+0x1000*(j+1) for j in range(11 if shake else 10)]
-    captures[:2] = [handoff.counter,handoff.jobs]
+    captures[:3] = [handoff.counter,handoff.jobs.address,handoff.layers.address]
+    captures[5] = handoff.xmss_cells.address
+    captures[10 if shake else 7] = handoff.fors_cells.address
     if shake:
         counter,jobs,layers,sk,seed,xslots,params,indices,adrs,stride,fslots = captures
     else:
         counter,jobs,layers,sk,seed,xslots,adrs,fslots,stride,params = captures
-    ticket,length,layer,slot = [blob(name,8) for name in ('ticket','jobs_length','layer','slot')]
+    ticket,layer,slot = [blob(name,8) for name in ('ticket','layer','slot')]
+    length = handoff.jobs.length
     next_ticket = blob('next_ticket',8)
     height,index,leaf = [blob(name,4) for name in ('height','node_index','leaf')]
     if small:
@@ -43,13 +46,18 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
         digit = blob('selected_fors_leaf',4)
         slot = tree.zero_extend(32)*(a+1)
     group = PackedGroup(env,geometry,active,group_small,c.BVV(first,64)) if active else None
-    count = group.k*(group.a+1) if group else k*(a+1) if small else blob('cell_count',8)
-    layer_count = blob('layer_count',8)
-    row_base,layer_base,cell_base = [blob(name,8) for name in ('jobs_ptr','layers_ptr','cells_ptr')]
+    cells = handoff.xmss_cells if xmss else handoff.fors_cells
+    cell_base,count = cells.data,cells.length
+    layer_base,layer_count = handoff.layers.data,handoff.layers.length
+    row_base = handoff.jobs.data
     cell = cell_base+slot*(n+8)
     addr,value = blob('tree_address_with_padding',32),blob('node_result',n)
     s = env.blank(pc)
     s.regs.x0 = closure
+    if group:
+        s.add_constraints(count==group.k*(group.a+1))
+    elif small:
+        s.add_constraints(count==k*(a+1))
     s.add_constraints(c.ULT(height,32),c.ULT(layer,layer_count),c.ULT(slot,count))
     for j,v in enumerate(captures):
         put(s,closure+8*j,v,8)
@@ -59,14 +67,16 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
     # A live result vector has a nonwrapping aligned allocation, disjoint
     # from the loaded image. The actual worker frame is known at loop entry.
     stride_bytes = n+8
-    if isinstance(count,int):
-        count = c.BVV(count,64)
     end = cell_base + count*stride_bytes
     s.add_constraints(cell_base != 0,cell_base % 8 == 0,c.ULE(count,((1<<64)-1)//stride_bytes),
                       c.UGE(end,cell_base))
     reserved = [(start,start+size) for start,size,_ in env.image.sections.values() if size]
     reserved += [(address,address+8) for address in publication.method_slots]
-    reserved += [(closure,closure+8*len(captures)),(handoff.counter,handoff.counter+8),(jobs,jobs+24)]
+    queue_end = row_base+24*length
+    s.add_constraints(row_base!=0,row_base%8==0,c.ULE(length,((1<<63)-1)//24),c.UGE(queue_end,row_base),
+                      c.Or(c.ULE(end,row_base),c.ULE(queue_end,cell_base)))
+    reserved += [(closure,closure+8*len(captures)),(counter,counter+8)]
+    reserved += [(address,address+24) for address in (jobs,layers,xslots,fslots)]
     for lo,hi in reserved:
         s.add_constraints(c.Or(c.ULE(end,lo),c.UGE(cell_base,hi)))
     if group:
@@ -152,6 +162,7 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
     s.globals['events'] = ()
     s.globals['publications'] = ()
     head = next(i.address for i in code if i.address>rmw[1].address and i.mnemonic=='ldr' and i.op_str.endswith(', #8]'))
+    require(head==handoff.row_head,'worker recurrence starts at another row descriptor load')
     prf = env.fun(f'4hash11thash_shortKj{n:x}_EB4_'.encode(),b'6slhdsa')[0]
     values = [blob('digest',n) for _ in range(cutoff+1)] if small else [value]
     def walk(origin,stops):

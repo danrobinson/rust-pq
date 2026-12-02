@@ -484,7 +484,7 @@ def batch_tree_nodes(snapshot,width):
 
 
 def batch_worker_dispatch(snapshot,width):
-    from wots_chains import ImageEnv
+    from wots_chains import ImageEnv, STACK
     from signer_inventory import import_stubs
     from cache_fors_producers import check as check_fors_producer
     from cache_native_plan import verify as check_native_plan
@@ -509,6 +509,15 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('sort accepted a job for the selected FORS node instead of its sibling')
+        require(words[limit+9]==0xf9000a8b,'unexpected packed job operand store')
+        mutant = replace_word(image,pc+4*(limit+9),0xf9000a89)
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,False,imports)
+        except ValueError as exc:
+            if 'different sorted job bytes' not in str(exc):
+                raise
+        else:
+            raise ValueError('signer dispatched a corrupt packed job operand')
         pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.
@@ -535,8 +544,9 @@ def batch_worker_dispatch(snapshot,width):
     check_compatibility(ImageEnv(snapshot,image,width))
     publication = check_publication(image,snapshot,ROOT,widths=(width,))[width]
     for shake in (False,True):
-        check_job_collect(ImageEnv(snapshot,image,width),shake)
+        collected = check_job_collect(ImageEnv(snapshot,image,width),shake)
         handoff = check_pool_dispatch(ImageEnv(snapshot,image,width),shake)
+        require(handoff.jobs.address==STACK+collected,'worker did not borrow the compacted job descriptor')
         check_pool_dispatch(ImageEnv(snapshot,image,width),shake,builder=True)
         check_worker_tickets(lambda: ImageEnv(snapshot,image,width),publication,handoff,
                              {16:((6,33),(12,14)),24:((8,33),(14,17)),32:((9,35),(14,22))}[width],shake)

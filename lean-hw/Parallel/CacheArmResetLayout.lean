@@ -1,4 +1,5 @@
 import Parallel.CacheArmEpochRouting
+import Parallel.CacheJobCollect
 import Mathlib.Order.Preorder.Finite
 
 namespace ParallelCached.ArmCoherence
@@ -254,5 +255,27 @@ theorem Numbering.tickets_after_reset (legal : Legal g) (pc : E → Option Nat) 
   intro actor thread exhaust
   exact ns.ticket_indices g legal _ bound value start (fun i => (effect _ (address i) (site i)).1)
     (fun i => (effect _ (address i) (site i)).2) actor thread exhaust capacity
+
+/-- For a valid native ticket, each byte of the packed row is at its
+    nonwrapping Arm address and comes from the corresponding weighted row.
+    Successful realloc may move the whole packed buffer to a new base. -/
+theorem TicketIndices.packed_row {returned : Fin count → Nat} (tickets : TicketIndices returned jobs workers)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*jobs ≤ 2^64)
+    (allocation : ∀ offset < 24*jobs, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 jobs offset)
+    (i : Fin count) (used : returned i < jobs) (b : Fin 24) :
+    let addr := base + BitVec.ofNat 64 (returned i) * 24 + BitVec.ofNat 64 b.val
+    addr.toNat = base.toNat + i.val*24 + b.val ∧ heap addr.toNat = sorted (i.val*32 + 8 + b.val) := by
+  rw [tickets.numbered] at used ⊢
+  have inside : i.val*24 + b.val < 24*jobs := by have := b.isLt; omega
+  have bound : base.toNat + i.val*24 + b.val < 2^64 := by omega
+  have addr : (base + BitVec.ofNat 64 i.val * 24 + BitVec.ofNat 64 b.val).toNat =
+      base.toNat + i.val*24 + b.val := by
+    have repr : BitVec.ofNat 64 base.toNat = base := by simp
+    conv_lhs => rw [← repr]
+    change (BitVec.ofNat 64 base.toNat + BitVec.ofNat 64 i.val * BitVec.ofNat 64 24 + _).toNat = _
+    rw [← BitVec.ofNat_mul,← BitVec.ofNat_add,← BitVec.ofNat_add,BitVec.toNat_ofNat,Nat.mod_eq_of_lt bound]
+  refine ⟨addr,?_⟩
+  rw [addr,Nat.add_assoc,allocation _ inside]
+  exact JobCollect.collect_bytes sorted 24 jobs i.val b.val used b.isLt
 
 end ParallelCached.ArmCoherence

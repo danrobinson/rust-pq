@@ -1,6 +1,7 @@
 """Check native job construction and unstable sorting for every FIPS geometry and cache shape."""
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN
 from sha256_seed import SeedCompression
+from cache_ticket_handoff import follow_claimed
 from wots_chains import (KEY,STACK,RESULT,agrees,angr,blob,c,integer,load,put,require,
                          return_call,unsigned,wrbytes)
 
@@ -90,8 +91,8 @@ def verify(env,geometry,shake,hit,imports,cold=False):
             valid += [(cp,cp+cs),(available,available+16),(par+16,par+36),(pk,pk+n),
                       (dig,dig+m),(STACK,STACK+16)]
         require(any(lo<=at and at+size<=end for lo,end in valid),f'queue planner {event} outside live storage {at:#x}')
-    for event in ('mem_read','mem_write'):
-        s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:guard(st,e))
+    guards = [(event,s.inspect.b(event,when=angr.BP_BEFORE,action=lambda st,e=event:guard(st,e)))
+              for event in ('mem_read','mem_write')]
     allowed = [(pc,pc+4*len(ws))]
     for name,at in env.image.symbols:
         if name.startswith(b'__R') and b'4sort' in name:
@@ -123,6 +124,9 @@ def verify(env,geometry,shake,hit,imports,cold=False):
                     agrees(s,unsigned(s,q+offset,width),value,'wrong sorted job operand')
                 last = weight
             require(not todo,'sort omitted a scheduled job')
+            rows = [load(s,queue+32*j+8,24) for j in range(len(planned))]
+            check_dispatch_inputs(env,s,spans,alloc,shim,family,queue,capacity,rows,active*hp,k*(a+1),
+                                  layers,indices,shake,workers,guards)
             return
         if at==alloc:
             require(stage in (0,2),'unexpected job-planner allocation')
@@ -170,3 +174,85 @@ def verify(env,geometry,shake,hit,imports,cold=False):
             require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,'symbolic queue control flow')
             s = nx.flat_successors[0]
     raise ValueError('native queue planning failed to finish')
+
+def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, capacity, rows,
+                          xmss_count, fors_count, layers, indices, shake, workers, guards):
+    """Continue the planner's machine state through compaction and cell allocation to dispatch."""
+    n = env.n
+    dispatch, = [at for name,at in env.image.symbols if b'4pool7execute' in name and
+                 family+f'13sign_parallelKj{n:x}_'.encode() in name]
+    suffix = family+f'13sign_parallelKj{n:x}_'.encode()
+    worker, = [at for name,at in env.image.symbols if name.startswith(b'__RNCINvNtNt') and suffix in name]
+    trampoline, = [at for name,at in env.image.symbols if b'10trampoline' in name and suffix in name]
+    available, = [at for name,at in env.image.symbols if b'4pool11PARALLELISM' in name]
+    pool = available+32
+    realloc, = [at for name,at in env.image.symbols if name.endswith(b'___rust_realloc')]
+    pc,words = env.image.function(f'16sign_from_digestKj{n:x}_EB6_'.encode(),family)
+    moved,xmss,fors = [queue+i*65536 for i in (1,2,3)]
+    packed_capacity = capacity*32//24
+    shrink = packed_capacity*24 != capacity*32
+    ranges = list(spans)
+    for dest in ((queue,moved) if shrink else (queue,)):
+        spans[:] = ranges
+        t = sorted_state.copy()
+        allocated = 0
+        resized = False
+        for _ in range(10000):
+            at = t.addr
+            if at==dispatch:
+                break
+            if at==realloc:
+                require(shrink and not resized and not allocated,'unexpected packed buffer resize')
+                size = packed_capacity*24
+                for j,val in enumerate((queue,32*capacity,8,size)):
+                    agrees(t,getattr(t.regs,f'x{j}'),val,'packed queue realloc argument')
+                # A successful resize preserves the surviving prefix, including padding.
+                data = [load(t,queue+j,min(128,size-j)) for j in range(0,size,128)] if dest!=queue else []
+                spans.remove((queue,queue+32*capacity))
+                spans.append((dest,dest+size))
+                for j,chunk in enumerate(data):
+                    wrbytes(t,dest+128*j,chunk)
+                resized = True
+                return_call(t,dest)
+            elif at==shim:
+                return_call(t)
+            elif at==alloc:
+                require(allocated<2 and resized==shrink,'cell allocation before compaction or extra allocation')
+                address,count = ((xmss,xmss_count),(fors,fors_count))[allocated]
+                size = count*(n+8)
+                agrees(t,t.regs.x0,size,'signer cell allocation size')
+                agrees(t,t.regs.x1,8,'signer cell allocation alignment')
+                spans.append((address,address+size))
+                allocated += 1
+                return_call(t,address)
+            else:
+                require(pc<=at<pc+4*len(words),'unexpected callee during signer dispatch preparation')
+                nx = env.project.factory.successors(t,extra_stop_points={dispatch})
+                require(len(nx.flat_successors)==1 and not nx.unconstrained_successors,
+                        'unresolved compacted queue or cell initialization branch')
+                t = nx.flat_successors[0]
+        require(t.addr==dispatch and allocated==2 and resized==shrink,'missing signer dispatch preparation')
+        closure = integer(t,t.regs.x2)
+        def capture(i):
+            return integer(t,unsigned(t,closure+8*i))
+        def vector(i,base,length,cap):
+            address = capture(i)
+            for off,val in ((0,cap),(8,base),(16,length)):
+                agrees(t,unsigned(t,address+off),val,'signer dispatched another vector')
+        agrees(t,unsigned(t,capture(0)),0,'signer dispatched a used ticket counter')
+        agrees(t,t.regs.x0,c.If(c.ULT(workers,len(rows)),workers,c.BVV(len(rows),64)),'signer dispatch limit')
+        agrees(t,t.regs.x1,1,'signer dispatch scrub flag')
+        vector(1,dest,len(rows),packed_capacity)
+        agrees(t,unsigned(t,capture(2)+8),layers,'signer dispatched another layer table')
+        if shake:
+            agrees(t,unsigned(t,capture(7)+8),indices,'signer dispatched another FORS index table')
+        for i,base,count in ((5,xmss,xmss_count),(10 if shake else 7,fors,fors_count)):
+            vector(i,base,count,count)
+            for j in range(count):
+                agrees(t,unsigned(t,base+j*(n+8)+(0 if n==24 else n)),3,'signer dispatched a nonempty cell')
+        for j,row in enumerate(rows):
+            agrees(t,load(t,dest+24*j,24),row,'signer dispatched different sorted job bytes')
+        for event,bp in guards:
+            t.inspect.remove_breakpoint(event,bp=bp)
+        follow_claimed(env,t,family,dispatch,worker,trampoline,pool,closure,capture(0),capture(1)+16,
+                       c.BVV(len(rows),64),c.BVV(dest,64))
