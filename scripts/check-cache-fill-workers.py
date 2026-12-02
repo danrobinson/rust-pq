@@ -57,16 +57,20 @@ def bind_externals(externals, bindings):
     return definitions
 
 
-def physical_signature(header, source_name, proof_name, arguments):
-    """Specialize the signature postcondition to the byte-addressed setter history."""
+def readback_signatures(header, source_name, arguments):
+    """Specialize the extracted signature to each checked physical readback semantics."""
     before, run = header.split("    (h : CachePoolHeap N) (returned : ", 1)
     callback, after = run.split("      (callback ", 1)[1].split(" CachePoolHeap.start h)", 1)
     conclusion = after.split("    let P :=", 1)[1]
-    return (before.replace("theorem " + source_name, "theorem " + proof_name)
-            + "    (h : CachePoolHeap N) (raw : SourceReadback (callback " + callback
-            + " pool (requestedWorkers reported sorted.length) xmss.val total.val h) :\n"
-            + "    let cells := h.cells\n    let P :=" + conclusion
-            + " := by\n  exact " + source_name + " " + arguments + " captured h raw.returned none")
+    results = []
+    for proof_name, readback in (("physical_signature", "SourceReadback"),
+                                 ("machine_signature", "CachePoolHeap.Replay.MachineFill.Readback")):
+        results.append(before.replace("theorem " + source_name, "theorem " + proof_name)
+                       + "    (h : CachePoolHeap N) (raw : " + readback + " (callback " + callback
+                       + " pool (requestedWorkers reported sorted.length) xmss.val total.val h) :\n"
+                       + "    let cells := h.cells\n    let P :=" + conclusion
+                       + " := by\n  exact " + source_name + " " + arguments + " captured h raw.returned none")
+    return "\n\n".join(results)
 
 
 def shake_publications(funs, types, externals, fetch, templates, target, feature_source):
@@ -179,14 +183,14 @@ def shake_publications(funs, types, externals, fetch, templates, target, feature
                 " p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
                 "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm captured h returned reads")
 
-    code.append(physical_signature(native, "target_signature", "physical_signature",
+    code.append(readback_signatures(native, "target_signature",
         "p pn md digestSize sk seed addr tree leaf leafBound r top hit active levels topOk hitOk "
         "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm"))
     code.append(f"end {stem}.Effects")
     names = [f"WorkerSource.{stem}.Effects.{name}" for name in (
         "complete_extraction", "opaque_counter_insufficient", "xmss_heap_fips", "scalar_level_lane_fips", "scalar_level_claim_fips",
         "scalar_small_lane_fips", "scalar_small_claim_fips", "pending_trees", "pending_columns",
-        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature",
+        "scalar_level_ticket", "scalar_small_ticket", "queue_claims", "returned_signature", "target_signature", "physical_signature", "machine_signature",
     )]
     if packed:
         names.extend(f"WorkerSource.{stem}.Effects.{name}" for name in ("packed_level_ticket", "packed_small_ticket"))
@@ -226,7 +230,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
                 + "  let s := alloc.vec.Vec.deref jobs" + suffix)
     heap = (templates / "FillSha2Heap.lean.in").read_text()
     header = "theorem returned_signature" + heap.split("theorem returned_signature", 1)[1].split(" := by\n  intro cells", 1)[0]
-    byte_signature = physical_signature(header, "returned_signature", "physical_signature",
+    byte_signature = readback_signatures(header, "returned_signature",
         "p pn md digestSize sk seed hs addr tree leaf leafBound r top hit active levels topOk hitOk "
         "reported many pool layers built digits stride xmss total cap inputs weighted planned sorted perm")
     code.extend([f"namespace {stem}", (templates / "FillSha2Writes.lean.in").read_text(),
@@ -238,7 +242,7 @@ def check_worker_publications(scratch, funs, externals, stem, step_signature, re
     names = [f"WorkerSource.{stem}.{name}" for name in (
         "small_writes", "xmss_writes", "fors_node_writes", "Effects.complete_extraction", "Effects.opaque_counter_insufficient", "Effects.fors_heap_fips",
         "Effects.small_heap_node", "Effects.small_heap_range", "Effects.small_job_heap_fips",
-        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature",
+        "Effects.xmss_heap_fips", "Effects.small_heap_fips", "Effects.joined_from_claim", "Effects.ClaimMatches.fair_return", "Effects.small_claim_ticket", "Effects.queue_claims", "Effects.queue_return", "Effects.returned_signature", "Effects.physical_signature", "Effects.machine_signature",
     )]
     arms["audit_proofs"](scratch / "WorkerPublications.lean", code, names + shake_names, [], facade["run"], tools["LEAN"])
 

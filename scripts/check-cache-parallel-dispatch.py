@@ -470,7 +470,7 @@ def check_extracted_workers(target, scratch):
 
 def audit():
     facade["run"](["lake", "build", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin", "Parallel.CacheGuardReadback"], lean)
+                   "Parallel.CachePoolJoin", "Parallel.CacheMachineFill"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -513,6 +513,12 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheMessageEntry", [
         f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheMachineFill", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in (
+            "Step.coherent", "Step.projects", "Moves.owned", "Moves.slot_history", "Moves.sourceFill",
+            "Moves.physical_return", "Readback.returned",
+        )
     ])
     facade["audit_theorems"]("Parallel.CacheGuardReadback", [
         f"{module}.{name}" for name in ("GuardFrames.retired", "GuardFrames.sourceFill",
