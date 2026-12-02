@@ -562,6 +562,10 @@ def batch_tree_nodes(snapshot,width):
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     producer = ImageEnv(snapshot,image,width)
     check_shake_pk(producer)
+    check_shake_xmss_leaf_vector(producer)
+    if width==16:
+        check_shake_xmss_leaf_vector(producer,1)
+        check_shake_xmss_leaf_vector(producer,4)
     for power in range(8 if width==32 else 9):
         check_shake_parents(producer,1<<power,zero)
     for height in range(8):
@@ -824,6 +828,19 @@ def concrete_keccak(env,root,substitutions=None):
     defs = env.packed_lanes.definitions
     @lru_cache(maxsize=None)
     def evaluate(name):
+        if name in env.wots_leaf_calls:
+            from cache_shake_leaves import permutations
+            _,seed,secret,native,index = env.wots_leaf_calls[name]
+            # Eight copies of one keypair give the same lane at each step.
+            steps = permutations(env.n,expand(seed),expand(secret),expand(native),[expand(index)]*8)
+            inputs = next(steps)
+            while True:
+                require(all(x is inputs[0] for x in inputs),'WOTS leaf projection mixed lanes')
+                out = permute_lane(inputs[0])
+                try:
+                    inputs = steps.send([out]*8)
+                except StopIteration as done:
+                    return done.value[0]
         if name in env.shake_absorbs:
             call = env.shake_absorbs[name]
             lanes = expand(call.before)
@@ -848,7 +865,11 @@ def concrete_keccak(env,root,substitutions=None):
         if substitutions:
             expr = c.replace_dict(expr,substitutions)
         def symbol(v):
-            return env.shake_absorbs[v].result if v in env.shake_absorbs else defs[v][0]
+            if v in env.shake_absorbs:
+                return env.shake_absorbs[v].result
+            if v in env.wots_leaf_calls:
+                return env.wots_leaf_calls[v][0]
+            return defs[v][0]
         return c.replace_dict(expr,{symbol(v).hash():evaluate(v) for v in expr.variables})
     return expand(root)
 
@@ -873,6 +894,53 @@ def check_shake_message_vector(env,m):
     outputs = check_digest(env,True,m,inputs=(*keys,ctx,msg),slice_lengths=(cc.zero_extend(56),mc))
     for a,b in ((0,0),(1,135),(135,136),(136,137),(255,len(msg))):
         check(outputs,ctx[:a],msg[:b],{cc.hash():c.BVV(a,8),mc.hash():c.BVV(b,64)})
+
+
+def check_shake_xmss_leaf_vector(env,height=0):
+    from signer_inventory import import_stubs
+    from cache_shake_node import check_public_node,verify as node
+    from wots_chains import c
+    n = env.n
+    pc,_ = env.fun(f'4simd9xmss_nodeKj{n:x}_EB8_'.encode(),b'5cache9shake_ops')
+    s = env.blank(pc)
+    sk,pk,ad,out = [0x72000000+i*65536 for i in range(4)]
+    seed,secret = bytes(range(n)),bytes(reversed(range(n)))
+    tree,layer,leaf = 0x01020304050607,3,51
+    native = tree.to_bytes(8,'little')+b''.join(v.to_bytes(4,'little') for v in (layer,2,49,17,11,7))
+    for at,data in ((sk,secret),(pk,seed),(ad,native)):
+        s.memory.store(at,c.BVV(data),endness='Iend_BE')
+    for j,v in enumerate((sk,leaf,height,pk,ad)):
+        setattr(s.regs,f'x{j}',v)
+    s.regs.x8 = out
+    returned,root = node(env,height,import_stubs(env.image,env.path),caller=s)
+    signing_address = c.BVV(native[:12]+bytes(4)+((leaf^1)<<height).to_bytes(4,'little')+bytes(8))
+    check_public_node(env,returned,root,c.BVV(secret),c.BVV(seed),signing_address,height)
+    try:
+        check_public_node(env,returned,root,c.BVV(secret)^1,c.BVV(seed),signing_address,height)
+    except ValueError as exc:
+        if 'original key or position' not in str(exc):
+            raise
+    else:
+        raise ValueError('accepted an authentication leaf from another secret key')
+    def hashed(kind,keypair,word2,word3,data):
+        address = layer.to_bytes(4,'big')+tree.to_bytes(12,'big')+b''.join(
+            v.to_bytes(4,'big') for v in (kind,keypair,word2,word3))
+        return hashlib.shake_256(seed+address+data).digest(n)
+    nodes = []
+    for index in range(leaf<<height,(leaf+1)<<height):
+        ends = bytearray()
+        for i in range(2*n+3):
+            key = hashed(5,index,i,0,secret)
+            for step in range(15):
+                key = hashed(0,index,i,step,key)
+            ends.extend(key)
+        nodes.append(hashed(1,index,0,0,ends))
+    for level in range(1,height+1):
+        nodes = [hashed(2,0,level,(leaf<<(height-level))+i//2,nodes[i]+nodes[i+1])
+                 for i in range(0,len(nodes),2)]
+    actual = concrete_keccak(env,root)
+    require(actual.concrete and actual.concrete_value==int.from_bytes(nodes[0],'big'),
+            'native XMSS authentication node disagrees with hashlib')
 
 
 def check_xmss_root_vector(env):
