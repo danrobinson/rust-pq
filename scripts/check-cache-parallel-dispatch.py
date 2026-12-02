@@ -529,7 +529,7 @@ def audit():
         f"{module}.AppleAllocator.{name}" for name in ("machineLocation_spec", "buildLayerImage_byte", "layer_fields", "digest_layer_fields")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleTreeOutput", [
-        f"{module}.AppleAllocator.{name}" for name in ("dense_parent_slices", "dense_subtree_nodes", "dense_cache_tree", "TreeView.load_node", "cached_height_step", "cached_xmss_layer", "cached_next_root", "generated_cache_round_trip", "layer_record_step")
+        f"{module}.AppleAllocator.{name}" for name in ("dense_parent_slices", "dense_subtree_nodes", "dense_sibling_range", "dense_worker_index", "dense_worker_root", "dense_cache_tree", "TreeView.load_node", "cached_height_step", "cached_xmss_layer", "cached_next_root", "generated_cache_round_trip", "layer_record_step")
     ])
     facade["audit_theorems"]("Parallel.CacheAppleXmssOutput", [
         f"{module}.AppleAllocator.{name}" for name in ("walkAuth_complete", "physical_xmss_row", "execution_xmss_layer")

@@ -41,6 +41,69 @@ theorem dense_subtree_nodes (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adr
     simp only [Spec.xmssNode,size,← Nat.mul_assoc,Nat.mul_add,Nat.mul_comm 2 (first * _),
       Nat.add_assoc]
 
+/-- An authentication job selected from a valid leaf always fits the
+    32-bit working range required by the dense worker. -/
+theorem dense_sibling_range (leaf : BitVec 32) (hp h : Nat)
+    (levels : hp≤32) (live : h<hp) (valid : leaf.toNat<2^hp) :
+    ((((leaf >>> (h &&& 31)) ^^^ (1 : BitVec 32)).toNat)+1)*2^h≤2^32 := by
+  have mask : h &&& 31=h := by
+    change h &&& (2^5-1)=h
+    rw [Nat.and_two_pow_sub_one_eq_mod,Nat.mod_eq_of_lt (by omega)]
+  have split : 2^(hp-h)*2^h=2^hp := by rw [← Nat.pow_add,Nat.sub_add_cancel (by omega)]
+  have q := (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos h)).2 (split.symm ▸ valid)
+  have one : 1<2^(hp-h) := lt_of_lt_of_le (by decide : 1<2^1)
+    (Nat.pow_le_pow_right (by decide) (by omega))
+  rw [mask,BitVec.toNat_xor,BitVec.toNat_ushiftRight,Nat.shiftRight_eq_div_pow]
+  change ((leaf.toNat/2^h ^^^ 1)+1)*2^h≤2^32
+  exact (Nat.mul_le_mul_right _ (Nat.succ_le_of_lt (Nat.xor_lt_two_pow q one))).trans
+    (split ▸ Nat.pow_le_pow_right (by decide) levels)
+
+/-- The batched XMSS worker shifts the subtree index to its first leaf,
+    shifts back to the current height, then adds the lane. All three
+    word operations agree with the index used by the dense subtree proof. -/
+theorem dense_worker_index (first : BitVec 32) (height level lane : Nat)
+    (within : level≤height) (fits : (first.toNat+1)*2^height≤2^32)
+    (inside : lane<2^(height-level)) :
+    ((((first <<< height) >>> level) + BitVec.ofNat 32 lane).toNat) =
+      first.toNat*2^(height-level)+lane := by
+  have leafBound : first.toNat*2^height<2^32 := by
+    rw [Nat.add_mul,Nat.one_mul] at fits
+    have := Nat.two_pow_pos height
+    omega
+  have split : 2^height=2^(height-level)*2^level := by
+    rw [← Nat.pow_add,Nat.sub_add_cancel within]
+  have divisor := Nat.two_pow_pos level
+  have rowFits : (first.toNat+1)*2^(height-level)≤2^32 :=
+    (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) (Nat.sub_le _ _))).trans fits
+  rw [Nat.add_mul,Nat.one_mul] at rowFits
+  have cellBound : first.toNat*2^(height-level)+lane<2^32 := by omega
+  rw [BitVec.toNat_add,BitVec.toNat_ushiftRight,BitVec.toNat_shiftLeft,Nat.shiftLeft_eq,
+    Nat.mod_eq_of_lt leafBound,Nat.shiftRight_eq_div_pow,split,← Nat.mul_assoc,
+    Nat.mul_div_cancel _ divisor,BitVec.toNat_ofNat,Nat.mod_eq_of_lt (by omega : lane<2^32),
+    Nat.mod_eq_of_lt cellBound]
+
+/-- A worker supplying leaves and parents at their native word addresses
+    returns the requested specification node, including height zero. -/
+theorem dense_worker_root (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (first : BitVec 32) (height : Nat) (fits : (first.toNat+1)*2^height≤2^32)
+    (row : Nat → Nat → Spec.Bytes) :
+    let index := fun (z i : Nat) => (((first <<< height) >>> z) + BitVec.ofNat 32 i).toNat
+    (∀ i<2^height, row 0 i = Spec.wotsPkGen p sk pk
+      {a.setTypeAndClear Spec.WOTS_HASH with keypair := index 0 i}) →
+    (∀ h<height, ∀ i<2^(height-(h+1)), row (h+1) i =
+      Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := h+1, word3 := index (h+1) i}
+        (row h (2*i) ++ row h (2*i+1))) →
+    row height 0 = Spec.xmssNode p sk first.toNat height pk a := by
+  dsimp only
+  intro leaves parents
+  apply Eq.trans (dense_subtree_nodes p sk pk a height first.toNat row ?_ ?_ height le_rfl 0 (by simp))
+  · simp
+  · intro i hi
+    simpa only [dense_worker_index first height 0 i (Nat.zero_le _) fits (by simpa using hi),
+      Nat.sub_zero] using leaves i hi
+  · intro h hh i hi
+    simpa only [dense_worker_index first height (h+1) i hh fits hi] using parents h hh i hi
+
 /-- The generated top tree and each complete cached subtree start at index
     zero. Their level-order layout supplies the tree invariant for readback. -/
 theorem dense_cache_tree (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
