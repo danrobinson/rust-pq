@@ -568,13 +568,16 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheArmReadback", [
         f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
     ])
+    facade["audit_theorems"]("Parallel.CacheArmGuardWindow", [
+        f"ParallelCached.ArmReadback.{name}" for name in ("CounterOrderFacts.of_internal", "guard_before_reset", "guard_final_source")
+    ])
     facade["audit_theorems"]("Parallel.CachePowerReadback", [
         f"ParallelCached.PowerReadback.{name}" for name in ("Handoff.path", "handoff_of_history", "Projection.after_guard")
     ])
     facade["audit_theorems"]("Parallel.CacheTSOReadback", [
         f"ParallelCached.TSOReadback.{name}" for name in ("edge_ghb", "visibility", "projection")
     ])
-    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_arm_guard_routed", f"{module}.epoch_arm_guard_lse", f"{module}.epoch_power_guard"])
+    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_arm_guard_routed", f"{module}.epoch_arm_guard_lse", f"{module}.epoch_memory_of_arm_load", f"{module}.epoch_power_guard"])
     facade["audit_theorems"]("Parallel.CacheEpochMemory", [f"{module}.EpochMemory.guard"])
     facade["audit_theorems"]("Parallel.CacheFlagReadback", [
         f"{module}.{name}" for name in ("ArrayGeometry.flagAddress_injective", "AcquireFlags.sample", "AcquireFlags.reads_release", "AcquireFlags.writer")

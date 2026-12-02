@@ -1,3 +1,4 @@
+import Parallel.CacheArmGuardWindow
 import Parallel.CacheArmTickets
 import Parallel.CacheArmReadback
 import Parallel.CacheEpochMemory
@@ -139,6 +140,50 @@ theorem epoch_arm_guard_lse {src : ParallelCached.RC11.Events E} (p : Projection
   rw [binding] at chain order
   exact ⟨chain,epoch_arm_guard_routed p epochs e event reset _ join chain atomic rel loaded acq co
     positive order slots success limit fresh capture count assigned caller helpers guard⟩
+
+/-- Build the post-join memory witness from the guard's unconstrained rf
+    choice in the entire counter history, the busy handoff and the LSE
+    instructions in this invocation. The final write is selected by proof. -/
+def epoch_memory_of_arm_load {src : ParallelCached.RC11.Events E} (p : Projection src)
+    (epochs : (e : Nat) → Epoch e) (e : Nat) (join : E) (event : Modification → E)
+    (write : Nat → E) (order : CounterOrderFacts p.toEvents join)
+    (rf : p.rf (write (epochs e).counter.source) join)
+    (co : ∀ i j, i < j → j < ((epochs e).counter.older ++
+      counterWindow (epochs e).workers (epochs e).modifications ++ (epochs e).counter.later).length →
+      p.co (write i) (write j))
+    (reset : p.write (write (epochs e).counter.older.length))
+    (po : p.po (write (epochs e).counter.older.length) join)
+    (loc : p.sameLoc (write (epochs e).counter.older.length) join) (read : p.read join)
+    (owner : p.thread join = p.thread (write (epochs e).counter.older.length))
+    (distinct : join ≠ write (epochs e).counter.older.length)
+    (ends : (epochs e).counter.later = [] ∨ ResetOrder p.toEvents join
+      (write ((epochs e).counter.older.length + (counterWindow (epochs e).workers (epochs e).modifications).length)))
+    (jm : p.mem join) (acq : p.acquire join) (writesMem : ∀ i, i < ((epochs e).counter.older ++
+      counterWindow (epochs e).workers (epochs e).modifications ++ (epochs e).counter.later).length → p.mem (write i))
+    (counter : ParallelCached.ArmTickets.Counter (epochs e).modifications.length)
+    (rules : ParallelCached.ArmTickets.ArmRules counter)
+    (half : Fin (epochs e).modifications.length → E)
+    (updateRF : ∀ i, p.rf (write ((epochs e).counter.older.length + (counter.source i).val)) (half i))
+    (pairs : ∀ i, src.candidate.rmw (half i) (write ((epochs e).counter.older.length + i.succ.val)))
+    (binding : ParallelCached.ArmTickets.writePrefix (fun i => write ((epochs e).counter.older.length + i.val))
+      (epochs e).modifications.length (Nat.le_refl _) =
+      (epochs e).modifications.map event ++ [write (epochs e).counter.older.length])
+    (atomic : ∀ w : Fin (epochs e).workers, src.candidate.atomicWrite (event (.decrement w)))
+    (rel : ∀ w : Fin (epochs e).workers, src.candidate.release (event (.decrement w)))
+    (acquired : src.candidate.acquireRead join) : EpochMemory src.candidate (.claimed epochs e) := by
+  obtain ⟨_,all,_,lastRF⟩ := guard_final_source p.toEvents p.legal order (epochs e).legal
+    (epochs e).counter write rf co reset po loc read owner distinct ends jm acq writesMem (epochs e).low
+  have chain := ParallelCached.ArmTickets.retirement counter rules src.candidate
+    (fun i => write ((epochs e).counter.older.length + i.val)) half
+    (fun i => by change src.rf _ _; rw [← p.rf_eq]; exact updateRF i) pairs (epochs e).modifications.length (Nat.le_refl _)
+  rw [binding] at chain
+  apply EpochMemory.claimed epochs e event (write (epochs e).counter.older.length)
+    (write ((epochs e).counter.older.length + (epochs e).modifications.length)) join _ atomic rel _ acquired
+  · rw [all]
+    exact chain
+  · change src.rf _ _
+    rw [← p.rf_eq]
+    exact lastRF
 
 /-- For Power, project the consecutive successful reservation/store pairs
     in the observed modification prefix, excluding the epoch reset. -/
