@@ -203,6 +203,10 @@ example (s : State) (start : s.pc={drop}) :
                     recovery_adds = [p for p in range(siblings[1],cleanup[0],4) if word(image,p)==0x8b090103]
                     require(len(recovery_adds)==2,'unexpected active recovery slices')
                     reject_append(recovery_adds[0],0xaa0803e3,'XMSS recovery lost the current layer signature slice')
+                    # The recovery keypair must be the leaf from this layer's row.
+                    leaf_arg = recovery_adds[0]+12
+                    require(word(image,leaf_arg)==0xaa1c03e2,'unexpected SHAKE recovery leaf argument')
+                    reject_append(leaf_arg,0xaa1f03e2,'XMSS recovery lost the')
                     root_load = layer_advance-12
                     require(word(image,root_load)==0x3dc00100,'unexpected cached root load')
                     reject_append(root_load,0x3dc00101,'cached root was not copied into the next WOTS message')

@@ -297,7 +297,7 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     check_builder(project,code,edges,predecessors,start,frame,fp_offset,diverging,table_init,table_size,malloc,names,height_facts,width)
     check_wots_inputs(project,code,edges,predecessors,start,frame,fp_offset,diverging,names,width,layer_head,advance,recovery)
     check_cached_root(project,code,edges,predecessors,start,frame,fp_offset,diverging,width,table_init,layer_head,advance,layer_loops[1],next(iter(recovery.root_slots)))
-    check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,layer_head,advance,
+    check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,start,frame,layer_head,advance,
                           layer_loops[2:],transitions,active_origins,recovery,header)
     check_order(code,edges,paths,names,layer_head,advance,layer_loops,transitions)
     return result,header,transitions,pair_origins

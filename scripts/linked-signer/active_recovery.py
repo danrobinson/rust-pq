@@ -3,11 +3,38 @@ import angr
 import claripy as c
 from cell_drop import prove,walk
 from image import require
-from output_randomizer import track_word
+from output_randomizer import argument_locations,track_word
 from output_reserve import volatile_return
 
 
-def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,layer,advance,
+def check_address_copy(project,code,edges,predecessors,fp_offset,diverging,layer,leaf,call,slot):
+    # On SHA-2 the first 28 bytes of the current record are a packed Adrs.
+    # Replay the initial vector copy, then track its seven words to recovery.
+    sp,row = 0x70000000,0x71000000
+    require(0<=slot and slot+28<=fp_offset,'invalid SHA-2 XMSS address slot')
+    st = project.factory.blank_state(addr=layer,add_options={
+        angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY})
+    st.regs.sp,st.regs.x29 = sp,sp+fp_offset
+    record = leaf.reg_name(leaf.operands[1].mem.base)
+    setattr(st.regs,record,row)
+    data = c.BVS('packed_layer_record',320)
+    st.memory.store(row,data,endness='Iend_LE')
+    entry = leaf.address+4
+    for pc in range(layer,entry,4):
+        require(st.addr==pc and edges[pc]==[pc+4] and set(predecessors[pc+4])=={pc},
+                'unchecked entry to XMSS address copy')
+        children = project.factory.successors(st,num_inst=1)
+        require(len(children.flat_successors)==1 and not children.unconstrained_successors,
+                'unresolved XMSS address copy')
+        st, = children.flat_successors
+    prove(st,st.memory.load(sp+slot,28,endness='Iend_LE')==data[223:0],
+          'SHA-2 XMSS address differs from the current record')
+    for word in range(slot,slot+28,4):
+        live = track_word(code,edges,predecessors,entry,word,fp_offset,{call},diverging,4,cut=layer)
+        require(word in live[call],'SHA-2 XMSS address overwritten before recovery')
+
+
+def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,names,width,start,frame,layer,advance,
                           loops,transitions,origins,forest,signature_header):
     bulk, = [pc for pc,(_,_,r) in transitions.items() if r is not None]
     root_slot, = forest.root_slots
@@ -31,6 +58,28 @@ def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,na
                     continue
             todo.extend(edges[pc])
         call, = calls[auth.head]
+        leaf, = [i for pc in range(layer,layer+28,4) if (i:=code[pc]).mnemonic=='ldr'
+                  and i.op_str.endswith(', #0x20]')]
+        def field(ins,target,cut=None,size=4):
+            reg = ins.reg_name(ins.operands[0].reg)
+            sources = track_word(code,edges,predecessors,ins.address+4,'x'+reg[1:],fp_offset,
+                                 {call},diverging,size,cut=cut)
+            require(target in sources[call],'XMSS recovery lost the ' + reg + ' field for ' + str(target))
+        field(leaf,'x2' if forest.shake else 'x1',layer)
+        if forest.shake:
+            hp, = [i for pc in range(start,start+192,4) if (i:=code[pc]).mnemonic=='ldr'
+                   and i.op_str.startswith('w') and i.op_str.endswith('[x0, #0x18]')]
+            field(hp,'x1')
+            tree,ordinal = code[layer],code[layer+4]
+            record = leaf.reg_name(leaf.operands[1].mem.base)
+            require(tree.mnemonic=='ldr' and tree.op_str.endswith(f', [{record}]') and
+                    ordinal.mnemonic=='ldr' and ordinal.op_str.endswith(f', [{record}, #8]'),
+                    'incorrect recovery tree and layer source')
+            field(tree,'x7',layer,8)
+            field(ordinal,0,layer)
+        arg,target = ('x2','x6') if forest.shake else ('x0','x0')
+        borrowed = argument_locations(project,code,edges,predecessors,start,frame,fp_offset,{call},diverging,arg)
+        require(target in borrowed[call],'XMSS recovery lost the incoming '+arg+' argument')
         pair, = [pc for pc in range(call-68,call,4) if code[pc].mnemonic=='subs'
                  and code[pc].op_str.startswith(('x4, ' if forest.shake else 'x3, '))]
         at_bulk = track_word(code,edges,predecessors,layer,signature_header+16,fp_offset,{bulk},diverging,8,cut=layer)
@@ -57,6 +106,10 @@ def check_active_recovery(project,code,edges,predecessors,fp_offset,diverging,na
             ptr,length,message = (s.regs.x3,s.regs.x4,s.regs.x5) if forest.shake else (s.regs.x2,s.regs.x3,s.regs.x4)
             prove(s,c.And(ptr==base+begin,length==end-begin,message==sp+root_slot),
                   'XMSS recovery lost the current layer signature slice or message')
+            if not forest.shake:
+                require(s.regs.x6.concrete,'unknown SHA-2 XMSS address pointer')
+                check_address_copy(project,code,edges,predecessors,fp_offset,diverging,layer,leaf,call,
+                                   s.regs.x6.concrete_value-sp)
             dest = s.regs.x0 if forest.shake else s.regs.x8
             require(dest.concrete and sp<=dest.concrete_value and dest.concrete_value+width<=sp+fp_offset,
                     'XMSS recovery result escaped the caller frame')
