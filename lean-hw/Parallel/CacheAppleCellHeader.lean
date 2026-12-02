@@ -59,16 +59,28 @@ def Store.outside (s : Store) (header : Nat) : Prop :=
   ∃ region : Extent, region.apart ⟨header,24⟩ ∧ region.base≤s.dest.base ∧
     s.dest.base+s.dest.bytes≤region.base+region.bytes
 
-private theorem byte_stable (stores : List Store) (m : Nat → UInt8) (header a : Nat)
-    (inside : header≤a ∧ a<header+24) (writes : ∀ s ∈ stores, s.outside header) :
+/-- Stores disjoint from a live allocation preserve each byte in it, even
+    when successive stores have different base addresses and sizes. -/
+theorem stores_preserve_byte (stores : List Store) (m : Nat → UInt8) (region : Extent) (a : Nat)
+    (inside : region.base≤a ∧ a<region.base+region.bytes)
+    (writes : ∀ s ∈ stores, s.dest.apart region) :
     stores.foldl (fun mem s => s.apply mem) m a=m a := by
   induction stores generalizing m with
   | nil => rfl
   | cons s tail ih =>
     rw [List.foldl_cons,ih _ (fun t h => writes t (List.mem_cons_of_mem _ h))]
-    obtain ⟨_,apart,left,right⟩ := writes s List.mem_cons_self
-    change _ ≤ header ∨ header+24 ≤ _ at apart
+    have apart := writes s List.mem_cons_self
+    unfold Extent.apart at apart
     simp [Store.apply,show ¬ (s.dest.base≤a ∧ a<s.dest.base+s.dest.bytes) by omega]
+
+private theorem byte_stable (stores : List Store) (m : Nat → UInt8) (header a : Nat)
+    (inside : header≤a ∧ a<header+24) (writes : ∀ s ∈ stores, s.outside header) :
+    stores.foldl (fun mem s => s.apply mem) m a=m a := by
+  apply stores_preserve_byte stores m ⟨header,24⟩ a inside
+  intro s hs
+  obtain ⟨_,apart,left,right⟩ := writes s hs
+  change _ ≤ header ∨ header+24 ≤ _ at apart ⊢
+  omega
 
 theorem header_stable (stores : List Store) (m : Nat → UInt8) (a : Nat)
     (writes : ∀ s ∈ stores, s.outside a) :

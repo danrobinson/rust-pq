@@ -272,6 +272,24 @@ def nodeBytes (base width : Nat) (memory : Nat → BitVec 8) (i : Nat) : Spec.By
 def treeBytes (base count width : Nat) (memory : Nat → BitVec 8) : List Spec.Bytes :=
   (List.range count).map (nodeBytes base width memory)
 
+/-- Any finite sequence of stores outside the borrowed node vector
+    preserves every generated node seen by subsequent signing calls. -/
+theorem treeBytes_after_stores (base count width : Nat) (memory : Nat → UInt8)
+    (stores : List Store) (writes : ∀ s ∈ stores, s.dest.apart ⟨base,count*width⟩) :
+    treeBytes base count width (fun a => (stores.foldl (fun m s => s.apply m) memory a).toBitVec)=
+      treeBytes base count width (fun a => (memory a).toBitVec) := by
+  unfold treeBytes
+  apply List.map_congr_left
+  intro i hi
+  have bound := Nat.mul_le_mul_right width (List.mem_range.mp hi : i<count)
+  unfold nodeBytes
+  apply List.map_congr_left
+  intro k hk
+  have elem := List.mem_range.mp hk
+  rw [Nat.succ_mul] at bound
+  exact congrArg UInt8.toBitVec (stores_preserve_byte stores memory ⟨base,count*width⟩
+    (base+i*width+k) (by dsimp; omega) writes)
+
 def TreeView.ofMemory (base count width : Nat) (memory : Nat → BitVec 8)
     (live : base+count*width≤2^64) : TreeView width (treeBytes base count width memory) where
   base := base
