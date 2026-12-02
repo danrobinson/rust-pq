@@ -92,4 +92,20 @@ theorem cached_xmss_layer (p : Spec.Params) (valid : p.Valid) (sk pk message : S
   rw [List.flatten_cons,rows,cachedAuthPath_eq p sk pk adrs nodes leaf.toNat bounded tree] at bytes
   exact bytes
 
+/-- Comparing the advanced 40-byte record cursor with the saved end
+    detects exactly the last layer, even if the one-past address wraps. -/
+theorem layer_record_step (base : BitVec 64) (count layer : Nat) (inside : layer<count)
+    (fits : count*40<2^64) :
+    let cursor := base+BitVec.ofNat 64 (layer*40)
+    let endPtr := base+BitVec.ofNat 64 (count*40)
+    cursor+40=base+BitVec.ofNat 64 ((layer+1)*40) ∧ (cursor+40=endPtr ↔ layer+1=count) := by
+  dsimp only
+  have next : base+BitVec.ofNat 64 (layer*40)+40=base+BitVec.ofNat 64 ((layer+1)*40) := by
+    rw [Nat.succ_mul,BitVec.ofNat_add,BitVec.add_assoc]; rfl
+  refine ⟨next,⟨fun eq => ?_,fun eq => by rw [next,eq]⟩⟩
+  rw [next,BitVec.add_right_inj] at eq
+  have val := congrArg BitVec.toNat eq
+  simp only [BitVec.toNat_ofNat,Nat.mod_eq_of_lt fits,Nat.mod_eq_of_lt (show (layer+1)*40<2^64 by omega)] at val
+  omega
+
 end CacheopsRust.cache.parallelSign.AppleAllocator

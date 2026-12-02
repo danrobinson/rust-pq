@@ -1,9 +1,11 @@
 """Propagate the compiled Params.hp field to the two kinds of XMSS loop entry."""
 from collections import deque
 
-from capstone.arm64_const import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
+from capstone.arm64_const import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG, ARM64_SFT_LSL
 from image import require
 from cached_output import CachedRows
+from output_randomizer import track_word
+from layer_cursor import check_cursor
 
 
 def values(initial):
@@ -27,15 +29,16 @@ def transfer(ins,incoming,fp_offset):
     def read(arg):
         if arg.type==ARM64_OP_IMM:
             return None if arg.shift.value else values(arg.imm)
-        if arg.type!=ARM64_OP_REG or arg.shift.value or arg.ext:
+        if arg.type!=ARM64_OP_REG or arg.ext or (arg.shift.value and arg.shift.type!=ARM64_SFT_LSL):
             return None
         name = register(arg)
         if name in ('xzr','wzr'):
             return values(0)
         val = incoming.get(full(name))
-        if val is not None and name.startswith('w'):
-            return tuple(x & 0xffffffff for x in val)
-        return val
+        if val is not None:
+            mask = (1<<(8*size(name)))-1
+            return tuple((x<<arg.shift.value)&mask for x in val)
+        return None
     def write(name,val):
         if val is not None and name[0] in 'wx' and name not in ('wzr','xzr'):
             mask = (1<<(8*size(name)))-1
@@ -88,7 +91,7 @@ def transfer(ins,incoming,fp_offset):
     return state
 
 
-def check_heights(code,edges,predecessors,start,fp_offset,diverging,loops):
+def check_heights(project,code,edges,predecessors,start,fp_offset,diverging,loops):
     # This offset is checked against Rust's Params ABI in readback_params_offsets.
     load, = [pc for pc in range(start,start+192,4) if code[pc].mnemonic=='ldr'
              and code[pc].op_str.startswith('w') and code[pc].op_str.endswith('[x0, #0x18]')]
@@ -98,7 +101,6 @@ def check_heights(code,edges,predecessors,start,fp_offset,diverging,loops):
     heights = tuple(range(1,10))
     first = load+4
     hpreg = full(code[load].reg_name(code[load].operands[0].reg))
-    states = {first:{hpreg:heights}}
     live = {obj.head for obj in loops}
     pending = list(live)
     while pending:
@@ -106,21 +108,58 @@ def check_heights(code,edges,predecessors,start,fp_offset,diverging,loops):
             if pc not in live:
                 live.add(pc)
                 pending.append(pc)
-    todo = deque([first])
-    while todo:
-        pc = todo.popleft()
-        ins = code[pc]
-        if ins.mnemonic=='bl' and ins.operands[0].imm in diverging:
-            continue
-        out = transfer(ins,states[pc],fp_offset)
-        for dest in edges[pc]:
-            if dest not in live:
+    cached = next(obj for obj in loops if isinstance(obj,CachedRows))
+    candidates = [pc for pc in live if first<pc<cached.head and code[pc-4].mnemonic=='b.eq'
+                  and any(p<pc-4 and code[p].mnemonic=='b' for p in predecessors[pc])
+                  and any(code[q].mnemonic=='ldr' and code[q].op_str.startswith(cached.leafreg+', ')
+                          and code[q].op_str.endswith(', #0x20]') for q in range(pc,pc+28,4))]
+    header, = candidates
+    leaf_load, = [code[q] for q in range(header,header+28,4) if code[q].mnemonic=='ldr'
+                  and code[q].op_str.startswith(cached.leafreg+', ') and code[q].op_str.endswith(', #0x20]')]
+    for q in range(header+4,leaf_load.address+8,4):
+        require(set(predecessors[q])=={q-4} and edges[q-4]==[q] and code[q-4].mnemonic!='bl','unchecked entry to the layer leaf load')
+    record = leaf_load.reg_name(leaf_load.operands[1].mem.base)
+    require(leaf_load.op_str==f'{cached.leafreg}, [{record}, #0x20]' and not leaf_load.writeback
+            and all(record not in {full(code[q].reg_name(r)) for r in code[q].regs_access()[1]}
+                    for q in range(header,leaf_load.address,4)), 'cached leaf load lost its layer record')
+    table_init,advance = check_cursor(project,code,edges,predecessors,fp_offset,diverging,header,record)
+    hits = [obj for obj in loops if isinstance(obj,CachedRows)]
+    leafs = track_word(code,edges,predecessors,leaf_load.address+4,full(cached.leafreg),
+                       fp_offset,{obj.head for obj in hits},diverging,4,cut=header)
+    for obj in hits:
+        require(full(obj.leafreg) in leafs[obj.head], 'cached sibling selector lost the current layer leaf')
+    # Stop at the next layer and merge all ways of reaching it, including
+    # both cache decisions. Keep each layer separate for the finite FIPS depth.
+    def until_header(entry,initial):
+        states = {entry:initial}
+        exits = {}
+        todo = deque([entry])
+        while todo:
+            pc = todo.popleft()
+            ins = code[pc]
+            if ins.mnemonic=='bl' and ins.operands[0].imm in diverging:
                 continue
-            old = states.get(dest)
-            joined = out if old is None else {k:v for k,v in old.items() if out.get(k)==v}
-            if old!=joined:
-                states[dest] = joined
-                todo.append(dest)
+            out = transfer(ins,states[pc],fp_offset)
+            for dest in edges[pc]:
+                if dest not in live:
+                    continue
+                table = exits if dest==header else states
+                old = table.get(dest)
+                joined = out if old is None else {k:v for k,v in old.items() if out.get(k)==v}
+                if old!=joined:
+                    table[dest] = joined
+                    if dest!=header:
+                        todo.append(dest)
+        return states,exits[header]
+    before,inputs = until_header(first,{hpreg:heights})
+    require(table_init in before and advance not in before,'first layer bypasses table initialization')
+    require(not any(obj.head in before for obj in loops),'authentication loop bypasses layer-table entry')
+    for layer in range(22):
+        states,inputs = until_header(header,inputs)
+        check_inputs(states,layer,code,predecessors,loops,heights,fp_offset)
+
+
+def check_inputs(states,layer,code,predecessors,loops,heights,fp_offset):
     for obj in loops:
         for pc in set(predecessors[obj.head])-{obj.back}:
             require(pc in states,'missing native authentication preheader')
@@ -133,6 +172,7 @@ def check_heights(code,edges,predecessors,start,fp_offset,diverging,loops):
                 if obj.width==24:
                     want[obj.widthreg] = values(24)
             else:
-                want = {obj.count_reg:heights}
+                want = {obj.count_reg:heights,obj.index_reg:tuple(layer*h for h in heights),
+                        obj.offset_reg:tuple(layer*h*(obj.width+8) for h in heights)}
             for reg,expected in want.items():
                 require(got.get(reg)==expected,f'height input at {obj.head:#x} from {pc:#x}: {reg} {got.get(reg)}, expected {expected}')

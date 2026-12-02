@@ -275,5 +275,5 @@ def append_writes(project, code, paths, predecessors, fp_offset, width, reserve,
     require(all(not ((set(predecessors[pc]) & paths)-recovery.visited)
                 for pc in (recovery.visited | {recovery.call})-origins),
             'unchecked entry to the FORS recovery arguments')
-    check_heights(code,edges,predecessors,start,fp_offset,diverging,layer_loops)
+    check_heights(project,code,edges,predecessors,start,fp_offset,diverging,layer_loops)
     return result,header,transitions
