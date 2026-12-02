@@ -133,6 +133,10 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
         env.project.hook(ins.address,fetch,length=4)
     def destination(ordinal):
         return cell_base+group.location(ordinal)*(n+8) if group else cell+ordinal*(n+8)
+    # Every flag address has the same symbolic base. Use its byte displacement
+    # as a heap key after proving that displacement for each publication.
+    count_outputs = len(group.stages)*group.active if group else cutoff+1 if small else 1
+    displacements = tuple(integer(s,c.simplify(destination(i)-destination(0))) for i in range(count_outputs))
     # Start with fresh cells and retain every release from this ticket.
     for ins in code:
         if ins.mnemonic not in ('ldapr','ldapur'):
@@ -149,16 +153,13 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
             agrees(t,getattr(t.regs,f'x{(w>>5)&31}')+disp,destination(col)+(0 if n==24 else n),'wrong Once flag address')
             require(t.globals['events'] and t.globals['events'][-1] in ('node','batch','publish'),'acquire before producer')
             t.globals['events'] += ('acquire',)
-            flag_word = c.BVV(3,64)
             at = destination(col)
-            flag_addr = at+(0 if n==24 else n)
-            for _,updates,_,_ in t.globals['publications']:
-                for _,_,address,_,written in updates:
-                    flag_word = c.If(flag_addr==address,written,flag_word)
+            flag_word = t.globals['flag_words'].get(displacements[col],c.BVV(3,64))
             agrees(t,flag_word,3,'worker selected a previously published cell')
             t.globals['acquired_cell'] = (at,flag_word)
             setattr(t.regs,f'x{w&31}',c.simplify(flag_word))
         env.project.hook(ins.address,acquire,length=4)
+    s.globals['flag_words'] = {}
     s.globals['events'] = ()
     s.globals['publications'] = ()
     head = next(i.address for i in code if i.address>rmw[1].address and i.mnemonic=='ldr' and i.op_str.endswith(', #8]'))
@@ -219,6 +220,9 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
                 acquired,old_flag = t.globals['acquired_cell']
                 agrees(t,acquired,destination(col),'initializer cell changed since acquire')
                 effects = publication.apply(env,t,acquired,p,expected,old_flag)
+                publication.check_effects(env,t,effects,acquired,expected)
+                # check_effects proves both atomic updates address this flag.
+                t.globals['flag_words'] = {**t.globals['flag_words'],displacements[col]:effects[1][-1][-1]}
                 t.globals['publications'] += (effects,)
                 t.globals['events'] += ('publish',)
                 return_call(t)
@@ -256,9 +260,6 @@ def check_arm(env,publication,handoff,xmss,geometry=None,shake=False,active=0,gr
         require(t.globals['events']==expected,'incomplete worker job')
         agrees(t,c.ULT(next_ticket,length),t.addr==head,'wrong recurrent ticket check')
         require(len(t.globals['publications'])==expected.count('publish'),'missing initializer return')
-        for ordinal,effects in enumerate(t.globals['publications']):
-            expected_digest = group.value(ordinal) if group else values[ordinal]
-            publication.check_effects(env,t,effects,destination(ordinal),expected_digest)
         if t.addr==RETURN:
             agrees(t,t.regs.sp,STACK,'worker exit after last job')
             for j,v in enumerate(stack_saved,18):
