@@ -22,6 +22,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from contextlib import contextmanager
 from pathlib import Path
 
 from driver import (
@@ -59,6 +60,7 @@ class Compression(SeedCompression):
 
     def __init__(self, n, seed):
         self.applications = seed.applications if seed is not None else {}
+        self.reference_keys = None
         self.bits = bits = 32 if n == 16 else 64
         src = (
             Path(__file__).resolve().parents[2] / f"lean/Spec/Sha{bits * 8}.lean"
@@ -123,6 +125,8 @@ class Compression(SeedCompression):
 
     def op(self, opcode, *values):
         key = (opcode, *(c.simplify(v) for v in values))
+        if self.reference_keys is not None:
+            self.reference_keys.add(key)
         if getattr(self, "index", None) is not None and key not in self.applications:
             # Different instruction order can commute lane additions. Reuse an
             # abstract instruction result only after proving all operands equal.
@@ -135,15 +139,28 @@ class Compression(SeedCompression):
                     break
         return super().op(opcode, *values)
 
-    def index_applications(self):
+    @contextmanager
+    def reference_batch(self):
+        """Index the operands needed to replay this batch, including previously shared results."""
+        self.index = None
+        keys = set()
+        self.reference_keys = keys
+        try:
+            yield
+        finally:
+            self.reference_keys = None
+            self.index_applications(keys)
+
+    def index_applications(self, keys=None):
         self.index = {}
-        for previous in self.applications:
+        for previous in self.applications if keys is None else keys:
             self.index.setdefault(
                 (previous[0], tuple(v.variables for v in previous[1:])), []
             ).append(previous)
 
-    def hooks(self, project, path, pc, words):
-        self.index_applications()
+    def hooks(self, project, path, pc, words, *, reindex=True):
+        if reindex:
+            self.index_applications()
         if self.bits == 32:
             self.install(project, pc, words)
             return

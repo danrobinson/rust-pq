@@ -548,6 +548,24 @@ def batch_sha2_compression(snapshot,width):
             check_sha2_lane_block(ImageEnv(snapshot,image,width),snapshot,lanes,off)
 
 
+def check_repeated_fors_leaf(env):
+    from cache_sha2_fors_gen import verify
+    from wots_chains import KEY,RESULT,blob,c,wrbytes
+    pc,_ = env.image.function(f'11fors_leavesKj{env.n:x}_EB6_'.encode(),b'8arm_wide')
+    ctx,sk,ad = [KEY+65536*i for i in (2,3,4)]
+    for layer in (c.BVV(0,32),blob('fors_layer',4)):
+        state = env.blank(pc)
+        bits = blob('message_digest',3)
+        index = (bits[23:22].zero_extend(30)^1)+4
+        address = c.Concat(bits[10:9].zero_extend(62).reversed,layer,c.BVV(3,32).reversed,
+                           bits[0:0].zero_extend(31).reversed,c.BVV(0,96))
+        for ptr,value in ((ctx,blob('seed_words',32)),(sk,blob('secret',env.n)),(ad,address)):
+            wrbytes(state,ptr,value)
+        for j,arg in enumerate((ctx,sk,ad,index.zero_extend(32),RESULT,1)):
+            setattr(state.regs,f'x{j}',arg)
+        verify(env,env.path,1,caller=state)
+
+
 def batch_tree_nodes(snapshot,width):
     from wots_chains import ImageEnv
     from signer_inventory import import_stubs
@@ -562,6 +580,7 @@ def batch_tree_nodes(snapshot,width):
     imports = import_stubs(image,snapshot)
     zero, = [a for a,name in imports.items() if name=="_bzero"]
     producer = ImageEnv(snapshot,image,width)
+    check_repeated_fors_leaf(producer)
     check_shake_pk(producer)
     check_shake_xmss_leaf_vector(producer)
     if width==16:

@@ -38,10 +38,11 @@ def verify(env,path,count,*,caller=None):
         used = msg.size()//8
         padding = b'\x80'+bytes(61-used)+((64+used)*8).to_bytes(2,'big')
         return c.Concat(*sha.block(initial,c.Concat(msg,c.BVV(padding)))).get_bytes(0,n)
-    expected = [digest(3,first+j,digest(6,first+j,secret)) for j in range(count)]
+    with sha.reference_batch():
+        expected = [digest(3,first+j,digest(6,first+j,secret)) for j in range(count)]
     for pc,words in funcs:
         if pc not in env.sha_endpoint_hooks:
-            sha.hooks(env.project,path,pc,words)
+            sha.hooks(env.project,path,pc,words,reindex=False)
             env.sha_endpoint_hooks.add(pc)
     abi = [getattr(s.regs,f'x{j}') for j in range(18,31)]
     simd = [getattr(s.regs,f'q{j}')[63:0] for j in range(8,16)]
