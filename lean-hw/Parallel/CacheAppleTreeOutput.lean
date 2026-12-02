@@ -264,6 +264,49 @@ structure TreeView (width : Nat) (nodes : List Spec.Bytes) where
   data : ∀ i (hi : i<nodes.length) k (hk : k<nodes[i].length),
     memory (base+i*width+k)=nodes[i][k]
 
+/-- Reconstruct each fixed-width node from the generated vector's returned
+    base and byte memory. No independent list of cache values is supplied. -/
+def nodeBytes (base width : Nat) (memory : Nat → BitVec 8) (i : Nat) : Spec.Bytes :=
+  (List.range width).map fun k => memory (base+i*width+k)
+
+def treeBytes (base count width : Nat) (memory : Nat → BitVec 8) : List Spec.Bytes :=
+  (List.range count).map (nodeBytes base width memory)
+
+def TreeView.ofMemory (base count width : Nat) (memory : Nat → BitVec 8)
+    (live : base+count*width≤2^64) : TreeView width (treeBytes base count width memory) where
+  base := base
+  memory := memory
+  live := by simpa [treeBytes] using live
+  sizes := by intros; simp [treeBytes,nodeBytes]
+  data := by intros; simp [treeBytes,nodeBytes]
+
+theorem generated_tree_from_memory (p : Spec.Params) (sk pk : Spec.Bytes) (a : Spec.Adrs)
+    (base : Nat) (memory : Nat → BitVec 8) :
+    let read := nodeBytes base p.n memory
+    (∀ i<2^p.hp, read i=Spec.wotsPkGen p sk pk {a.setTypeAndClear Spec.WOTS_HASH with keypair := i}) →
+    (∀ h<p.hp, ∀ i<2^(p.hp-(h+1)), read (levelOff p.hp (h+1)+i)=
+      Spec.H p pk {a.setTypeAndClear Spec.TREE with word2 := h+1, word3 := i}
+        (read (levelOff p.hp h+2*i) ++ read (levelOff p.hp h+(2*i+1)))) →
+    SpecTreeOk p sk pk a (treeBytes base (treeSize p.hp) p.n memory) := by
+  intro read leaves parents
+  let nodes := treeBytes base (treeSize p.hp) p.n memory
+  have lookup (i : Nat) (inside : i<treeSize p.hp) : nodes[i]! = read i := by
+    have valid : i<nodes.length := by simpa [nodes,treeBytes] using inside
+    simp [getElem!_pos,nodes,treeBytes,inside,read]
+  apply dense_cache_tree p sk pk a nodes (by simp [nodes,treeBytes])
+  · intro i hi
+    have bounded := slhdsa.cache.builder.row_bound (H:=p.hp) (z:=0) (i:=i) (Nat.zero_le _)
+      (by simpa [slhdsa.cache.builder.width] using hi)
+    rw [lookup _ (by simpa [levelOff] using bounded)]
+    exact leaves i hi
+  · intro h hh i hi
+    have twice : 2^(p.hp-h)=2^(p.hp-(h+1))*2 := by
+      rw [show p.hp-h=p.hp-(h+1)+1 by omega,Nat.pow_succ]
+    have row (j : Nat) (hj : j<2^(p.hp-h)) := slhdsa.cache.builder.row_bound (Nat.le_of_lt hh) hj
+    rw [lookup _ (slhdsa.cache.builder.row_bound hh hi),lookup _ (row _ (by omega)),
+      lookup _ (row _ (by omega))]
+    exact parents h hh i hi
+
 def TreeView.load (view : TreeView width nodes) (index : BitVec 64) : Option Spec.Bytes :=
   if index.toNat<nodes.length then some ((List.range width).map fun k =>
     view.memory ((BitVec.ofNat 64 view.base+index*BitVec.ofNat 64 width+BitVec.ofNat 64 k).toNat))
