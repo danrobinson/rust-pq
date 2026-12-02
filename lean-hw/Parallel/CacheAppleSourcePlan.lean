@@ -1,4 +1,5 @@
 import Parallel.CacheAppleCompletedLayers
+import Parallel.CacheAppleRecovery
 import Parallel.CacheAppleWotsScatter
 
 open Aeneas Aeneas.Std Result
@@ -152,7 +153,11 @@ theorem source_return {N : Usize} {computed : Result (TypedPlan N)} (p : Spec.Pa
 structure LayerCalls (p : Spec.Params) (input : SignInputs) (sk pk : Spec.Bytes)
     (active : Nat) (out : PhysicalReturn N)
     (signsCall : Spec.Bytes → Spec.Bytes → Spec.Bytes → Spec.Adrs → Spec.Bytes → Prop :=
-      fun m key seed a result => result=Spec.wotsSign p m key seed a) where
+      fun m key seed a result => result=Spec.wotsSign p m key seed a)
+    (forsCall : Spec.Bytes → Spec.Bytes → Spec.Bytes → Spec.Adrs → Spec.Bytes → Prop :=
+      fun sig md seed a result => result=Spec.forsPkFromSig p sig md seed a)
+    (xmssCall : Nat → Spec.Bytes → Spec.Bytes → Spec.Bytes → Spec.Adrs → Spec.Bytes → Prop :=
+      fun idx sig msg seed a result => result=Spec.xmssPkFromSig p idx sig msg seed a) where
   first : SignatureBuffer
   state : Nat → SignatureBuffer
   forest : List Spec.Bytes
@@ -163,14 +168,14 @@ structure LayerCalls (p : Spec.Params) (input : SignInputs) (sk pk : Spec.Bytes)
   ready : first.valid
   readForest : nativeFors out (p.k*(1+p.a))=some forest
   initialAppend : Appends first (input.randomizer :: forest) (state 0)
-  initialRoot : root 0=Spec.forsPkFromSig p forest.flatten input.md pk input.address
+  initialRoot : forsCall forest.flatten input.md pk input.address (root 0)
   reads : ∀ j<p.d, observedAuth p sk pk input.tree input.leaf active j out (rows j)
   signs : ∀ j<p.d, let pos := ParallelSigning.loc p.hp input.tree input.leaf j
     signsCall (root j) sk pk
       {(ParallelSigning.addr j pos.1).setTypeAndClear Spec.WOTS_HASH with keypair := pos.2} (wots j)
   append : ∀ j<p.d, Appends (state j) (wots j :: rows j) (state (j+1))
   nextRoot : ∀ j, j+1<p.d → RootHandoff p sk pk input.tree input.leaf active j
-    ((state (j+1)).suffix (state j).header.length) (root j) (root (j+1))
+    ((state (j+1)).suffix (state j).header.length) (root j) (root (j+1)) xmssCall
 
 /-- The chained return theorem accepts this conversion of native ordered
     endpoint stores into the observed WOTS output at each layer. -/
@@ -178,6 +183,21 @@ def LayerCalls.of_scatter (hv : p.Valid)
     (calls : LayerCalls p input sk pk active out (ScatteredWots p)) :
     LayerCalls p input sk pk active out :=
   { calls with signs := fun j bound => (calls.signs j bound).correct hv }
+
+/-- The caller can supply per-hash observations for both recovery operations.
+    A cache hit retains its actual last-node read. -/
+def LayerCalls.of_recovery {signs : Spec.Bytes → Spec.Bytes → Spec.Bytes → Spec.Adrs → Spec.Bytes → Prop}
+    (calls : LayerCalls p input sk pk active out signs
+    (ForsRecovery p) (XmssRecovery p)) : LayerCalls p input sk pk active out signs :=
+  { calls with
+    initialRoot := calls.initialRoot.correct
+    nextRoot := by
+      intro j hj
+      have step := calls.nextRoot j hj
+      unfold RootHandoff at step ⊢
+      by_cases live : j<active
+      · simpa [live] using (show XmssRecovery p _ _ _ _ _ _ from by simpa [live] using step).correct
+      · simpa [live] using step }
 
 /-- Beginning with the source planner and the actual message trace removes
     any assumption that WOTS was invoked on the ideal FIPS message. -/

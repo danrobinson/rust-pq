@@ -113,10 +113,12 @@ theorem completed_layers {computed : Result (TypedPlan N)} (p : Spec.Params) (va
 /-- On a continuing active layer the recovery primitive consumes the actual
     appended slice. On a penultimate hit the caller copies the cache's last node. -/
 def RootHandoff (p : Spec.Params) (sk pk : Spec.Bytes) (tree leaf active j : Nat)
-    (signature message next : Spec.Bytes) : Prop :=
+    (signature message next : Spec.Bytes)
+    (recover : Nat → Spec.Bytes → Spec.Bytes → Spec.Bytes → Spec.Adrs → Spec.Bytes → Prop :=
+      fun idx sig msg seed a result => result=Spec.xmssPkFromSig p idx sig msg seed a) : Prop :=
   let pos := ParallelSigning.loc p.hp tree leaf j
   let addr := ParallelSigning.addr j pos.1
-  if j<active then next=Spec.xmssPkFromSig p pos.2 signature message pk addr else
+  if j<active then recover pos.2 signature message pk addr next else
     ∃ nodes, SpecTreeOk p sk pk addr nodes ∧ ∃ view : TreeView p.n nodes,
       let width := BitVec.ofNat 64 p.n
       let last := BitVec.ofNat 64 view.base+BitVec.ofNat 64 nodes.length*width-width
