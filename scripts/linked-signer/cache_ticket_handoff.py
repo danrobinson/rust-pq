@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 from reject import branch
+from wots_batch import READBUF
 from wots_chains import KEY, STACK, agrees, angr, blob, c, integer, put, require, unsigned
 
 
@@ -69,7 +70,7 @@ def verify(env, family, dispatch, worker, trampoline, pool):
     return follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows)
 
 
-def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows):
+def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,length_at,count,rows,sorted_rows=None):
     """Use the caller's live state for publication, callback entry and the first job lookup."""
     image = env.image
     decoder = Cs(CS_ARCH_ARM64,CS_MODE_LITTLE_ENDIAN)
@@ -195,6 +196,8 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
                     if op==0xb9400109:  # LDR W9,[X8]
                         require(head is not None,'worker skipped row pointer load')
                         agrees(valid,valid.regs.x8,rows+24*old,'worker selected another packed row')
+                        if sorted_rows is not None:
+                            check_selected_job(env,valid,decoder,old,rows,sorted_rows)
                         return fetch,head
                     require(worker<=site<worker+256,'left worker before reading job tag')
                     valid = next_instruction(env,valid)
@@ -237,3 +240,46 @@ def follow_claimed(env,s,family,dispatch,worker,trampoline,pool,closure,counter,
     fetch,head = first_fetch(s)
     require((fetch,head)==first_fetch(helper),'callback ticket sites differ')
     return TicketHandoff(image,worker,fetch,closure,counter,jobs,*borrows,head)
+
+def check_selected_job(env,state,decoder,ticket,base,sorted_rows):
+    """Execute the actual tag load and dispatch for any in-range ticket in the sorted plan."""
+    start = state.addr
+    addr = integer(state,base)
+    agrees(state,c.ULT(ticket,len(sorted_rows)),True,'ticket outside sorted records')
+    rows = {i:state.memory.load(addr+24*i,24,endness='Iend_BE',inspect=False)
+            for i in range(len(sorted_rows))}
+    for i,row in rows.items():
+        agrees(state,row,sorted_rows[i],'worker observed a different packed row')
+    # The checked bounds make the default unreachable. Read the selected
+    # concrete memory object without letting angr concretize the ticket.
+    data = c.ite_dict(ticket,rows,rows[0])
+    tag = data.get_bytes(0,4).reversed
+    state.memory.store(READBUF,data,endness='Iend_BE',inspect=False)
+    def read(st):
+        offset = integer(st,st.inspect.mem_read_address-(base+24*ticket))
+        size = integer(st,st.inspect.mem_read_length)
+        require(0<=offset and offset+size<=24,'worker tag dispatch read outside selected row')
+        st.inspect.mem_read_address = READBUF+offset
+    state.inspect.b('mem_read',when=angr.BP_BEFORE,action=read)
+    code = list(decoder.disasm(env.image.read(b'__text',start,24),start))
+    zero, = [ins for ins in code if ins.mnemonic=='cbz' and ins.op_str.startswith('w9,')]
+    other, = [ins for ins in code if ins.mnemonic=='b.ne']
+    targets = {zero.operands[-1].imm:0, other.address+4:1, other.operands[-1].imm:2}
+    require(len(targets)==3,'merged job variant entries')
+    todo = [state]
+    seen = []
+    while todo:
+        t = todo.pop()
+        if t.addr in targets:
+            agrees(t,tag,targets[t.addr],'worker dispatched wrong sorted job variant')
+            seen.append(c.And(*t.solver.constraints))
+        else:
+            require(start<=t.addr<=other.address,'unexpected control while decoding job tag')
+            if t.addr==zero.address:
+                agrees(t,t.regs.w9,tag,'worker tag differs from packed memory')
+            nx = env.project.factory.successors(t,num_inst=1)
+            require(nx.flat_successors and not nx.unconstrained_successors,'unresolved worker tag dispatch')
+            for u in nx.flat_successors:
+                require(u.addr>t.addr or u.addr in targets,'unexpected job dispatch back edge')
+                todo.append(u)
+    require(not state.solver.satisfiable(extra_constraints=[~c.Or(*seen)]),'missing sorted ticket branch')

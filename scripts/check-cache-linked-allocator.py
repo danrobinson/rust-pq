@@ -518,6 +518,18 @@ def batch_worker_dispatch(snapshot,width):
                 raise
         else:
             raise ValueError('signer dispatched a corrupt packed job operand')
+        worker, = [name for name,_ in image.symbols if name.startswith(b'__RNCINvNtNt')
+                   and b'8sha2_ops13sign_parallelKj10_' in name]
+        pc,words = image.function(worker,b'')
+        require(words[36]==0x7100053f,'unexpected worker FORS tag comparison')
+        mutant = replace_word(image,pc+36*4,0x7100093f)
+        try:
+            check_native_plan(ImageEnv(snapshot,mutant,width),(63,7,9,12,14),False,False,imports)
+        except ValueError as exc:
+            if 'wrong sorted job variant' not in str(exc):
+                raise
+        else:
+            raise ValueError('worker accepted exchanged FORS variants')
         pc,words = image.function(b'4simd16fors_group_levelKj10_EB8_',b'5cache9shake_ops')
         slot, = [j for j,w in enumerate(words) if w==0x6e221c00]
         # XOR the sibling indices with zero instead of one.

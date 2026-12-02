@@ -570,7 +570,7 @@ def audit():
     ])
     facade["audit_theorems"]("Parallel.CacheArmResetLayout", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("layout_next", "layoutSlices", "layout_not_reset", "layout_covers",
-            "Numbering.tickets_after_reset", "TicketIndices.packed_row", "Numbering.ordered_resets", "owner_reset_rank", "write_origin")
+            "Numbering.tickets_after_reset", "TicketIndices.packed_row", "TicketIndices.packed_cell_exclusive", "Numbering.ordered_resets", "owner_reset_rank", "write_origin")
     ])
     facade["audit_theorems"]("Parallel.CacheArmEpochRouting", [
         f"ParallelCached.ArmCoherence.{name}" for name in ("EpochSlices.not_future", "EpochSlices.route",

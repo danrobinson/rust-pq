@@ -278,4 +278,27 @@ theorem TicketIndices.packed_row {returned : Fin count → Nat} (tickets : Ticke
   rw [addr,Nat.add_assoc,allocation _ inside]
   exact JobCollect.collect_bytes sorted 24 jobs i.val b.val used b.isLt
 
+/-- If two workers select the same destination from physical queue bytes,
+    they used the same fetch. The source plan may include packed jobs
+    publishing several cells per row. -/
+theorem TicketIndices.packed_cell_exclusive {returned : Fin count → Nat} {rows : List (List Nat)}
+    (tickets : TicketIndices returned rows.length workers) (unique : rows.flatten.Nodup)
+    (sorted heap : JobCollect.Memory α) (base : BitVec 64) (fits : base.toNat + 24*rows.length ≤ 2^64)
+    (allocation : ∀ offset < 24*rows.length, heap (base.toNat+offset) = JobCollect.collect 24 sorted 0 rows.length offset)
+    (decode : (Fin 24 → α) → List Nat)
+    (source : ∀ i : Fin rows.length, decode (fun b => sorted (i.val*32+8+b.val)) = rows[i.val])
+    (i j : Fin count) (hi : returned i < rows.length) (hj : returned j < rows.length) :
+    let targets := fun f => decode (fun b => heap (base + BitVec.ofNat 64 (returned f)*24 + BitVec.ofNat 64 b.val).toNat)
+    ∀ slot ∈ targets i, slot ∈ targets j → i = j := by
+  let targets := fun f => decode (fun b => heap (base + BitVec.ofNat 64 (returned f)*24 + BitVec.ofNat 64 b.val).toNat)
+  have read (f : Fin count) (valid : returned f < rows.length) : rows[returned f]? = some (targets f) := by
+    have within : f.val < rows.length := tickets.numbered f ▸ valid
+    have bytes := funext fun b => (tickets.packed_row sorted heap base fits allocation f valid b).2
+    have decoded := (congrArg decode bytes).trans (source ⟨f.val,within⟩)
+    rw [tickets.numbered, List.getElem?_eq_getElem within]
+    exact congrArg some decoded.symm
+  change ∀ slot ∈ targets i, slot ∈ targets j → i = j
+  intro slot left right
+  exact tickets.cell_exclusive rows unique (read i hi) (read j hj) left right
+
 end ParallelCached.ArmCoherence

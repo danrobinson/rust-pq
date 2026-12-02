@@ -79,6 +79,28 @@ def verify(env,geometry,shake,hit,imports,cold=False):
                 row = [(8,4,1),(12,4,level),(16,4,node),(24,8,slot)]
                 key = (1,slot)
             planned.append((key,3<<level,row))
+    def operands(t,borrow):
+        require(borrow(3)==sk and borrow(6 if shake else 9)==par,'worker captured different signing inputs')
+        if shake:
+            require(borrow(4)==pk,'worker captured another public seed')
+            for j,digit in enumerate(digits):
+                agrees(t,unsigned(t,indices+j*4,4),digit,'worker FORS digit differs from message digest')
+        stride = borrow(9 if shake else 8)
+        agrees(t,unsigned(t,stride),a+1,'worker FORS stride')
+        tree_bytes = (h-hp+7)//8
+        tree = digest.get_bytes(md,tree_bytes)[h-hp-1:0].zero_extend(64-(h-hp))
+        leaf = digest.get_bytes(md+tree_bytes,(hp+7)//8)[hp-1:0].zero_extend(32-hp)
+        fors_addr = borrow(8 if shake else 6)
+        for off,size,val in ((0,8,tree),(8,4,0),(12,4,3),(16,4,leaf),(20,8,0)):
+            agrees(t,unsigned(t,fors_addr+off,size),val,'worker FORS address differs from message digest')
+        agrees(t,unsigned(t,borrow(2)+16),d,'worker layer count')
+        for layer in range(d):
+            row = layers+40*layer
+            for off,size,val in ((0,8,tree),(8,4,layer),(12,8,0),(20,8,0),(32,4,leaf)):
+                agrees(t,unsigned(t,row+off,size),val,'worker XMSS layer differs from message digest')
+            leaf = tree[hp-1:0].zero_extend(32-hp)
+            tree = c.LShR(tree,hp)
+
     spans = []
     def guard(st,event):
         at = integer(st,getattr(st.inspect,event+'_address'))
@@ -126,7 +148,7 @@ def verify(env,geometry,shake,hit,imports,cold=False):
             require(not todo,'sort omitted a scheduled job')
             rows = [load(s,queue+32*j+8,24) for j in range(len(planned))]
             check_dispatch_inputs(env,s,spans,alloc,shim,family,queue,capacity,rows,active*hp,k*(a+1),
-                                  layers,indices,shake,workers,guards)
+                                  layers,indices,shake,workers,guards,operands)
             return
         if at==alloc:
             require(stage in (0,2),'unexpected job-planner allocation')
@@ -176,7 +198,7 @@ def verify(env,geometry,shake,hit,imports,cold=False):
     raise ValueError('native queue planning failed to finish')
 
 def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, capacity, rows,
-                          xmss_count, fors_count, layers, indices, shake, workers, guards):
+                          xmss_count, fors_count, layers, indices, shake, workers, guards, operands):
     """Continue the planner's machine state through compaction and cell allocation to dispatch."""
     n = env.n
     dispatch, = [at for name,at in env.image.symbols if b'4pool7execute' in name and
@@ -252,7 +274,8 @@ def check_dispatch_inputs(env, sorted_state, spans, alloc, shim, family, queue, 
                 agrees(t,unsigned(t,base+j*(n+8)+(0 if n==24 else n)),3,'signer dispatched a nonempty cell')
         for j,row in enumerate(rows):
             agrees(t,load(t,dest+24*j,24),row,'signer dispatched different sorted job bytes')
+        operands(t,capture)
         for event,bp in guards:
             t.inspect.remove_breakpoint(event,bp=bp)
         follow_claimed(env,t,family,dispatch,worker,trampoline,pool,closure,capture(0),capture(1)+16,
-                       c.BVV(len(rows),64),c.BVV(dest,64))
+                       c.BVV(len(rows),64),c.BVV(dest,64),sorted_rows=rows)
