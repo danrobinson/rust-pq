@@ -112,25 +112,40 @@ Details, design decisions and measurements: [STATUS.md](STATUS.md).
 
 Across seven processors and all twelve parameter sets, deterministic signing in the rust-pq core with `platform-sha2` was **6.01× as fast as RustCrypto** (`slh-dsa` 0.2.0-rc.5) and **3.52× as fast as OpenSSL** (4.1.0), aggregating 32-byte and 1 MiB messages. Speedup is peer latency divided by rust-pq latency. Above 1× favors rust-pq and below 1× favors the peer. The benchmark times individual API calls with keys in memory. OpenSSL signing includes creating and initializing an EVP context per signature.
 
-**Deterministic signing of a 32-byte message.** Each range gives the smallest and largest
-speedup across the twelve parameter sets. A 4× speedup means signing took one-quarter of
-the peer’s time.
+**Deterministic signing of a 32-byte message.** The rust-pq column gives the range of median signing times across all twelve parameter sets. On every processor, SHA2-128f was the fastest and SHAKE-192s the slowest. The other columns give the range of speedups across those same sets.
 
-| Processor | Speedup over RustCrypto | Speedup over OpenSSL |
-|---|---:|---:|
-| Apple M5 Ultra | 1.8–4.0× | 1.8–2.8× |
-| Intel Xeon 8275CL | 11.6–18.9× | 5.4–11.0× |
-| Intel Xeon 8124M | 13.0–21.3× | 6.1–12.4× |
-| Intel Xeon 6975P-C | 4.0–12.1× | 3.2–5.5× |
-| AMD EPYC 9R45 | 4.3–16.5× | 3.5–7.3× |
-| AWS Graviton2 | 2.1–3.4× | 1.3–2.4× |
-| AWS Graviton4 | 3.3–6.0× | 1.5–2.6× |
+| Processor | rust-pq sign (ms) | Speedup over RustCrypto | Speedup over OpenSSL |
+|---|---:|---:|---:|
+| Apple M5 Ultra | 1.71–326.2 | 1.8–4.0× | 1.8–2.8× |
+| Intel Xeon 8275CL | 2.85–286.9 | 11.6–18.9× | 5.4–11.0× |
+| Intel Xeon 8124M | 2.70–268.9 | 13.0–21.3× | 6.1–12.4× |
+| Intel Xeon 6975P-C | 1.78–209.3 | 4.0–12.1× | 3.2–5.5× |
+| AMD EPYC 9R45 | 1.42–137.0 | 4.3–16.5× | 3.5–7.3× |
+| AWS Graviton2 | 3.26–1,404.0 | 2.1–3.4× | 1.3–2.4× |
+| AWS Graviton4 | 2.48–740.8 | 3.3–6.0× | 1.5–2.6× |
 
 The suite measured key generation, public-key extraction, deterministic and hedged signing,
 verification, and raw and DER key conversions. Signing and verification used 32-byte and
 1 MiB messages. After warm-up, each workload ran six times, once per provider order.
 Speedups are medians of within-round peer/library latency ratios. Linux used a pinned vCPU.
 The Apple host ran under normal scheduling with concurrent work.
+
+**Median time per call on Apple M5 Ultra.** Key generation uses fixed seeds. Signing is deterministic, and signing and verification use a 32-byte message. Each time is the median for that implementation over the six measured rounds. [Per-workload measurements](bench/results/peers-optimized/workloads.csv)
+
+| Parameter set | rust-pq keygen (ms) | rust-pq sign (ms) | RustCrypto sign (ms) | OpenSSL sign (ms) | rust-pq verify (µs) |
+|---|---:|---:|---:|---:|---:|
+| SHA2-128f | 0.067 | 1.71 | 3.34 | 3.10 | 110.2 |
+| SHA2-128s | 4.241 | 33.06 | 68.46 | 64.19 | 38.4 |
+| SHA2-192f | 0.104 | 3.16 | 5.88 | 6.12 | 176.7 |
+| SHA2-192s | 6.598 | 73.48 | 140.68 | 151.33 | 73.3 |
+| SHA2-256f | 0.277 | 6.53 | 12.12 | 12.94 | 184.7 |
+| SHA2-256s | 4.413 | 72.25 | 128.18 | 145.31 | 100.1 |
+| SHAKE-128f | 0.355 | 8.38 | 32.42 | 23.64 | 579.1 |
+| SHAKE-128s | 22.775 | 174.72 | 697.01 | 492.87 | 183.5 |
+| SHAKE-192f | 0.520 | 13.78 | 53.34 | 36.96 | 768.3 |
+| SHAKE-192s | 35.901 | 326.17 | 1,197.79 | 842.28 | 263.0 |
+| SHAKE-256f | 1.374 | 28.70 | 114.04 | 77.42 | 848.0 |
+| SHAKE-256s | 22.367 | 274.00 | 1,062.15 | 730.05 | 385.9 |
 
 [Benchmark report](bench/results/peers-optimized/README.md) ·
 [Apple M5 Ultra replication](bench/results/apple-replay/README.md) ·
