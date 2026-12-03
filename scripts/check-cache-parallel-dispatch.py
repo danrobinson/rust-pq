@@ -469,7 +469,8 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheArmResetLayout", "Parallel.CacheArmSingleReadback", "Parallel.CacheArmJoinedBytes", "Parallel.CacheArmWorkerRouting", "Parallel.CacheArmWorkerPath", "Parallel.CacheArmDispatchSites", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+    facade["run"](["lake", "build", "Parallel.WorkerMir", "Cachepath.PlatformPortable",
+                   "Parallel.CacheArmResetLayout", "Parallel.CacheArmSingleReadback", "Parallel.CacheArmJoinedBytes", "Parallel.CacheArmWorkerRouting", "Parallel.CacheArmWorkerPath", "Parallel.CacheArmDispatchSites", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
                    "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [

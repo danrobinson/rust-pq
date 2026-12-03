@@ -624,7 +624,7 @@ def main():
     args = parser.parse_args()
     bindings = (Path(__file__).parent / "cache-proof/FillSha2Bindings.lean.in").read_text()
     modules = re.findall(r"^import ([\w.]+)$", bindings, re.M)
-    facade["run"](["lake", "build", *modules], tools["LEAN"])
+    facade["run"](["lake", "build", "Parallel.WorkerMir", *modules], tools["LEAN"])
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         crate = tools["copy_rust_crate"](root)

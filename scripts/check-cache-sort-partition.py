@@ -1647,6 +1647,8 @@ def check(target, path, callbacks=None, initializers=None, native_callers=None, 
                 or f'alloca [{48*stride} x i8]' not in small):
             raise ValueError(f'{target}: small-sort threshold, four-item seed, or scratch geometry changed')
         check_merge(small, stride, bits)
+    # The ELF artifact checkers also call this function directly.
+    FACADE["run"](["lake", "build", "Parallel.CacheSlotLifetime"], LEAN, stdout=subprocess.DEVNULL)
     FACADE["run"](["lake", "env", "lean", "--stdin"], LEAN, input="\n".join(lifetime), text=True)
     backend, = backends
     return backend
