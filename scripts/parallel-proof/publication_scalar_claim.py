@@ -1,4 +1,4 @@
-"""Bind the scalar SHAKE worker's native claims and bounds to its captured queue."""
+"""Bind the scalar worker's native claims and bounds to its captured queue."""
 
 import re
 import runpy
@@ -116,16 +116,16 @@ def trim(state, stack, word):
                 del state[key]
 
 
-def check(obj, section, code, states, successors, width, setters):
+def check(obj, section, code, states, successors, width, setters, *, shake=True):
     power = obj.order == 'big'
     pc_list = sorted(code)
     claims = [i for i, pc in enumerate(pc_list) if code[pc][0] == ('ldarx' if power else 'xaddl')]
     if len(claims) != 2:
-        raise ValueError('scalar SHAKE worker must have an entry and recurrent native claim')
+        raise ValueError('scalar worker must have an entry and recurrent native claim')
 
     def require(condition, message):
         if not condition:
-            raise ValueError(f'native scalar SHAKE worker {message}')
+            raise ValueError(f'native scalar worker {message}')
 
     def instructions(start, count):
         pcs = pc_list[start:start+count+1]
@@ -147,6 +147,9 @@ def check(obj, section, code, states, successors, width, setters):
                         'does not restore the frame pointer at the exhausted return')
                 return
             if power:
+                if op == 'b':
+                    pc = int(args[0], 16)
+                    continue
                 if op in ('ld', 'lwz') and args[0] != '1' and re.fullmatch(r'\d+\(1\)', args[1]):
                     pass
                 elif op == 'lvx' and args[1:] == ['1', '3']:
@@ -158,10 +161,11 @@ def check(obj, section, code, states, successors, width, setters):
             elif op != 'popl' and not (op == 'addl' and args[0].startswith('$') and args[1] == '%esp'):
                 break
             pc = following[pc]
-        raise ValueError('native scalar SHAKE exhausted claim does not go directly to the frame exit')
+        raise ValueError('native scalar exhausted claim does not go directly to the frame exit')
 
     following = dict(zip(pc_list, pc_list[1:]))
     dispatches = []
+    guard_ends = []
     for index, site in enumerate(claims):
         pc = pc_list[site]
         state = states.get(pc, {})
@@ -174,20 +178,20 @@ def check(obj, section, code, states, successors, width, setters):
                     and store == ('stdcx.', [new, '0', counter])
                     and retry == ('bf-', ['2', hex(pc)]), 'does not retry a single relaxed increment')
             start = site + 4
-            if index:
+            if index and code[pc_list[start+1]][0] != 'cmpld':
                 reload, = instructions(start, 1)
                 require(reload[0] == 'ld' and reload[1][0] != ticket, 'changes the queue reload')
                 start += 1
             load_length, compare, branch = instructions(start, 3)
             dest, operand = load_length[1]
             queue = re.fullmatch(r'16\((\d+)\)', operand)
-            cond = 'bt' if index else 'bf'
+            cond = branch[0]
             require(load_length[0] == 'ld' and queue is not None and dest != ticket
                     and states[pc_list[start]].get(register_key(queue[1])) == 'queue'
-                    and compare == ('cmpld', [ticket, dest]) and branch[0] == cond and branch[1][0] == '0',
+                    and compare == ('cmpld', [ticket, dest]) and cond in ('bt', 'bf') and branch[1][0] == '0',
                     'does not compare the claimed ticket to the captured queue length')
-            exhausted = pc_list[start+3] if index else int(branch[1][1], 16)
-            dispatch = int(branch[1][1], 16) if index else pc_list[start+3]
+            exhausted = pc_list[start+3] if cond == 'bt' else int(branch[1][1], 16)
+            dispatch = int(branch[1][1], 16) if cond == 'bt' else pc_list[start+3]
             dispatches.append((dispatch, ticket, queue[1], pc_list[start+2]))
         else:
             lock, atomic = instructions(site-1, 2)
@@ -198,7 +202,7 @@ def check(obj, section, code, states, successors, width, setters):
                     and state.get(register_key(counter[1][1:])) == 'next'
                     and state.get(('immediate', name)) == 1, 'does not lock-increment the captured counter by one')
             start = site + 1
-            if index:
+            if index and code[pc_list[start]][0] == 'movl':
                 reload, = instructions(start, 1)
                 require(reload[0] == 'movl' and reload[1][-1] != ticket, 'changes the queue reload')
                 start += 1
@@ -210,6 +214,7 @@ def check(obj, section, code, states, successors, width, setters):
                     and branch[0] == 'jae', 'does not compare the claimed ticket to the captured queue length')
             exhausted = int(branch[1][0], 16)
             dispatches.append((pc_list[start+2], ticket, queue[1], pc_list[start+1]))
+        guard_ends.append(start + (3 if power else 2))
         exhaust_from(exhausted)
 
     first, first_ticket, _, predecessor = dispatches[0]
@@ -226,10 +231,13 @@ def check(obj, section, code, states, successors, width, setters):
             incoming.setdefault(dest, set()).add(pc)
     for index, site in enumerate(claims):
         claim_start = site if power else site - 1
-        end = site + (7 if power else 3) + index
+        end = guard_ends[index]
         for i in range(claim_start + 1, end):
             require(incoming.get(pc_list[i]) == {pc_list[i-1]},
                     'can enter the middle of a guarded claim')
+
+    if not shake:
+        return
 
     # The claim guards must be the only ways to enter this local row decoder.
     seen = set()

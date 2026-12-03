@@ -6,7 +6,7 @@ namespace CacheopsRust.cache.parallelSign.shakePlan
 open slhdsa ShakeBatch ParallelCached ParallelCachedRead ParallelCached.Tickets
 set_option linter.concreteInstances false
 
-private theorem xmss_room {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N)
+theorem xmss_room {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N)
     (active : Usize) (depth : active.val≤p.d.val) : active.val*p.hp.val≤Usize.max := by
   have d : p.d.val≤22 := pn.valid.d_le
   have h : p.hp.val≤9 := pn.valid.hp_le
@@ -14,7 +14,7 @@ private theorem xmss_room {N : Usize} (p : params.Params) (pn : PN (toSlhParams 
   have max := slhdsa.cache.endtoend.usize_max_ge
   omega
 
-private theorem fors_room {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N) :
+theorem fors_room {N : Usize} (p : params.Params) (pn : PN (toSlhParams p) N) :
     p.k.val*(1+p.a.val)≤Usize.max := by
   have k : p.k.val≤35 := pn.valid.k_le
   have a : p.a.val≤14 := pn.valid.a_le

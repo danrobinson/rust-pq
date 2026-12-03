@@ -385,6 +385,49 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_during_existing_unwind_can_return_with_worker_failure() {
+        struct DuringUnwind<'a> {
+            pool: &'a Pool,
+            observed: &'a AtomicUsize,
+        }
+
+        impl Drop for DuringUnwind<'_> {
+            fn drop(&mut self) {
+                let caller = thread::current().id();
+                dispatch(self.pool, 1, false, &|| {
+                    if thread::current().id() != caller {
+                        panic!("helper failed");
+                    }
+                });
+                // Reached only if dispatch returned to the destructor.
+                self.observed.store(
+                    self.pool.remaining.load(Ordering::Acquire),
+                    Ordering::Relaxed,
+                );
+            }
+        }
+
+        let pool = new_pool(1);
+        let observed = AtomicUsize::new(usize::MAX);
+        thread::scope(|scope| {
+            scope.spawn(|| worker_once(&pool, &pool.workers[0]));
+            let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _during_unwind = DuringUnwind {
+                    pool: &pool,
+                    observed: &observed,
+                };
+                panic!("outer panic");
+            }));
+            assert_eq!(
+                outer.unwrap_err().downcast_ref::<&str>(),
+                Some(&"outer panic")
+            );
+        });
+        assert_eq!(observed.load(Ordering::Relaxed), 1);
+        assert!(!pool.busy.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn panicking_payload_destructor_preserves_worker() {
         struct Payload;
         impl Drop for Payload {

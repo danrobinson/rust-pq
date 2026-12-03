@@ -61,13 +61,15 @@ MUTANTS = {
 }
 
 
-def run(binary, libdir, path, content, want):
+def run(binary, libdir, path, content, want, *, undefined=None, model="rc11.cat"):
     path.write_text(content)
-    args = [binary] + (["-I", libdir] if libdir else []) + ["-model", "rc11.cat", str(path)]
+    args = [binary] + (["-I", libdir] if libdir else []) + ["-model", model, str(path)]
     output = subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             timeout=120).stdout
     if not re.search(r"^Observation \w+ " + want + r" \d+ \d+$", output, re.M):
         raise ValueError(f"expected {want} for {path.name}\n{output}")
+    if undefined is not None and bool(re.search(r"^Flag \*undef\*$", output, re.M)) != undefined:
+        raise ValueError(f"unexpected RC11 data-race result for {path.name}\n{output}")
 
 
 def signing_phase(binary, libdir, folder):
@@ -129,6 +131,47 @@ def cached_publication_join(binary, libdir, folder, pool):
     print("cached publication join: zero counter excludes stale flags and values for both helpers", flush=True)
 
 
+def cached_arm64_readback(binary, libdir, folder):
+    path = folder / "cached-arm64-readback.litmus"
+    source = (SUITE / path.name).read_text()
+    program, stale = source.split("exists (")
+    def check(program, outcome, want):
+        run(binary, libdir, path, program + "exists (" + outcome, want, model="aarch64.cat")
+
+    for guard in ("LDAPR", "LDAR"):
+        code = program.replace("LDAPR X5", guard + " X5")
+        check(code, stale, "Never")
+        for first, second in ((4, 2), (2, 4)):
+            check(code, rf"0:X4={first} /\ 1:X4={second} /\ 2:X5=0 /\ 2:X6=0 /\ "
+                        r"2:X8=0 /\ 2:X7=1 /\ 2:X9=2)", "Sometimes")
+    check(program.replace("LDAPR X6", "LDR X6").replace("LDAPR X8", "LDR X8"), stale, "Never")
+    check(program.replace("LDAPR X5", "LDR X5"), r"2:X5=0 /\ 2:X6=1)", "Sometimes")
+    check(program.replace("LDAPR", "LDR"),
+          r"2:X5=0 /\ 2:X6=0 /\ 2:X8=0 /\ (2:X7=0 \/ 2:X9=0))", "Sometimes")
+    print("Apple Arm pool readback: both retirement orders and both guard loads checked", flush=True)
+
+
+def cached_payload_fragments(binary, libdir, folder):
+    path = folder / "cached-payload-fragments.litmus"
+    source = (SUITE / path.name).read_text()
+    run(binary, libdir, path, source, "Never", undefined=False)
+    success = r"exists (2:joined=0 /\ 2:f0=0 /\ 2:f1=0 /\ 2:v0=1 /\ 2:v1=1 /\ 2:v2=2 /\ 2:v3=2)"
+    run(binary, libdir, path, source.split("exists (")[0] + success, "Sometimes", undefined=False)
+    # The join by itself orders both ordinary fragments. With only the
+    # per-cell acquires, stale flags are possible but a read of a published
+    # cell still sees all its bytes. Removing both permits a data race.
+    relaxed_flags = source.replace("first, memory_order_acquire", "first, memory_order_relaxed").replace(
+        "second, memory_order_acquire", "second, memory_order_relaxed")
+    run(binary, libdir, path, relaxed_flags, "Never", undefined=False)
+    relaxed_join = source.replace("remaining, memory_order_acquire", "remaining, memory_order_relaxed")
+    run(binary, libdir, path, relaxed_join, "Sometimes", undefined=False)
+    stale_data = r"exists (2:joined=0 /\ 2:f0=0 /\ 2:f1=0 /\ (2:v0!=1 \/ 2:v1!=1 \/ 2:v2!=2 \/ 2:v3!=2))"
+    run(binary, libdir, path, relaxed_join.split("exists (")[0] + stale_data, "Never", undefined=False)
+    run(binary, libdir, path, source.replace("memory_order_acquire", "memory_order_relaxed"),
+        "Sometimes", undefined=True)
+    print("cached ordinary payloads: both publication paths and the data-race control checked", flush=True)
+
+
 def mutex_handoff(binary, libdir, folder):
     # Distinct unlocked words force each successful acquire to read the
     # preceding owner's release. These are witnesses for the mutex contract.
@@ -164,6 +207,8 @@ def main():
         runpy.run_path(str(ROOT / "scripts/check-parallel-once-publish.py"))["check"](args.herd, args.libdir, Path(tmp), run)
         signing_phase(args.herd, args.libdir, Path(tmp))
         cached_publication_join(args.herd, args.libdir, Path(tmp), rust)
+        cached_arm64_readback(args.herd, args.libdir, Path(tmp))
+        cached_payload_fragments(args.herd, args.libdir, Path(tmp))
         mutex_handoff(args.herd, args.libdir, Path(tmp))
         for name, positive in SUCCESSES.items():
             base = (SUITE / (name + ".litmus")).read_text()

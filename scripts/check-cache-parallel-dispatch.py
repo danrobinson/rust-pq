@@ -145,11 +145,10 @@ def check_group_wrappers(target, scratch):
 
 
 def check_worker_guards(target, scratch):
-    """Translate the actual workers with their closure calls opaque.
+    """Translate the callers and closure methods with only the two fill bodies opaque.
 
     Aeneas cannot yet merge the nested loans in the worker closures. Only
-    replace their impl method bodies. Keep both entry bodies and their calls
-    intact, so that reaching a closure also requires passing the source guard.
+    abstract the failing Fn::call bodies after checking the worker arms in LLBC.
     """
     scratch.mkdir()
     roots = [f"crate::cache::{family}_ops::sign_parallel" for family in families]
@@ -192,14 +191,45 @@ def check_worker_guards(target, scratch):
                     worker_arms["check_arm"](data["translated"], function, family, constructor,
                                              packed_enabled=packed_target(target))
                 callbacks.append(names[2])
-            function["body"] = "Opaque"
+                function["body"] = "Opaque"
     if (entries != {"sha2_ops", "shake_ops"} or sorted(callbacks) != sorted(entries)
             or sorted(collections) != [(entry, i) for entry in sorted(entries) for i in (1, 2, 3)]):
         raise ValueError(f"missing cached worker bodies on {target}")
     artifact.write_text(json.dumps(data))
     run([endtoend["AENEAS"], "-backend", "lean", "-abort-on-error", "-no-progress-bar",
          "-split-files", "-namespace", "CacheopsRust", "-dest", scratch, artifact], endtoend["ROOT"])
+    check_closure_methods(scratch)
     check_extracted_workers(target, scratch)
+
+
+def check_closure_methods(scratch):
+    """Kernel-check equations on the fresh Aeneas methods, retaining their external calls."""
+    parser = facade["common"]
+    types = (scratch / "TypesExternal_Template.lean").read_text()
+    external = (scratch / "FunsExternal_Template.lean").read_text()
+    declarations = parser["declarations"](parser["body"](scratch / "Funs.lean", "CacheopsRust"))
+    code = ["import Aeneas", "open Aeneas Aeneas.Std Result ControlFlow Error",
+            "noncomputable section", types[types.index("/--"):],
+            "namespace CacheopsRust", parser["body"](scratch / "Types.lean", "CacheopsRust"),
+            "end CacheopsRust", "open CacheopsRust"]
+    for item in parser["declarations"](external[external.index("/--"):]):
+        if re.search(r"\baxiom\s+(?:std\.sync\.once_lock\.OnceLock\.new|"
+                     r"cache\.(?:sha2|shake)_ops\.sign_parallel\.closure_4\.Insts\.CoreOpsFunctionFnTupleTuple\.call)\b", item):
+            code.append(item)
+    code.append("namespace CacheopsRust")
+    for item in declarations:
+        name = re.search(r"\bdef\s+(cache\.\w+_ops\.sign_parallel\.closure[^\s]*)", item)
+        if name and (".closure_4." not in name[1] or name[1].endswith((".call_mut", ".call_once"))):
+            code.append(item)
+    template = (Path(__file__).parent / "cache-proof/ClosureMethods.lean.in").read_text()
+    code.extend(template.replace("FAMILY", family) for family in families)
+    code.append("end CacheopsRust")
+    names = [f"CacheopsRust.cache.{family}_ops.sign_parallel.{name}" for family in families for name in
+             ("compare_mut", "compare_once", "sort_less", "job_mut", "job_once", "collect_jobs", "xmss_slot_mut",
+              "xmss_slot_once", "fors_slot_mut", "fors_slot_once", "worker_mut", "worker_once")]
+    external = [f"cache.{family}_ops.sign_parallel.closure_4.Insts.CoreOpsFunctionFnTupleTuple.call"
+                for family in families] + ["std.sync.once_lock.OnceLock.new"]
+    worker_arms["audit_proofs"](scratch / "ClosureMethods.lean", code, names, external, facade["run"], lean)
 
 
 def check_collections(parent, signer, target):
@@ -439,8 +469,9 @@ def check_extracted_workers(target, scratch):
 
 
 def audit():
-    facade["run"](["lake", "build", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
-                   "Parallel.CachePoolJoin"], lean)
+    facade["run"](["lake", "build", "Parallel.WorkerMir", "Cachepath.PlatformPortable",
+                   "Parallel.CacheArmResetLayout", "Parallel.CacheArmSingleReadback", "Parallel.CacheArmJoinedBytes", "Parallel.CacheArmWorkerRouting", "Parallel.CacheArmWorkerPath", "Parallel.CacheArmDispatchSites", "Parallel.CacheArmCoherence", "Parallel.CacheMessageEntry", "Parallel.CacheParallelNativeVerify", "Parallel.CacheRuntimeBounds",
+                   "Parallel.CachePoolJoin", "Parallel.CacheAppleSourcePlan", "Parallel.CacheAppleCellInit", "Parallel.CacheTSOReadback", "Parallel.CacheCopyBytes", "Parallel.CacheAbsentPublication"], lean)
     facade["audit_theorems"]("Parallel.CacheHypertree", [f"{module}.hypertree_fips"])
     facade["audit_theorems"]("Parallel.CacheShakePlan", [
         f"{module}.shakePlan.{name}" for name in ("groups_spec", "grouped_ownership", "sorted_ownership")
@@ -468,10 +499,217 @@ def audit():
     facade["audit_theorems"]("Parallel.CacheRuntimeBounds", [
         f"{module}.{name}" for name in ("fair_runtime_receipt", "cached_counter_fits")
     ])
+    facade["audit_theorems"]("Parallel.PoolPackedLog", [
+        "ParallelPool.Lease.Worker.MirLog.packed_exact",
+        "ParallelPool.Lease.Worker.MirLog.readAt_complete",
+        "ParallelPool.Lease.Worker.issued_packed_bound",
+    ])
+    facade["audit_theorems"]("Parallel.PoolCellLog", [
+        "ParallelPool.Lease.CellLog.visible",
+        "ParallelPool.Lease.CellLog.load_copy",
+    ])
+    facade["audit_theorems"]("Parallel.PoolFiniteExit", [
+        "ParallelPool.Lease.Worker.WorkerClock.finite_exit",
+        "ParallelPool.Lease.Worker.DispatchRecord.success",
+    ])
+    facade["audit_theorems"]("Parallel.CacheAbsentPublication", ["slhdsa.ParallelCachedRead.forest_unpublished"])
+    facade["audit_theorems"]("Parallel.CacheMessageEntry", [
+        f"{module}.message_entry", f"{module}.public_call", f"{module}.MessageFields.for_cache_entry",
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleCellInit", [
+        f"{module}.AppleAllocator.{name}" for name in ("mem_initRows", "initRows_empty", "initRows_get", "captured_init_bytes")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleSourcePlan", [
+        f"{module}.{name}" for name in ("SourcePlan.member_value", "SourcePlan.read_packed_lane", "SourcePlan.packed_owner", "sha2Plan.source_plan", "shakePlan.source_plan", "AppleAllocator.source_return", "AppleAllocator.source_chained_return", "AppleAllocator.generated_source_round_trip", "AppleAllocator.LayerCalls.of_scatter", "AppleAllocator.wots_scatter_readback", "AppleAllocator.ScatteredWots.of_linked_order", "AppleAllocator.packed_wots_batch", "AppleAllocator.selectedPrefix_endpoint", "AppleAllocator.LayerCalls.of_recovery", "AppleAllocator.LayerCalls.of_wide", "AppleAllocator.WideSign.scatter", "AppleAllocator.WideXmss.recovery", "AppleAllocator.observed_fors_root", "AppleAllocator.observed_xmss_root", "AppleAllocator.recoveryPrefix_eq",
+            "CachePoolHeap.Replay.instruction_witness")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleCompletedLayers", [
+        f"{module}.AppleAllocator.{name}" for name in ("completed_layers", "observed_layer", "chained_layers", "returned_signature")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleLayerRecords", [
+        f"{module}.AppleAllocator.{name}" for name in ("machineLocation_spec", "buildLayerImage_byte", "layer_fields", "digest_layer_fields")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleTreeOutput", [
+        f"{module}.AppleAllocator.{name}" for name in ("dense_parent_slices", "dense_subtree_nodes", "dense_sibling_range", "dense_worker_index", "dense_worker_root", "fors_ticket_index", "dense_fors_worker_root", "fors_dispatch_root", "xmss_dispatch_root", "dense_cache_tree", "stores_preserve_byte", "treeBytes_after_stores", "TreeView.ofMemory", "generated_tree_from_memory", "TreeView.load_node", "cached_height_step", "cached_xmss_layer", "cached_next_root", "generated_cache_round_trip", "layer_record_step")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleXmssOutput", [
+        f"{module}.AppleAllocator.{name}" for name in ("walkAuth_complete", "physical_xmss_row", "execution_xmss_layer")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleForsOutput", [
+        f"{module}.AppleAllocator.{name}" for name in ("end_pointer_step", "walkRows_complete",
+            "execution_ledger", "physical_fors_row", "captured_fors_walk", "execution_fors_rows", "execution_fors_output", "prefix_readback", "prefix_recovery_bytes", "execution_fors_recovery")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleSignatureBuffer", [
+        f"{module}.AppleAllocator.{name}" for name in ("Spare.commit_contains", "Appends.contents",
+            "Appends.from_empty", "Appends.readback", "Appends.returned_readback", "SignatureBuffer.returned_bytes", "SignatureBuffer.suffix_bytes")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleCellHeader", [
+        f"{module}.AppleAllocator.{name}" for name in ("readBytes_le", "WordStored.decode", "header_stable", "SavedHeader.fromStores", "SavedHeader.fields",
+            "SavedHeader.release", "execution_stack_cleanup")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleCellDrop", [
+        f"{module}.AppleAllocator.{name}" for name in ("dropCells_complete", "granted_drop",
+            "captured_drops", "CleanupLoads.flags", "execution_drops")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAppleAllocator", [
+        f"{module}.AppleAllocator.{name}" for name in ("calls_malloc", "calls_free", "reservation_malloc")
+    ])
+    facade["audit_theorems"]("Parallel.CacheAllocationHistory", [
+        f"{module}.{name}" for name in ("AllocatorRun.disjoint", "AllocatorRun.held_before_free",
+            "Holds.at_issue", "address_reuse", "GrantAtRead.held", "checked_request", "split_request_guard",
+            "CellReservation.vector", "CompiledReservation.vector", "CapturedReservations.geometry")
+    ])
+    facade["audit_theorems"]("Parallel.CacheRC11", [
+        f"ParallelCached.RC11.{name}" for name in ("Retirement.to_final", "Guard.order_of_return",
+            "Guard.race_free", "Publication.happens_before", "Read.after_publication")
+    ])
+    facade["audit_theorems"]("Parallel.CacheRC11Model", [
+        f"ParallelCached.RC11.Events.{name}" for name in ("sw_of_sequence", "hb_of_fragment", "fragment_coherent")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmReadback", [
+        f"ParallelCached.ArmReadback.{name}" for name in ("caller_fresh", "helper_fresh", "Projection.after_guard", "Visibility.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmResetLayout", [
+        f"ParallelCached.ArmCoherence.{name}" for name in ("layout_next", "layoutSlices", "layout_not_reset", "layout_covers",
+            "Numbering.tickets_after_reset", "TicketIndices.packed_row", "TicketIndices.packed_targets", "TicketIndices.packed_cell_exclusive",
+            "TicketIndices.packed_cell_owner",
+            "TicketIndices.packed_flag_source", "TicketIndices.packed_claim_source", "Numbering.ordered_resets", "owner_reset_rank", "write_origin")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmEpochRouting", [
+        f"ParallelCached.ArmCoherence.{name}" for name in ("EpochSlices.not_future", "EpochSlices.route",
+            "EpochSlices.terminal_slot", "NextJob.distinct_publication", "EpochSlices.route_from_graph")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmSlot", [
+        f"ParallelCached.ArmCoherence.{name}" for name in ("SlotRead.after_write", "SlotRead.before_clear",
+            "SlotRead.parked_publication", "SlotRead.polled_publication", "SlotRead.fresh_after_clear",
+            "Reuse.before_overwrite", "Numbering.copied_field")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCompletionWord", [
+        f"ParallelCached.ArmCoherence.Numbering.{name}" for name in ("local_position", "completion_trace", "guard_readback", "guard_release_sequences")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCoherence", [
+        f"ParallelCached.ArmCoherence.{name}" for name in ("number", "Numbering.rules", "Numbering.lse_source",
+            "Numbering.first", "Numbering.busy", "Numbering.slice_source", "Numbering.ticketHistory", "Numbering.ticket_indices", "TicketIndices.cell_exclusive", "Numbering.retirement")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmSingleHelper", [
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("single_history", "JoinedSlice.no_marks", "JoinedSlice.epoch_memory")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmSampleTrace", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("SampleTrace.samples", "Issued.CellEvents.captured", "Issued.Classified.release_of_flag")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmIssuedClock", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.Issued.{name}" for name in ("Classified.program", "Classified.opened", "Classified.captured", "Classified.store", "Classified.fetch_store", "Classified.storeAt", "Classified.issued_store", "CapturedValues.sampleValues")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCellStores", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in ("ProgramClock.new_store", "ProgramClock.store_value", "ReadSamples.physical")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmSingleReadback", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.Execution.singleHelper"
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCallbackEntry", ["ParallelCached.CopyProgram.fetchCallback.word"])
+    facade["audit_theorems"]("Parallel.CacheArmCallbackWords", [
+        f"ParallelCached.CopyProgram.{name}" for name in ("CallbackWords.checked", "CallbackWords.store_word", "Emits.lane")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmCopyStores", [
+        "ParallelCached.CopyProgram.armSites_sound", "ParallelCached.CopyProgram.accepted_lane_site"
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmJoinedBytes", [
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("JoinedSlice.byte_guard", "JoinedSlice.field_reuse", "joined_read_source", "read_callback_lane")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmWorkerRouting", [
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("WorkerSlot.project_update", "WorkerSlot.nextJob", "route_workers")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmWorkerPath", [
+        f"ParallelCached.ArmWorkerPath.{name}" for name in ("worker_evidence", "park_source", "parked_pending", "clear_between", "assignment_order", "update_assignment",
+            "Assignment.unique", "Assignment.next_retirement", "Assignment.unwound")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmDispatchSites", [
+        f"ParallelCached.ArmBusy.StackRun.{name}" for name in ("site_count", "unique_site", "publication_owner", "observed_publication")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmSlotPublication", [
+        f"ParallelCached.ArmCoherence.SwapRun.{name}" for name in ("registers", "swap_address", "done", "helper_index", "observed_event")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmDispatchStack", [
+        f"ParallelCached.ArmBusy.{name}" for name in ("StackRun.covered", "stack_ownership")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmDispatchWalk", [
+        f"ParallelCached.ArmBusy.{name}" for name in ("FrameWalk.decode", "FrameWalk.positions", "Writes.frame_ownership")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmBusy", [
+        f"ParallelCached.ArmBusy.Writes.{name}"
+        for name in ("flagTrace", "ownership", "previous_unlock", "reset_order")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmGuardWindow", [
+        f"ParallelCached.ArmReadback.{name}" for name in ("CounterOrderFacts.of_internal", "guard_before_reset", "guard_final_source")
+    ])
+    facade["audit_theorems"]("Parallel.CachePowerReadback", [
+        f"ParallelCached.PowerReadback.{name}" for name in ("Handoff.path", "handoff_of_history", "Projection.after_guard")
+    ])
+    facade["audit_theorems"]("Parallel.CacheTSOReadback", [
+        f"ParallelCached.TSOReadback.{name}" for name in ("edge_ghb", "visibility", "projection")
+    ])
+    facade["audit_theorems"]("Parallel.CacheArmEpoch", [f"{module}.epoch_final_helper", f"{module}.epoch_arm_guard", f"{module}.epoch_arm_guard_routed", f"{module}.epoch_arm_guard_lse", f"{module}.epoch_memory_of_arm_load", f"{module}.epoch_power_guard"])
+    facade["audit_theorems"]("Parallel.CacheEpochMemory", [f"{module}.EpochMemory.guard"])
+    facade["audit_theorems"]("Parallel.CacheFlagReadback", [
+        f"{module}.{name}" for name in ("ArrayGeometry.flagAddress_injective", "AcquireFlags.sample", "AcquireFlags.reads_release", "AcquireFlags.writer")
+    ])
+    facade["audit_theorems"]("Parallel.CacheCopyBytes", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in (
+            "ByteClock.machine", "ByteClock.agrees", "ByteClock.after_join", "ByteClock.visible", "ByteClock.byte_persists", "PayloadReads.joined_byte",
+            "MemoryReadback.flags", "MemoryReadback.payload", "OperandTick.project", "ProgramClock.bytes",
+            "Exit.count", "Exit.retired", "Exit.source_return", "Recorded.returned",
+        )
+    ])
+    facade["audit_theorems"]("Parallel.CacheMachineFill", [
+        f"{module}.CachePoolHeap.Replay.MachineFill.{name}" for name in (
+            "Step.coherent", "Step.projects", "Moves.owned", "Moves.slot_history", "Moves.sourceFill",
+            "Moves.physical_return", "Readback.returned",
+        )
+    ])
+    facade["audit_theorems"]("Parallel.CacheGuardReadback", [
+        f"{module}.{name}" for name in ("ReturnLog.retired", "GuardFrames.retired", "GuardFrames.sourceFill",
+            "GuardFrames.physical_return", "directSourceFill", "direct_physical_return")
+    ])
+    facade["audit_theorems"]("Parallel.CacheByteVisibility", [
+        f"{module}.{name}" for name in ("ByteStore.copy_value", "ArrayGeometry.flag_ne_payload",
+            "HeapByte.data_at", "SourceFill.terminal_slots_iff", "SourceFill.byte_sources", "SourceFill.returned_from_memory")
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillProgress", [
+        f"{module}.CachePoolHeap.Replay.OwnedMoves.{name}" for name in ("fair_callbacks", "progress_iff_return", "retire")
+    ])
+    facade["audit_theorems"]("Parallel.CacheOwnedRuntime", [
+        f"{module}.SourceFill.joined", f"{module}.SourceReadback.returned",
+        f"{module}.CacheRuntime.ofSourceFill", "CacheopsRust.Public.source_fill_signatures",
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillFlags", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "FillMoves.flag_order", "FillMoves.copy_before_release", "FillMoves.flag_observation",
+        )
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillOwner", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "OwnedHistory.publication", "OwnedMoves.erase", "OwnedMoves.slot_history", "OwnedMoves.physical_return",
+        )
+    ])
+    facade["audit_theorems"]("Parallel.CacheFillMicrosteps", [
+        f"{module}.CachePoolHeap.Replay.{name}" for name in (
+            "FillStep.projects", "FillMoves.project", "FillMoves.release_writer",
+            "FillMoves.copy_history", "FillMoves.payload_read", "FillMoves.observation",
+            "FillMoves.absolute_payload_read", "FillMoves.physical_return", "FillMoves.read_heap",
+            "FillMoves.returned", "FillMoves.joined_readback", "retry_forever",
+        )
+    ])
     facade["audit_theorems"]("Parallel.CachePoolJoin", [
         f"{module}.CachePoolHeap.returned_join", f"{module}.CacheRuntime.ofReturned",
         f"{module}.CachePoolHeap.ObservedExecution.returned", f"{module}.CacheRuntime.ofObserved",
         f"{module}.CachePoolHeap.fair_returned", f"{module}.CachePoolHeap.fair_claimed_returned",
+        f"{module}.CachePoolHeap.observed_zero_returned",
+        f"{module}.CachePoolHeap.callback_guard_return",
+        f"{module}.CachePoolHeap.Replay.fair_return",
+        f"{module}.CachePoolHeap.terminal_publication",
+        f"{module}.CachePoolHeap.clock_writer",
+        f"{module}.CachePoolHeap.callback_publication",
+        f"{module}.CachePoolHeap.ObservedExecution.of_guard_exit",
         f"{module}.CachePoolHeap.fair_observed_claimed_returned",
         f"{module}.CachePoolHeap.prefix_counter_fits"
     ])
@@ -530,12 +768,16 @@ if __name__ == "__main__":
     check_owned_extension()
     public = runpy.run_path(str(Path(__file__).with_name("check-cache-public.py")))
     keygen = runpy.run_path(str(Path(__file__).with_name("check-cache-keygen.py")))
+    fill = runpy.run_path(str(Path(__file__).with_name("check-cache-fill-workers.py")))
     targets = (*facade["TARGETS"], *extra_x86_hosts, *portable_hosts)
     with tempfile.TemporaryDirectory() as tmp:
+        crate = endtoend["copy_rust_crate"](Path(tmp))
+        fill["lift_workers"](crate)
         for target in targets:
             directory = Path(tmp) / target
             check(target, directory)
             check_worker_guards(target, directory / "guards")
+            fill["check"](crate, target, directory / "fill")
             if packed_target(target):
                 check_group_wrappers(target, directory / "groups")
             public["check"](target, directory / "public", features="parallel,platform-sha2")

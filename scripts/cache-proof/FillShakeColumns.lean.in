@@ -1,0 +1,51 @@
+open CacheopsRust.cache.parallelSign slhdsa slhdsa.ShakeBatch
+open ParallelWorkerInterleave
+open WorkerSource.cache.sha2_ops.sign_parallel.Effects (heapCell heapPut HeapTable Writes)
+
+theorem @KIND@_fips {N : Usize} (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk seed : Array U8 N) (a : CacheopsRust.address.Adrs) (md : Slice U8) (digits : Slice U32)
+    (count : digits.length=p.k.val)
+    (decode : ∀ t<p.k.val, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!)
+    (first active : Usize) (positive : 0<active.val) (width : active.val≤(@WIDTH@).val)
+    (size : first.val+active.val≤p.k.val) @HEIGHT@ (permutes : PermutationCorrect)
+    (stride : Usize) (strideEq : stride.val=p.a.val+1) (cells : HeapTable N) (offset : Nat)
+    (target : ∀ i < active.val, cells.val[(first.val+i)*stride.val @COL@]? =
+      some (heapCell (offset+((first.val+i)*stride.val @COL@)))) :
+    let rows := ParallelCached.forsRows (Shake.params (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.val) (adrsS (toSlhAdrs a))
+    ∃ vals, cache.shake_ops.simd.@PRIMITIVE@ p digits first active @ARG@ sk seed a = ok vals ∧
+      ∃ writes : Writes N, writes.map (fun w => (w.1,bytes w.2.val)) =
+        (List.range active.val).map (fun i => let slot := (first.val+i)*stride.val @COL@; (slot,rows[slot]!)) ∧
+        program.@LOOP@ concurrentFillOps ⟨0#usize,active⟩ cells stride first @ARG@ vals =
+          WorkerRanges.actions (heapPut offset (toStr "@MESSAGE@")) () writes := by
+  intro rows
+  obtain ⟨vals,computed,value⟩ := spec_imp_exists (shakePlan.@VALUES@ p pn sk seed a md digits
+    count decode first active positive width size @HEIGHTPROOF@ permutes)
+  refine ⟨vals,computed,?_⟩
+  have getValue (i : Nat) (live : i<active.val) : vals.val[i]? = some vals.val[i]! := by
+    have inside : i<vals.val.length := by simpa using (show i<Machine.width.val from live.trans_le width)
+    rw [List.getElem?_eq_getElem inside,_root_.getElem!_pos vals.val i inside]
+  have cap := pn.valid.k_le
+  have depth := pn.valid.a_le
+  change p.k.val ≤ 35 at cap
+  change p.a.val ≤ 14 at depth
+  have budget := Nat.mul_le_mul (show first.val+active.val ≤ 35 by omega)
+    (show stride.val ≤ 15 by omega)
+  obtain ⟨lanes,order,packed⟩ := @LOOP@_column cells stride first active @ARG@ vals (fun i => heapCell (offset+i))
+    (fun i => vals.val[i]!) (by scalar_tac) (by
+      intro i live
+      have bound := Nat.mul_le_mul_right stride.val (show first.val+i ≤ first.val+active.val by omega)
+      scalar_tac) target getValue
+  let addressOf := fun (i : Nat) => (first.val+i)*stride.val @COL@
+  let writes := lanes.map (fun i => (addressOf i.val,vals.val[i.val]!))
+  refine ⟨writes,?_,packed.trans ?_⟩
+  · rw [←order]
+    simp only [writes,List.map_map,Function.comp_def]
+    apply List.map_congr_left
+    intro i inside
+    have live : i.val < active.val := List.mem_range.mp (order ▸ List.mem_map_of_mem (f := UScalar.val) inside)
+    simp only [Prod.mk.injEq,true_and,addressOf]
+    simpa [rows,strideEq,Nat.add_assoc,Nat.add_comm 1] using value _ live
+  · change _ = WorkerRanges.actions _ () (lanes.map _)
+    rw [WorkerRanges.actions_map]
+    rfl

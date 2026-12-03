@@ -274,7 +274,7 @@ def cut_graph(edges, grants, targets):
     """Contract straight-line runs; every grant and every sink remains visible."""
     entry = min(edges)
     incoming = {pc: 0 for pc in edges}
-    leaders = {entry, *targets}
+    leaders = {entry, *targets, *(dest for _, dest in grants)}
     for pc, dests in edges.items():
         for dest in dests:
             if dest in incoming:

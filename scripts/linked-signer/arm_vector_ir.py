@@ -4,32 +4,37 @@ from driver import c, require
 from angr.engines.vex.claripy import irop
 
 
-class ZeroHigh64:
-    """VEX Iop_ZeroHI64ofV128 retains bits 63:0 and clears bits 127:64."""
+class ZeroHigh:
+    """Retain the low bits of a vector and clear the indicated high bits."""
 
     _float = False
 
-    @staticmethod
-    def calculate(value):
-        require(value.size() == 128, "wrong ZeroHI64 operand")
-        return value[63:0].zero_extend(64)
+    def __init__(self, high):
+        self.high = high
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong ZeroHI operand")
+        return value[127-self.high:0].zero_extend(self.high)
 
 
-irop.operations.setdefault("Iop_ZeroHI64ofV128", ZeroHigh64())
+for high in (64, 96):
+    irop.operations.setdefault(f"Iop_ZeroHI{high}ofV128", ZeroHigh(high))
 
 
-class Reverse8sIn32:
-    """AArch64 REV32 byte order within each 32-bit word of a vector."""
-
+class ReverseBytes:
+    """Reverse the bytes independently within each REV32 or REV64 group."""
     _float = False
 
-    @staticmethod
-    def calculate(value):
-        require(value.size() == 128, "wrong REV32 operand")
-        return c.Concat(*(word.reversed for word in value.chop(32)))
+    def __init__(self, width):
+        self.width = width
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong byte-reversal operand")
+        return c.Concat(*(word.reversed for word in value.chop(self.width)))
 
 
-irop.operations.setdefault("Iop_Reverse8sIn32_x4", Reverse8sIn32())
+for width in (16, 32, 64):
+    irop.operations.setdefault(f"Iop_Reverse8sIn{width}_x{128//width}", ReverseBytes(width))
 
 
 class UnsignedLaneShift:
@@ -45,9 +50,9 @@ class UnsignedLaneShift:
         result = []
         for word, count in zip(value.chop(self.width), shifts.chop(self.width)):
             count = c.simplify(count[7:0])
-            require(count.concrete, "expected static USHL count")
-            delta = (count.concrete_value ^ 128) - 128
-            result.append(word << delta if delta >= 0 else c.LShR(word, -delta))
+            left = count.zero_extend(self.width - 8)
+            right = (-count).zero_extend(self.width - 8)
+            result.append(c.If(count[7:7] == 0, word << left, c.LShR(word, right)))
         return c.Concat(*result)
 
 
@@ -73,3 +78,15 @@ class NarrowUnsigned:
 for width in (16, 32, 64):
     name = f"Iop_NarrowUn{width}to{width // 2}x{128 // width}"
     irop.operations.setdefault(name, NarrowUnsigned(width))
+
+
+class SwapHalfwords:
+    """REV32 .8H exchanges the two halfwords in each 32-bit group."""
+    _float = False
+
+    def calculate(self, value):
+        require(value.size() == 128, "wrong halfword reversal width")
+        return c.Concat(*(c.Concat(word[15:0], word[31:16]) for word in value.chop(32)))
+
+
+irop.operations.setdefault("Iop_Reverse16sIn32_x4", SwapHalfwords())

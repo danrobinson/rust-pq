@@ -151,13 +151,19 @@ def main():
     parser.add_argument("--toolchain", default="nightly-2026-09-17")
     args = parser.parse_args()
     facade = runpy.run_path(str(ROOT / "scripts/check-platform-facade.py"))
-    facade["run"](["lake", "build", "Parallel.PoolGuard"], ROOT / "lean-hw")
+    facade["run"](["lake", "build", "Parallel.PoolGuard", "Parallel.PoolBusyProjection"], ROOT / "lean-hw")
+    facade["audit_theorems"]("Parallel.PoolBusyProjection", ["ParallelPool.Borrow."+n for n in
+        ("FlagTrace.project", "DispatchWalk.localGuard", "DispatchRun.histories", "DispatchRun.ownership")])
+    facade["audit_theorems"]("Parallel.PoolBusyMachine", ["ParallelPool.Borrow.BusyMachine."+n for n in
+        ("exclusive", "held", "next_claim", "synchronizes")])
     facade["audit_theorems"]("Parallel.PoolBorrow", [
         "ParallelPool.Borrow.busy_predecessor", "ParallelPool.Borrow.park_recheck",
         "ParallelPool.Borrow.spurious_recheck",
         "ParallelPool.Borrow.coherent_slot_source", "ParallelPool.Borrow.coherent_counter_source",
         "ParallelPool.Borrow.terminal_counter_source", "ParallelPool.Borrow.guard_panic_iff",
         "ParallelPool.Borrow.joined", "ParallelPool.Borrow.borrow_lifetime", "ParallelPool.Borrow.nonempty_reuse",
+        "ParallelPool.Borrow.release_later_claim", "ParallelPool.Borrow.no_nested_claim",
+        "ParallelPool.Borrow.guard_thread_separation",
         "ParallelPool.Borrow.reuse", "ParallelPool.Borrow.job_cell_race_free",
     ])
     with tempfile.TemporaryDirectory() as temp:

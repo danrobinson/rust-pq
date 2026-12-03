@@ -1,0 +1,684 @@
+open CacheopsRust.cache.parallelSign
+open slhdsa (PN SeedOk bytes paramsS adrsS spec_imp_exists)
+open ParallelWorkerInterleave Aeneas.Data.Coinductive
+
+variable {N : Usize}
+
+def counterRef : CounterRef (CachePoolHeap N) where
+  read h := slhdsa.RawFors.word .Usize h.counter
+  write n h := {h with counter := n.val}
+
+def heapCell (i : Nat) : ParallelWorkerCells.Ref (CachePoolHeap N) (Array U8 N) where
+  read h := h.cells i
+  write v h := {h with cells := fun k => if k = i then some v else h.cells k}
+
+abbrev HeapTable (N : Usize) := alloc.vec.Vec (ParallelWorkerCells.Ref (CachePoolHeap N) (Array U8 N))
+
+/-- Capture the two vectors of cells as contiguous, disjoint regions of
+    the shared heap. Each index is assigned its own reference. -/
+def slotTable (offset count : Nat) (room : count≤Usize.max) : HeapTable N :=
+  alloc.vec.Vec.from ((List.range count).map fun i => heapCell (offset+i)) (by simpa using room)
+
+theorem slotTable_get (offset count : Nat) (room : count≤Usize.max) (i : Nat) (inside : i<count) :
+    (slotTable (N:=N) offset count room).val[i]?=some (heapCell (offset+i)) := by
+  have live : i<(List.range count).length := by simpa using inside
+  simp [slotTable,alloc.vec.Vec.from_val,List.getElem?_eq_getElem live]
+
+def jobQueue {J K : Type} (convert : J → K) (rows : List (U64 × J)) (room : rows.length≤Usize.max) :
+    alloc.vec.Vec K := alloc.vec.Vec.from (rows.map fun row => convert row.2) (by simpa using room)
+
+structure Captures {J K : Type} (convert : J → K) (sorted : List (U64 × J)) (xmss fors : Usize) (N : Usize) where
+  jobs : alloc.vec.Vec K
+  paths : HeapTable N
+  trees : HeapTable N
+  queue : jobs.val=sorted.map (fun row => convert row.2)
+  pathAt : ∀ i<xmss.val, paths.val[i]?=some (heapCell i)
+  treeAt : ∀ i<fors.val, trees.val[i]?=some (heapCell (xmss.val+i))
+
+def captureSorted {J K : Type} (convert : J → K) (weighted : alloc.vec.Vec (U64 × J)) (sorted : List (U64 × J))
+    (perm : sorted.Perm weighted.val) (xmss fors : Usize) : Captures convert sorted xmss fors N where
+  jobs := jobQueue convert sorted (by rw [perm.length_eq]; change weighted.length≤Usize.max; simp)
+  paths := slotTable 0 xmss.val (by scalar_tac)
+  trees := slotTable xmss.val fors.val (by scalar_tac)
+  queue := by simp [jobQueue,alloc.vec.Vec.from_val]
+  pathAt i live := by simpa using slotTable_get (N:=N) 0 xmss.val (by scalar_tac) i live
+  treeAt i live := slotTable_get xmss.val fors.val (by scalar_tac) i live
+
+def callback (jobs : alloc.vec.Vec Job) (layers : Layers) (sk : Array U8 N) (seed : hash.Seed N)
+    (xmss : HeapTable N) (a : address.Adrs) (cells : HeapTable N) (stride : Usize) (p : params.Params) :=
+  program.fill_worker concurrentFillOps counterRef jobs layers sk seed xmss a cells stride p
+
+theorem claim_counter (h : CachePoolHeap N) (room : h.counter+1 < 2^System.Platform.numBits) :
+    (counterRef.read h).val = h.counter ∧
+    counterRef.write ((counterRef.read h).wrapping_add 1#usize) h = {h with counter := h.counter+1} := by
+  have read : (counterRef.read h).val = h.counter := slhdsa.RawFors.word_eq _ (by
+    change h.counter < 2^System.Platform.numBits; omega)
+  refine ⟨read,?_⟩
+  have value : ((counterRef.read h).wrapping_add 1#usize).val = h.counter+1 := by
+    change (UScalar.wrapping_add (counterRef.read h) 1#usize).val = _
+    simp only [UScalar.wrapping_add_val_eq,read]
+    exact Nat.mod_eq_of_lt (by simpa [UScalar.size_def] using room)
+  change CachePoolHeap.mk _ _ = _
+  rw [value]
+
+theorem fors_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (sk : Array U8 N) (seed : hash.Seed N)
+    (xmss : HeapTable N) (a : address.Adrs) (cells : HeapTable N) (stride : Usize) (p : params.Params)
+    (pn : PN (toSlhParams p) N) (hs : SeedOk (toSlhSeed seed))
+    (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (index height : U32) (slot : Usize) (offset : Nat)
+    (range : (index.val+1)*2^height.val < 2^32)
+    (job : jobs.val[h.counter]? = some (.ForsNode height index slot))
+    (target : cells.val[slot.val]? = some (heapCell (offset+slot.val)))
+    (empty : h.cells (offset+slot.val) = none) :
+    let threads := left ++ callback jobs layers sk seed xmss a cells stride p :: right
+    ∃ v, bytes v.val = Spec.forsNode (paramsS (toSlhParams p)) (bytes sk.val) index.val height.val
+       (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a)) ∧
+      Steps h threads ⟨h.counter+1, fun i => if i = offset+slot.val then some v else h.cells i⟩ threads := by
+  intro threads
+  obtain ⟨v,node,value⟩ := spec_imp_exists
+    (slhdsa.fors_node_spec _ pn sk index height _ hs (toSlhAdrs a) range)
+  obtain ⟨read,claim⟩ := claim_counter h room
+  have steps := fors_node_two_steps counterRef jobs layers sk seed xmss a cells stride p h left right
+    index height slot _ v (read ▸ job) target node
+  exact ⟨v,value,by simpa [threads,callback,claim,heapCell,empty] using steps⟩
+
+def putChecked {H : Type} (cell : ParallelWorkerCells.Ref H (Array U8 N)) (message : Str)
+    (v : Array U8 N) : Program H Unit := do
+  let r ← ParallelWorkerInterleave.set cell v
+  let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r message)
+  pure ()
+
+private theorem lift_then {H A B : Type} (m : Result A) (f : A → Result B) :
+    (liftM (Aeneas.Std.bind m f) : Program H B) = (liftM m >>= fun x => liftM (f x)) :=
+  ParallelWorkerInterleave.lift_bind m f
+
+theorem small_heap_node (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit height : U32) (base : Usize) (cells : HeapTable N) (offset : Nat)
+    (live : t.val<p.k.val) (below : height.val<p.a.val) (row : base.val=t.val*(p.a.val+1))
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (target : cells.val[base.val+1+height.val]? = some (heapCell (offset+(base.val+1+height.val)))) :
+    ∃ v, bytes v.val = (ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+           (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a)))[base.val+1+height.val]! ∧
+      fill_worker_loop0_loop0_action concurrentFillOps sk seed a cells p.a t digit base height =
+        putChecked (heapCell (offset+(base.val+1+height.val))) (toStr "unique FORS small slot") v := by
+  obtain ⟨⟨slot,v⟩,calcNode,pos,value⟩ := spec_imp_exists
+    (small_node_write p pn md sk seed hs a t digit height base live below row selected)
+  refine ⟨v,by simpa [pos] using value,?_⟩
+  have factor : fill_worker_loop0_loop0_action concurrentFillOps sk seed a cells p.a t digit base height = (do
+      let w ← (liftM (smallNode p sk seed a t digit height base) : Program (CachePoolHeap N) _)
+      let cell ← liftM (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice _) cells w.1)
+      putChecked cell (toStr "unique FORS small slot") w.2) := by
+    simp only [smallNode,lift_then]
+    simp [fill_worker_loop0_loop0_action,putChecked,concurrentFillOps,
+      Bind.bind,WorkerRanges.reassoc,itree_ret_bind]
+  rw [factor,calcNode]
+  simp [pos,alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq,target,Bind.bind,itree_ret_bind]
+
+theorem collect_actions {H T V B : Type} (one : T → Program H Unit) (put : V → Program H Unit)
+    (view : V → B) (wanted : T → B) (xs : List T)
+    (each : ∀ i ∈ xs, ∃ v, view v = wanted i ∧ one i = put v) :
+    ∃ vs, vs.map view = xs.map wanted ∧ WorkerRanges.actions one () xs = WorkerRanges.actions put () vs := by
+  induction xs with
+  | nil => exact ⟨[],rfl,rfl⟩
+  | cons x xs ih =>
+    obtain ⟨v,value,run⟩ := each x (by simp)
+    obtain ⟨vs,values,rest⟩ := ih (fun i inside => each i (List.mem_cons_of_mem _ inside))
+    exact ⟨v::vs,by simp [value,values],by simp [WorkerRanges.actions,run,rest]⟩
+
+abbrev Writes (N : Usize) := List (Nat × Array U8 N)
+
+def heapPut (offset : Nat) (message : Str) (w : Nat × Array U8 N) :=
+  putChecked (heapCell (offset+w.1)) message w.2
+
+theorem small_heap_range (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit stop : U32) (base : Usize) (cells : HeapTable N) (offset : Nat)
+    (live : t.val<p.k.val) (limit : stop.val≤p.a.val) (row : base.val=t.val*(p.a.val+1))
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (target : ∀ j < stop.val, cells.val[base.val+1+j]? = some (heapCell (offset+(base.val+1+j)))) :
+    let rows := ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a))
+    ∃ ws : Writes N, ws.map (fun w => (w.1,bytes w.2.val)) =
+      (List.range stop.val).map (fun j => (base.val+1+j,rows[base.val+1+j]!)) ∧
+      program.fill_worker_loop0_loop0 concurrentFillOps ⟨0#u32,stop⟩ sk seed a cells p.a t digit base =
+        WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws := by
+  intro rows
+  obtain ⟨heights,order,run⟩ := fill_worker_loop0_loop0_sequence sk seed a cells p.a t digit base ⟨0#u32,stop⟩
+  have indices : heights.map UScalar.val = List.range stop.val := by simpa [List.range'_eq_map_range] using order
+  let wanted := fun j : Nat => (base.val+1+j,rows[base.val+1+j]!)
+  have each (height : U32) (inside : height ∈ heights) := by
+    have member := List.mem_map_of_mem (f := UScalar.val) inside
+    rw [indices] at member
+    have below := List.mem_range.mp member
+    exact small_heap_node p pn md sk seed hs a t digit height base cells offset live (below.trans_le limit)
+      row selected (target _ below)
+  obtain ⟨ws,values,actions⟩ := collect_actions
+    (fill_worker_loop0_loop0_action concurrentFillOps sk seed a cells p.a t digit base)
+    (heapPut offset (toStr "unique FORS small slot")) (fun w => (w.1,bytes w.2.val))
+    (wanted ∘ UScalar.val) heights (by
+      intro height inside
+      obtain ⟨v,value,step⟩ := each height inside
+      exact ⟨(base.val+1+height.val,v),Prod.ext rfl value,step⟩)
+  exact ⟨ws,by rw [values,←List.map_map,indices], run.trans actions⟩
+
+theorem small_job_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit stop : U32) (stride : Usize) (offset : Nat)
+    (live : t.val<p.k.val) (limit : stop.val≤p.a.val) (stepSize : stride.val=p.a.val+1)
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsSmall t digit stop))
+    (target : ∀ j ≤ stop.val, cells.val[t.val*(p.a.val+1)+j]? =
+      some (heapCell (offset+(t.val*(p.a.val+1)+j)))) :
+    let worker := callback jobs layers sk seed xmss a cells stride p
+    let b := t.val*(p.a.val+1)
+    let rows := ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a))
+    ∃ first ws, ((first::ws) : Writes N).map (fun w => (w.1,bytes w.2.val)) =
+        (List.range' b (stop.val+1)).map (fun i => (i,rows[i]!)) ∧
+      Step h (left ++ worker :: right) {h with counter := h.counter+1}
+        (left ++ (do heapPut offset (toStr "unique FORS sk slot") first
+                     WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws
+                     worker) :: right) := by
+  intro worker b rows
+  obtain ⟨⟨base,v⟩,secret,pos,value⟩ := spec_imp_exists
+    (small_secret_write p pn md sk seed hs a t digit stride live stepSize selected)
+  have firstCell := target 0 (Nat.zero_le _)
+  simp only [Nat.add_zero,←pos] at firstCell
+  obtain ⟨ws,values,tail⟩ := small_heap_range p pn md sk seed hs a t digit stop base cells offset
+    live limit pos selected (by
+      intro j below
+      simpa only [pos,Nat.add_assoc,Nat.add_comm 1 j] using target (1+j) (by omega))
+  refine ⟨(base.val,v),ws,?_,?_⟩
+  · rw [List.range'_succ,List.map_cons,List.map_cons,values]
+    simp [value,pos,b,rows,List.range'_eq_map_range,List.map_map,Function.comp_def]
+  · obtain ⟨read,claim⟩ := claim_counter h room
+    rw [←claim,←tail]
+    unfold worker callback program.fill_worker program.fill_worker_loop0
+    change Step _ (_ ++ runLoop _ _ :: _) _ _
+    rw [runLoop_unfold]
+    simp only [program.fill_worker_loop0.body,bind_assoc]
+    apply schedule_fetch_result
+    have lookup : (alloc.vec.Vec.deref jobs)[counterRef.read h]? = some (.ForsSmall t digit stop) := by
+      rw [Slice.getElem?_Usize_eq,alloc.vec.Vec.deref,Slice.from_val,read]
+      exact job
+    have liftedSecret := congrArg (fun m : Result (Usize × Array U8 N) => (liftM m : Program (CachePoolHeap N) _)) secret
+    simp only [smallSecret,lift_then] at liftedSecret
+    have before (k : Usize × Array U8 N → Program (CachePoolHeap N) Unit) :=
+      congrArg (fun m : Program (CachePoolHeap N) (Usize × Array U8 N) => m >>= k) liftedSecret
+    specialize before (fun w => do
+      let cell ← liftM (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice _) cells w.1)
+      putChecked cell (toStr "unique FORS sk slot") w.2
+      program.fill_worker_loop0_loop0 concurrentFillOps ⟨0#u32,stop⟩ sk seed a cells p.a t digit w.1
+      worker)
+    simp only [Bind.bind,WorkerRanges.reassoc,lifted_ok,itree_ret_bind] at before
+    simpa [core.slice.Slice.get,core.slice.index.SliceIndexUsizeSlice,lookup,putChecked,heapPut,worker,
+      callback,program.fill_worker,program.fill_worker_loop0,program.fill_worker_loop0.body,
+      alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq,firstCell,concurrentFillOps,
+      Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using before
+
+unseal Result in
+theorem split_bind {A B : Type} {m : Result A} {f : A → Result B} {y : B}
+    (ran : Aeneas.Std.bind m f = ok y) : ∃ x, m = ok x ∧ f x = ok y := by
+  cases m with
+  | ret x => exact ⟨x,rfl,by simpa only [bind_ok] using ran⟩
+  | div =>
+    change ITree.bind ITree.div f = ITree.ret y at ran
+    exact False.elim (not_ret_div (ran.symm.trans (itree_div_bind (E := RustEffect) f)))
+  | vis op k =>
+    change ITree.bind (ITree.vis op k) f = ITree.ret y at ran
+    exact False.elim (not_vis_ret (ran.symm.trans (itree_vis_bind (E := RustEffect) op k f)))
+
+theorem xmss_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (sk : Array U8 N) (seed : hash.Seed N)
+    (xmss : HeapTable N) (a : address.Adrs) (cells : HeapTable N) (stride : Usize) (p : params.Params)
+    (pn : PN (toSlhParams p) N) (hs : SeedOk (toSlhSeed seed))
+    (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (tree : U64) (leaf : U32) (leafBound : leaf.val < 2^p.hp.val)
+    (layer slot : Usize) (height : U32) (inside : layer.val < p.d.val) (below : height.val < p.hp.val)
+    (place : slot.val = layer.val*p.hp.val+height.val) (table : LayerTable p.hp.val tree.val leaf.val p.d.val layers)
+    (job : jobs.val[h.counter]? = some (.Xmss layer height slot))
+    (target : xmss.val[slot.val]? = some (heapCell slot.val)) (empty : h.cells slot.val = none) :
+    let threads := left ++ callback jobs layers sk seed xmss a cells stride p :: right
+    ∃ v, bytes v.val = ParallelCached.xmssValue (paramsS (toSlhParams p)) (bytes sk.val)
+       (bytes seed.pk_seed.val) tree.val leaf.val slot.val ∧
+      Steps h threads ⟨h.counter+1, fun i => if i = slot.val then some v else h.cells i⟩ threads := by
+  intro threads
+  obtain ⟨⟨dest,v⟩,computed,pos,value⟩ := spec_imp_exists
+    (xmss_table_ticket_fips (.sha2 seed) hs p pn sk tree leaf leafBound layer inside height below slot place layers table)
+  subst dest
+  unfold xmssTicket at computed
+  obtain ⟨⟨addr,index⟩,get,rest⟩ := split_bind computed
+  obtain ⟨hi,shift,next⟩ := split_bind rest
+  simp only [lift,bind_ok] at next
+  obtain ⟨node,ran,result⟩ := split_bind next
+  have eq : node = v := by simpa using result
+  subst node
+  have row : layers.val[layer.val]? = some (addr,index) := by
+    simp [alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq] at get
+    split at get <;> simp_all
+  obtain ⟨read,claim⟩ := claim_counter h room
+  have steps := xmss_two_steps counterRef jobs layers sk seed xmss a cells stride p h left right
+    addr index height hi layer slot _ v (read ▸ job) target row shift ran
+  exact ⟨v,value,by simpa [threads,callback,claim,heapCell,empty] using steps⟩
+
+def putAll (offset : Nat) : Writes N → CachePoolHeap N → CachePoolHeap N
+  | [], h => h
+  | (slot,v)::ws, h => putAll offset ws ((heapCell (offset+slot)).write v h)
+
+private theorem put_step (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (offset : Nat) (msg : Str) (w : Nat × Array U8 N) (worker : Program (CachePoolHeap N) Unit)
+    (empty : h.cells (offset+w.1) = none) :
+    Step h (left ++ (heapPut offset msg w >>= fun _ => worker) :: right)
+      ((heapCell (offset+w.1)).write w.2 h) (left ++ worker :: right) := by
+  have step := scheduled_set (heapCell (offset+w.1)) w.2 msg worker h left right
+  simpa [heapPut,putChecked,heapCell,empty,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using step
+
+private theorem publish_all (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (offset : Nat) (msg : Str) (ws : Writes N) (worker : Program (CachePoolHeap N) Unit)
+    (unique : (ws.map Prod.fst).Nodup) (empty : ∀ w ∈ ws, h.cells (offset+w.1) = none) :
+    Steps h (left ++ (WorkerRanges.actions (heapPut offset msg) () ws >>= fun _ => worker) :: right)
+      (putAll offset ws h) (left ++ worker :: right) := by
+  induction ws generalizing h with
+  | nil =>
+    simpa [Steps,WorkerRanges.actions,putAll,Bind.bind,itree_ret_bind] using
+      (Relation.ReflTransGen.refl : Steps h (left ++ worker :: right) h (left ++ worker :: right))
+  | cons w ws ih =>
+    rcases w with ⟨slot,v⟩
+    let w := (slot,v)
+    simp only [List.map_cons,List.nodup_cons] at unique
+    have put := put_step h left right offset msg w
+      (WorkerRanges.actions (heapPut offset msg) () ws >>= fun _ => worker) (empty w (by simp [w]))
+    have rest := ih ((heapCell (offset+w.1)).write w.2 h) unique.2 (by
+      intro x inside
+      have different : x.1 ≠ w.1 := by
+        intro eq
+        apply unique.1
+        simpa [eq,w] using List.mem_map_of_mem (f := Prod.fst) inside
+      simpa [heapCell,different] using empty x (List.mem_cons_of_mem _ inside))
+    simpa [Steps,WorkerRanges.actions,putAll,w,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using put.single.trans rest
+
+theorem small_heap_fips (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit stop : U32) (stride : Usize) (offset : Nat)
+    (live : t.val<p.k.val) (limit : stop.val≤p.a.val) (stepSize : stride.val=p.a.val+1)
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (h : CachePoolHeap N) (left right : List (Program (CachePoolHeap N) Unit))
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsSmall t digit stop))
+    (target : ∀ j ≤ stop.val, cells.val[t.val*(p.a.val+1)+j]? =
+      some (heapCell (offset+(t.val*(p.a.val+1)+j))))
+    (empty : ∀ j ≤ stop.val, h.cells (offset+(t.val*(p.a.val+1)+j)) = none) :
+    let worker := callback jobs layers sk seed xmss a cells stride p
+    let b := t.val*(p.a.val+1)
+    let rows := ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a))
+    ∃ writes : Writes N, writes.map (fun w => (w.1,bytes w.2.val)) =
+        (List.range' b (stop.val+1)).map (fun i => (i,rows[i]!)) ∧
+      Steps h (left ++ worker :: right) (putAll offset writes {h with counter := h.counter+1})
+        (left ++ worker :: right) := by
+  intro worker b rows
+  obtain ⟨first,ws,values,claim⟩ := small_job_heap_fips jobs layers xmss cells p pn md sk seed hs a
+    t digit stop stride offset live limit stepSize selected h left right room job target
+  let claimed := {h with counter := h.counter+1}
+  have slots := congrArg (List.map Prod.fst) values
+  change ((first::ws).map (fun (w : Nat × Array U8 N) => (w.1,bytes w.2.val))).map Prod.fst =
+    ((List.range' b (stop.val+1)).map (fun i => (i,rows[i]!))).map Prod.fst at slots
+  simp only [List.map_map,Function.comp_def,List.map_id_fun] at slots
+  have indices : (first::ws).map Prod.fst = List.range' b (stop.val+1) := by simpa using slots
+  have unique : ((first::ws).map Prod.fst).Nodup := by rw [indices]; exact List.nodup_range' 1
+  simp only [List.map_cons,List.nodup_cons] at unique
+  have fresh (w : Nat × Array U8 N) (mem : w ∈ first::ws) : claimed.cells (offset+w.1) = none := by
+    have member := List.mem_map_of_mem (f := Prod.fst) mem
+    rw [indices,List.mem_range'_1] at member
+    have index : b + (w.1-b) = w.1 := by omega
+    change h.cells (offset+w.1) = none
+    rw [←index]
+    exact empty _ (by omega)
+  have firstPut := put_step claimed left right offset (toStr "unique FORS sk slot") first
+    (WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws >>= fun _ => worker)
+    (fresh first (by simp))
+  have rest := publish_all ((heapCell (offset+first.1)).write first.2 claimed) left right offset
+    (toStr "unique FORS small slot") ws worker unique.2 (by
+      intro x inside
+      have different : x.1 ≠ first.1 := fun eq => unique.1 (eq ▸ List.mem_map_of_mem (f := Prod.fst) inside)
+      simpa [heapCell,different] using fresh x (List.mem_cons_of_mem _ inside))
+  refine ⟨first::ws,values,?_⟩
+  exact (Steps.follow claim.single firstPut).trans rest
+
+/-- The slot index is absolute in the signing heap. Every pending store
+    remains an individual scheduler instruction before the next claim. -/
+def pending (worker : CachePoolHeap.Replay.Worker N) : Writes N → CachePoolHeap.Replay.Worker N
+  | [] => worker
+  | (i,v)::tail => do
+    putChecked (heapCell i) (toStr "unique FORS slot") v
+    pending worker tail
+
+abbrev ClaimMatches (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N) :=
+  ∀ h : CachePoolHeap N, h.counter < Usize.max →
+    Step h [worker] {h with counter := h.counter+1}
+      [CachePoolHeap.Replay.codeFor (pending worker) (CachePoolHeap.Replay.nextFrame jobs h [])]
+
+theorem instructions_from_claim (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N)
+    (claim : ClaimMatches jobs worker) : CachePoolHeap.Replay.EachInstruction jobs (pending worker) := by
+  intro h ws room
+  cases ws with
+  | nil => exact claim h room
+  | cons w rest =>
+    rcases w with ⟨i,v⟩
+    have set := scheduled_set (heapCell i) v (toStr "unique FORS slot") (pending worker rest) h [] []
+    cases occupied : h.cells i <;>
+      simpa [CachePoolHeap.Replay.nextHeap,CachePoolHeap.Replay.nextFrame,CachePoolHeap.Replay.codeFor,pending,
+        putChecked,heapCell,occupied,liftResult,Result.fail,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using set
+
+theorem joined_from_claim (jobs : TypedPlan N) (worker : CachePoolHeap.Replay.Worker N)
+    (claim : ClaimMatches jobs worker) (count : Nat) (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (capacity : jobs.length+count<Usize.max) (h : CachePoolHeap N) (out : List (CachePoolHeap.Replay.Worker N))
+    (normal : ∀ t∈out, t=pure ()) (ran : Steps CachePoolHeap.start (List.replicate count worker) h out) :
+    Steps CachePoolHeap.start (List.replicate count (CachePoolHeap.callback jobs)) h out := by
+  exact CachePoolHeap.Replay.normal_return jobs _ (instructions_from_claim jobs worker claim)
+    count owns capacity h out normal ran
+
+theorem ClaimMatches.fair_return {jobs : TypedPlan N} {worker : CachePoolHeap.Replay.Worker N}
+    (claim : ClaimMatches jobs worker) (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit : Nat)
+    (owns : (jobs.flatten.map Prod.fst).Nodup)
+    (capacity : jobs.length+slhdsa.ParallelKeygenHost.participants pool limit<Usize.max)
+    (trace : Nat → CachePoolHeap.Configuration N)
+    (starts : trace 0=(CachePoolHeap.start,List.replicate (slhdsa.ParallelKeygenHost.participants pool limit) worker))
+    (fair : CachePoolHeap.FairCallbacks trace) :
+    ∃ t, ParallelWorkerPool.Returned pool limit worker CachePoolHeap.start (trace t).1 ∧
+      (trace t).2=List.replicate (slhdsa.ParallelKeygenHost.participants pool limit) (pure ()) ∧ ∀ u≥t, trace u=trace t :=
+  CachePoolHeap.Replay.fair_return jobs _ (instructions_from_claim jobs worker claim) pool limit owns capacity trace starts fair
+
+def offsetWrites (offset : Nat) (ws : Writes N) : Writes N := ws.map fun w => (offset+w.1,w.2)
+
+theorem message_irrelevant {H : Type} (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (a b : Str) (v : Array U8 N) : putChecked cell a v = putChecked cell b v := by
+  rfl
+
+theorem pending_actions (offset : Nat) (msg : Str) (ws tail : Writes N) (worker : CachePoolHeap.Replay.Worker N) :
+    (WorkerRanges.actions (heapPut offset msg) () ws >>= fun _ => pending worker tail) =
+      pending worker (offsetWrites offset ws ++ tail) := by
+  induction ws with
+  | nil => simp [WorkerRanges.actions,offsetWrites,Bind.bind,itree_ret_bind]
+  | cons w ws ih =>
+    rcases w with ⟨slot,v⟩
+    simp only [WorkerRanges.actions,offsetWrites,List.map_cons,List.cons_append,pending,bind_assoc,ih]
+    rw [heapPut,message_irrelevant _ msg (toStr "unique FORS slot")]
+
+theorem writes_from_bytes (xs ys : Writes N)
+    (same : xs.map (fun w => (w.1,bytes w.2.val)) = ys.map (fun w => (w.1,bytes w.2.val))) : xs=ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp_all
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at same
+    | cons y ys =>
+      simp only [List.map_cons,List.cons.injEq,Prod.mk.injEq] at same
+      have value := Aeneas.Std.Array.ext x.2 y.2 ((slhdsa.bytes_inj _ _).mp same.1.2)
+      rw [Prod.ext same.1.1 value,ih ys same.2]
+
+theorem small_claim_ticket (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (t digit stop : U32) (stride : Usize) (offset : Nat)
+    (live : t.val<p.k.val) (limit : stop.val≤p.a.val) (stepSize : stride.val=p.a.val+1)
+    (selected : digit.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (h : CachePoolHeap N) (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsSmall t digit stop))
+    (target : ∀ j ≤ stop.val, cells.val[t.val*(p.a.val+1)+j]? =
+      some (heapCell (offset+(t.val*(p.a.val+1)+j)))) :
+    let worker := callback jobs layers sk seed xmss a cells stride p
+    ∃ ws, sha2Plan.ticket p layers sk seed a stride offset (.ForsSmall t digit stop) = ok ws ∧
+      Step h [worker] {h with counter := h.counter+1} [pending worker ws] := by
+  intro worker
+  obtain ⟨first,ws,values,step⟩ := small_job_heap_fips jobs layers xmss cells p pn md sk seed hs a t digit stop
+    stride offset live limit stepSize selected h [] [] room job target
+  obtain ⟨typed,trace,typedValues⟩ := spec_imp_exists
+    (small_trace_fips p pn md sk seed hs a t digit stop stride live limit stepSize selected)
+  change typed.map (fun w => (w.1.val,bytes w.2.val)) = _ at typedValues
+  let raw := typed.map (fun w => (w.1.val,w.2))
+  have same : first::ws = raw := by
+    apply writes_from_bytes
+    rw [values]
+    simpa [raw,List.map_map,storeBytes,Function.comp_def,List.range'_eq_map_range,Nat.add_assoc] using typedValues.symm
+  refine ⟨offsetWrites offset (first::ws),?_,?_⟩
+  · rw [same]
+    simp [sha2Plan.ticket,trace,offsetWrites,raw,List.map_map,Function.comp_def]
+  · have tail := pending_actions offset (toStr "unique FORS small slot") ws [] worker
+    simp only [pending,List.append_nil] at tail
+    simp only [List.nil_append] at step
+    change Step _ [_] _ [(heapPut offset (toStr "unique FORS sk slot") first >>= fun _ =>
+      WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) () ws >>= fun _ => worker)] at step
+    rw [tail] at step
+    simpa [offsetWrites,pending,heapPut,message_irrelevant _ (toStr "unique FORS sk slot") (toStr "unique FORS slot")] using step
+
+def sourceJob : sha2Plan.Job → Job
+  | .Xmss l h s => .Xmss l h s
+  | .ForsNode h i s => .ForsNode h i s
+  | .ForsSmall t d c => .ForsSmall t d c
+
+theorem queue_claims (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (stride : Usize) (active cut : Nat) (digits : Slice U32)
+    (limit : cut≤p.a.val) (strideEq : stride.val=p.a.val+1) (count : digits.length=p.k.val)
+    (decoded : ∀ i<digits.length, digits.val[i]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[i]!)
+    (xt : ∀ i<active*p.hp.val, xmss.val[i]?=some (heapCell i))
+    (ft : ∀ i<p.k.val*(p.a.val+1), cells.val[i]?=some (heapCell (active*p.hp.val+i)))
+    (sorted : List (U64 × sha2Plan.Job)) (physical : TypedPlan N)
+    (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
+    (eligible : ∀ row∈sorted, sha2Plan.Eligible p.hp.val active p.a.val cut digits (sha2Plan.view row))
+    (ready : sha2Plan.traces (sha2Plan.ticket p layers sk seed a stride (active*p.hp.val)) sorted = ok physical) :
+    ClaimMatches physical (callback jobs layers sk seed xmss a cells stride p) := by
+  intro h capacity
+  let base := active*p.hp.val
+  have room : h.counter+1 < 2^System.Platform.numBits := by
+    rw [Usize.max,Usize.numBits] at capacity
+    change h.counter < 2^System.Platform.numBits-1 at capacity
+    omega
+  obtain ⟨read,claim⟩ := claim_counter h room
+  cases current : sorted[h.counter]? with
+  | none =>
+    have outside := List.getElem?_eq_none_iff.mp current
+    have len := sha2Plan.traces_length _ _ _ ready
+    have missing : physical[h.counter]?=none := List.getElem?_eq_none (len ▸ outside)
+    have step := scheduled_exhaustion counterRef jobs layers sk seed xmss a cells stride p h [] []
+      (by simpa [read,queue] using outside)
+    simpa [CachePoolHeap.Replay.nextFrame,CachePoolHeap.Replay.codeFor,missing,claim,callback] using step
+  | some row =>
+    obtain ⟨w,job⟩ := row
+    have valid := eligible _ (List.mem_of_getElem? current)
+    have actual : jobs.val[h.counter]?=some (sourceJob job) := by
+      simp [queue,List.getElem?_map,current]
+    obtain ⟨ws,atSlot,computed⟩ := sha2Plan.traces_lookup _ _ _ ready _ _ current
+    simp only [CachePoolHeap.Replay.nextFrame,atSlot,CachePoolHeap.Replay.codeFor]
+    cases job with
+    | ForsSmall t d c =>
+      obtain ⟨live,select,cutEq⟩ := valid
+      have tk : t.val<p.k.val := count ▸ live
+      obtain ⟨other,ticket,step⟩ := small_claim_ticket jobs layers xmss cells p pn md sk seed hs a t d c
+        stride base tk (cutEq ▸ limit) strideEq (select.trans (decoded _ live)) h room actual (by
+          intro j below
+          apply ft
+          calc
+            _ < (t.val+1)*(p.a.val+1) := by rw [Nat.add_mul,Nat.one_mul]; omega
+            _ ≤ _ := Nat.mul_le_mul_right _ tk)
+      rw [computed] at ticket
+      have eq : ws=other := by simpa using ticket
+      exact eq ▸ step
+    | ForsNode height index slot =>
+      obtain ⟨t,live,_,below,_,place⟩ := valid
+      have target := ft slot.val (calc
+        _ = t*(p.a.val+1)+1+height.val := place
+        _ < (t+1)*(p.a.val+1) := by rw [Nat.add_mul,Nat.one_mul]; omega
+        _ ≤ _ := Nat.mul_le_mul_right _ (count ▸ live))
+      unfold sha2Plan.ticket at computed
+      obtain ⟨v,node,rest⟩ := split_bind computed
+      have eq : [(base+slot.val,v)] = ws := by simpa using rest
+      subst ws
+      have step := scheduled_fors_node counterRef jobs layers sk seed xmss a cells stride p h [] []
+        index height slot _ v (read ▸ actual) target node
+      simpa [pending,putChecked,callback,claim,Bind.bind,WorkerRanges.reassoc,itree_ret_bind] using step
+    | Xmss layer height slot =>
+      obtain ⟨live,below,place⟩ := valid
+      have target := xt slot.val (calc
+        _ = layer.val*p.hp.val+height.val := place
+        _ < (layer.val+1)*p.hp.val := by rw [Nat.add_mul,Nat.one_mul]; omega
+        _ ≤ _ := Nat.mul_le_mul_right _ live)
+      unfold sha2Plan.ticket at computed
+      obtain ⟨⟨dest,v⟩,ticket,rest⟩ := split_bind computed
+      have eq : [(dest.val,v)] = ws := by simpa using rest
+      subst ws
+      unfold xmssTicket at ticket
+      obtain ⟨⟨addr,index⟩,get,next⟩ := split_bind ticket
+      obtain ⟨hi,shift,next⟩ := split_bind next
+      simp only [lift,bind_ok] at next
+      obtain ⟨node,ran,result⟩ := split_bind next
+      have eq : (slot,node)=(dest,v) := by simpa using result
+      cases eq
+      have row : layers.val[layer.val]? = some (addr,index) := by
+        simp [alloc.vec.Vec.index_usize,alloc.vec.Vec.getElem?_Nat_eq] at get
+        split at get <;> simp_all
+      have step := scheduled_xmss counterRef jobs layers sk seed xmss a cells stride p h [] []
+        addr index height hi layer slot _ v (read ▸ actual) target row shift ran
+      simpa [pending,putChecked,callback,claim,Bind.bind,WorkerRanges.reassoc,itree_ret_bind,
+        core.result.Result.expect] using step
+
+theorem queue_return (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : HeapTable N)
+    (p : params.Params) (pn : PN (toSlhParams p) N) (md : Slice U8)
+    (sk : Array U8 N) (seed : hash.Seed N) (hs : SeedOk (toSlhSeed seed)) (a : address.Adrs)
+    (stride : Usize) (active cut : Nat) (digits : Slice U32)
+    (split : cut≤p.a.val) (strideEq : stride.val=p.a.val+1) (count : digits.length=p.k.val)
+    (decoded : ∀ i<digits.length, digits.val[i]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[i]!)
+    (xt : ∀ i<active*p.hp.val, xmss.val[i]?=some (heapCell i))
+    (ft : ∀ i<p.k.val*(p.a.val+1), cells.val[i]?=some (heapCell (active*p.hp.val+i)))
+    (sorted : List (U64 × sha2Plan.Job)) (physical : TypedPlan N)
+    (queue : jobs.val=sorted.map (fun row => sourceJob row.2))
+    (eligible : ∀ row∈sorted, sha2Plan.Eligible p.hp.val active p.a.val cut digits (sha2Plan.view row))
+    (ready : sha2Plan.traces (sha2Plan.ticket p layers sk seed a stride (active*p.hp.val)) sorted = ok physical)
+    (pool : slhdsa.ParallelKeygenHost.PoolOutcome) (limit : Nat)
+    (positive : 0<slhdsa.ParallelKeygenHost.participants pool limit)
+    (owns : (physical.flatten.map Prod.fst).Nodup)
+    (capacity : physical.length+slhdsa.ParallelKeygenHost.participants pool limit<Usize.max)
+    (h : CachePoolHeap N) (ran : ParallelWorkerPool.Returned pool limit
+      (callback jobs layers sk seed xmss a cells stride p) CachePoolHeap.start h) :
+    let st : TypedHeap N := ⟨physical.length,h.counter,[],h.cells⟩
+    ParallelCached.Tickets.Reach physical (slhdsa.ParallelKeygenHost.participants pool limit) st ∧
+      ¬∃ next, ParallelCached.Tickets.Step physical st next := by
+  obtain ⟨threads,steps,normal⟩ := ran.callbacks
+  have claims := queue_claims jobs layers xmss cells p pn md sk seed hs a stride active cut digits
+    split strideEq count decoded xt ft sorted physical queue eligible ready
+  exact CachePoolHeap.terminal_of_callbacks physical _ positive owns h threads
+    (joined_from_claim physical _ claims _ owns capacity h threads normal steps) normal
+
+open slhdsa ParallelCached ParallelCachedRead
+
+set_option maxHeartbeats 1000000 in
+theorem returned_signature {N : Usize} (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (digestSize : md.length=(p.k.val*p.a.val+7)/8)
+    (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (addr : CacheopsRust.address.Adrs) (tree : U64) (leaf : U32) (leafBound : leaf.val<2^p.hp.val)
+    (r : Array U8 N) (top : Nodes N) (hit : Option (Nodes N)) (active : Usize)
+    (levels : activeLayers (paramsS (toSlhParams p))
+      (hit.map fun rows => rows.val.map fun row => bytes row.val)=active.val)
+    (topOk : cachedTree (paramsS (toSlhParams p)) (bytes sk.val) (bytes seed.pk_seed.val)
+      (p.d.val-1) (ParallelSigning.loc p.hp.val tree.val leaf.val (p.d.val-1)).1 top)
+    (hitOk : ∀ t, hit=some t →
+      cachedTree (paramsS (toSlhParams p)) (bytes sk.val) (bytes seed.pk_seed.val)
+        (p.d.val-2) (ParallelSigning.loc p.hp.val tree.val leaf.val (p.d.val-2)).1 t)
+    (reported : Usize) (many : 0<reported.val) (pool : slhdsa.ParallelKeygenHost.PoolOutcome)
+    (layers : Layers) (built : build_layers p tree leaf=ok layers)
+    (digits : alloc.vec.Vec U32) (stride xmss total cap : Usize)
+    (inputs : sha2Plan.inputs p md active = ok (digits,stride,xmss,total,cap))
+    (weighted : alloc.vec.Vec (U64 × sha2Plan.Job))
+    (planned : sha2Plan.build p active cap stride (core.cmp.impls.OrdU32.min p.a 8#u32) digits.deref=ok weighted)
+    (sorted : List (U64 × sha2Plan.Job)) (perm : sorted.Perm weighted.val)
+    (captured : Captures sourceJob sorted xmss total N := captureSorted sourceJob weighted sorted perm xmss total)
+    (h : CachePoolHeap N) (returned : ParallelWorkerPool.Returned pool (requestedWorkers reported sorted.length)
+      (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p) CachePoolHeap.start h)
+    (reads : Option (CachePoolHeap.SlotReadback (callback captured.jobs layers sk seed captured.paths addr captured.trees stride p) h) := none) :
+    let cells := (CachePoolHeap.readHeap xmss.val total.val reads).cells
+    let P := paramsS (toSlhParams p)
+    let pk := bytes seed.pk_seed.val
+    let a := adrsS (toSlhAdrs addr)
+    let fors := Spec.forsSign P (bytes md.val) (bytes sk.val) pk a
+    let expectedRoot := Spec.forsPkFromSig P fors (bytes md.val) pk a
+    let xmssRoom : active.val*p.hp.val≤Usize.max := by
+      have bound := Nat.mul_le_mul (show active.val≤22 by
+        rw [←levels]; exact (Nat.sub_le _ _).trans pn.valid.d_le)
+        (show p.hp.val≤9 from pn.valid.hp_le)
+      have max := slhdsa.cache.endtoend.usize_max_ge
+      omega
+    (do let (sig,root) ← forestRoot (.sha2 seed) p md addr r
+          (tableView cells xmss.val total.val (by scalar_tac))
+        hypertree ⟨⟨layers.deref,0⟩,0#usize⟩ p sk (.sha2 seed) top hit layers
+          (tableView cells 0 (active.val*p.hp.val) xmssRoom) sig root)
+      ⦃ out => bytes out.val=bytes r.val ++ fors ++
+        Spec.htSign P expectedRoot (bytes sk.val) pk tree.val leaf.val ∧
+          (⟨sk,r,.sha2 seed,addr,tree,leaf,md⟩ : MessageFields N).PublicResult .Sha2 p (bytes out.val) ⦄ := by
+  intro cells P pk a fors expectedRoot room
+  have depth : active.val≤p.d.val := by rw [←levels]; exact Nat.sub_le _ _
+  have facts := sha2Plan.inputs_spec p pn md digestSize active depth
+  rw [inputs,WP.spec_ok] at facts
+  obtain ⟨count,decode,strideEq,xmssEq,totalEq,_⟩ := facts
+  let cut := core.cmp.impls.OrdU32.min p.a 8#u32
+  have split : cut.val≤p.a.val := by simp [cut,core.cmp.impls.OrdU32.min]; split <;> scalar_tac
+  have owned := sha2Plan.sorted_ownership p pn active cap stride cut digits.deref depth split strideEq
+    (by simpa using count) (by
+      intro i live
+      have bound := Spec.base2b_getElem!_lt (bytes md.val) p.a.val p.k.val i (count ▸ (show i<digits.length by simpa using live))
+      simpa [alloc.vec.Vec.deref,Slice.from_val,←decode i (by simpa using live)] using bound)
+  rw [planned,WP.spec_ok] at owned
+  have signature := sha2Plan.digest_signature p pn md digestSize sk seed hs addr tree leaf leafBound r top hit
+    active levels topOk hitOk
+  have prep : (do let ls ← build_layers p tree leaf
+                  let (ds,st,x,f,c) ← sha2Plan.inputs p md active
+                  let js ← sha2Plan.build p active c st (core.cmp.impls.OrdU32.min p.a 8#u32) ds.deref
+                  ok (ls,st,x,f,js)) = ok (layers,stride,xmss,total,weighted) := by
+    rw [built]
+    simp only [bind_ok,inputs]
+    change (sha2Plan.build p active cap stride cut digits.deref >>= fun js =>
+      ok (layers,stride,xmss,total,js)) = _
+    rw [planned]
+    simp only [bind_tc_eq,bind_ok]
+  obtain ⟨data,assembled,checked⟩ := spec_imp_exists signature
+  rw [prep] at assembled
+  have eq : (layers,stride,xmss,total,weighted)=data := by simpa using assembled
+  subst data
+  obtain ⟨physical,ready,cover,bounded,finish⟩ := spec_imp_exists (checked sorted perm)
+  let limit := requestedWorkers reported sorted.length
+  let n := slhdsa.ParallelKeygenHost.participants pool limit
+  have pos : 0<limit := Nat.lt_min.mpr ⟨many,Nat.le_max_right _ 1⟩
+  have live : 0<n := by unfold n slhdsa.ParallelKeygenHost.participants; split <;> omega
+  have fits : n≤limit := by
+    unfold n slhdsa.ParallelKeygenHost.participants
+    split
+    · have := Nat.min_le_left (limit-1) pool.spawned
+      omega
+    · omega
+  have len := sha2Plan.traces_length _ _ _ ready
+  have bound : physical.length+limit<Usize.max := by
+    simpa only [limit,←len] using bounded_counter physical bounded reported
+  have claims := queue_claims captured.jobs layers captured.paths captured.trees p pn md sk seed hs addr stride active.val cut.val
+    digits.deref split strideEq (by simpa using count) (by simpa using decode)
+    (by simpa only [xmssEq] using captured.pathAt) (by simpa only [xmssEq,totalEq] using captured.treeAt) sorted physical captured.queue
+    (fun row mem => sha2Plan.sorted_ticket split owned.1 perm mem) (by simpa only [xmssEq] using ready)
+  have physicalCover : (physical.flatten.map Prod.fst).Perm (List.range (xmss.val+total.val)) := cover
+  have capacity := lt_of_le_of_lt (Nat.add_le_add_left fits physical.length) bound
+  have returned := evidence.elim id (fun raw => raw.elim fun execution =>
+    execution.returned ready (instructions_from_claim physical _ claims) capacity physicalCover)
+  obtain ⟨threads,steps,normal⟩ := returned.callbacks
+  obtain ⟨reach,stopped⟩ := CachePoolHeap.terminal_of_callbacks physical n live (cover.nodup_iff.mpr List.nodup_range) h threads
+    (joined_from_claim physical _ claims n (cover.nodup_iff.mpr List.nodup_range) capacity h threads normal steps) normal
+  have read := CachePoolHeap.readHeap_eq physical n xmss.val total.val live physicalCover reach stopped reads
+  dsimp only [cells]
+  rw [read]
+  apply WP.spec_mono (@finish n (⟨physical.length,h.counter,[],h.cells⟩ : TypedHeap N) reach live stopped)
+  intro out value
+  exact ⟨value, MessageFields.public_result _ _ p pn _ value⟩

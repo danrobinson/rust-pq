@@ -1,0 +1,47 @@
+theorem @NAME@_publication {H : Type} {N : Usize}
+    (cells : alloc.vec.Vec (ParallelWorkerCells.Ref H (Array U8 N))) (stride first : Usize)
+    @HEIGHT@ (values : Array (Array U8 N) @WIDTH@) (lane : Usize)
+    (treeRoom : first.val + lane.val ≤ UScalar.max .Usize)
+    (room : (first.val+lane.val)*stride.val @COL@ ≤ UScalar.max .Usize)
+    (cell : ParallelWorkerCells.Ref H (Array U8 N))
+    (target : cells.val[(first.val+lane.val)*stride.val @COL@]? = some cell)
+    (v : Array U8 N) (payload : values.val[lane.val]? = some v) :
+    @NAME@_action concurrentFillOps cells stride first @HEIGHTARG@ values lane =
+      (do let r ← ParallelWorkerInterleave.set cell v
+          let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r
+            (toStr "@MESSAGE@"))
+          pure ()) := by
+  obtain ⟨tree,add,t⟩ := WorkerRanges.exists_ok (@UScalar.add_spec .Usize first lane treeRoom)
+  obtain ⟨base,mul,b⟩ := WorkerRanges.exists_ok (@UScalar.mul_spec .Usize tree stride (by rw [t];omega))
+  @OFFSET@
+  simp [@NAME@_action,add,mul,@EXTRA@concurrentFillOps,alloc.vec.Vec.index_usize,
+    alloc.vec.Vec.getElem?_Nat_eq,Array.index_usize,Array.getElem?_Usize_eq,t,b,target,payload,
+    lift,Bind.bind,itree_ret_bind]
+
+theorem @NAME@_column {H : Type} {N : Usize}
+    (cells : alloc.vec.Vec (ParallelWorkerCells.Ref H (Array U8 N))) (stride first active : Usize)
+    @HEIGHT@ (values : Array (Array U8 N) @WIDTH@)
+    (cellAt : Nat → ParallelWorkerCells.Ref H (Array U8 N)) (valueAt : Nat → Array U8 N)
+    (treeRoom : first.val+active.val ≤ UScalar.max .Usize)
+    (room : ∀ i < active.val, (first.val+i)*stride.val @COL@ ≤ UScalar.max .Usize)
+    (target : ∀ i < active.val, cells.val[(first.val+i)*stride.val @COL@]? =
+      some (cellAt ((first.val+i)*stride.val @COL@)))
+    (payload : ∀ i < active.val, values.val[i]? = some (valueAt i)) :
+    ∃ lanes : List Usize, lanes.map UScalar.val = List.range active.val ∧
+      program.@NAME@ concurrentFillOps ⟨0#usize,active⟩ cells stride first @HEIGHTARG@ values =
+        WorkerRanges.actions (fun lane => do
+          let r ← ParallelWorkerInterleave.set (cellAt ((first.val+lane.val)*stride.val @COL@)) (valueAt lane.val)
+          let _ ← liftM (core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r
+            (toStr "@MESSAGE@"))
+          pure ()) () lanes := by
+  obtain ⟨lanes,order,run⟩ := @NAME@_sequence cells stride first @HEIGHTARG@ values
+    (H := H) ⟨0#usize,active⟩
+  have indices : lanes.map UScalar.val = List.range active.val := by simpa [List.range'_eq_map_range] using order
+  refine ⟨lanes,indices,run.trans ?_⟩
+  apply WorkerRanges.actions_congr
+  intro lane inside
+  have member := List.mem_map_of_mem (f := UScalar.val) inside
+  rw [indices] at member
+  have live := List.mem_range.mp member
+  exact @NAME@_publication cells stride first @HEIGHTARG@ values lane (by omega)
+    (room _ live) _ (target _ live) _ (payload _ live)

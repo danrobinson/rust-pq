@@ -96,6 +96,34 @@ def check(ir, target, name, size):
     )
 
 
+def allocation_proof(ir, target, name, payload_size):
+    size, width, _, flag, payload = layout(target, name, payload_size)
+    abi = re.fullmatch(r"ret i64 (\d+)", body(ir, "abi_" + name))
+    if not abi:
+        raise ValueError(f"{target} {name}: expected constant OnceLock allocation layout")
+    align, stride = divmod(int(abi[1]), 1 << 32)
+    if not align or align % width or not stride or stride % align:
+        raise ValueError(f"{target} {name}: invalid cell alignment or stride")
+    return f"""example : checkCellABI (Layout.mk {flag} {width} {payload} {size}) {stride} {size} {align} = true := by decide
+example : checkCellABI (Layout.mk {flag} {width} {payload} {size}) 0 {size} {align} = false := by decide
+example (base count : Nat) (aligned : base % {align}=0)
+        (allocated : base+count*{stride}≤Aeneas.Std.Usize.max+1) :
+        (CellArray.mk base {stride} (Layout.mk {flag} {width} {payload} {size})).Valid count {size} := by
+      refine ⟨rfl, ?_, ?_, ?_, allocated, ?_, ?_, ?_⟩
+      · change (Layout.mk {flag} {width} {payload} {size}).separate
+        decide
+      · change {flag}+{width}≤{stride}
+        decide
+      · change {payload}+{size}≤{stride}
+        decide
+      · change {width}=4 ∨ {width}=8
+        decide
+      · change (base+{flag})%{width}=0
+        omega
+      · change {stride}%{width}=0
+        decide"""
+
+
 def check_getter_assembly(assembly, target, name, size):
     _, _, _, flag, payload = layout(target, name, size)
     symbol = ("_" if "apple" in target else "") + "get_" + name
@@ -177,14 +205,16 @@ def main():
         ]
     )
     module = "Parallel.OnceRead"
-    facade["run"](["lake", "build", module], LEAN)
-    examples = [f"import {module}", "open ParallelOnceRead"]
+    facade["run"](["lake", "build", "Parallel.CacheLiveArrays"], LEAN)
+    examples = ["import Parallel.CacheLiveArrays", "open ParallelOnceRead CacheopsRust.cache.parallelSign"]
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp, "once.rs")
         definitions = ["use std::sync::OnceLock;"]
         for name, (ty, _) in TYPES.items():
             definitions.extend(
                 [
+                    f"#[no_mangle] pub fn abi_{name}()->u64 {{ "
+                    f"((std::mem::align_of::<OnceLock<{ty}>>() as u64) << 32) | std::mem::size_of::<OnceLock<{ty}>>() as u64 }}",
                     f"#[no_mangle] pub fn get_{name}(x:&OnceLock<{ty}>)->Option<&{ty}> {{ x.get() }}",
                     f"#[no_mangle] pub fn empty_{name}()->OnceLock<{ty}> {{ OnceLock::new() }}",
                     f"#[no_mangle] pub fn full_{name}(x:{ty})->OnceLock<{ty}> {{ OnceLock::from(x) }}",
@@ -211,6 +241,7 @@ def main():
             ir, assembly = out.read_text(), asm.read_text()
             for name, (_, size) in TYPES.items():
                 examples.append(check(ir, target, name, size))
+                examples.append(allocation_proof(ir, target, name, size))
                 check_getter_assembly(assembly, target, name, size)
             for old, new in (
                 (" acquire,", " monotonic,"),
@@ -225,13 +256,15 @@ def main():
     facade["run"](
         ["lake", "env", "lean", "--stdin"], LEAN, input="\n".join(examples), text=True
     )
+    facade["audit_theorems"]("Parallel.CacheLiveArrays", [f"CacheopsRust.cache.parallelSign.{name}" for name in
+        ("Allocations.disjoint", "VectorAllocation.valid", "CapturedArrays.geometry")])
     facade["audit_theorems"](
         module,
         [f"ParallelOnceRead.{n}" for n in ("get_empty", "get_complete", "other_state")],
     )
     print(
-        f"Checked {len(TARGETS) * len(TYPES)} hosted OnceLock layouts, getter and constructor probes, "
-        f"and {3 * len(TARGETS)} negative controls."
+        f"Checked {len(TARGETS) * len(TYPES)} hosted OnceLock allocation, getter and constructor layouts, "
+        f"with {len(TARGETS) * len(TYPES)} rejected zero strides and {3 * len(TARGETS)} getter/constructor mutations."
     )
 
 

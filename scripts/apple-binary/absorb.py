@@ -89,6 +89,16 @@ class Machine:
 
     def prove(self, p, why):
         p = z.simplify(predicate(p))
+        # Resolve a path-determined permutation before asking the solver to
+        # compare symbolic arrays containing bitvectors and modular offsets.
+        if z.is_eq(p) and z.is_array(p.arg(0)):
+            for side in p.children():
+                if z.is_app_of(side,z.Z3_OP_ITE):
+                    test,yes,no = side.children()
+                    if not self.possible(z.Not(test)):
+                        p = z.simplify(z.substitute(p,(side,yes)))
+                    elif not self.possible(test):
+                        p = z.simplify(z.substitute(p,(side,no)))
         if not z.is_true(p) and self.possible(z.Not(p)):
             raise ValueError(f"failed {why} at {self.source:x}->{self.pc:x}: {p}")
 
@@ -129,6 +139,7 @@ class Machine:
         bits = [z.Select(INPUT, self.i + j) for j in reversed(range(size))]
         v = z.Concat(*bits) if size > 1 else z.ZeroExt(56, bits[0])
         pos = self.spec_pos
+        self.message_shift = 8 * (pos % 8)
         if size == 8:
             self.prove(pos % 8 == 0, "aligned sponge lane")
             val = v
@@ -292,7 +303,9 @@ class Machine:
             elif w == 0xD37D0908:
                 r[8] = 8 * (r[8] % 8)
             elif w & 0xFFE0FC00 == 0x9AC02000:
-                r[d] = r[n] << z.Int2BV(number(r[m]) % 64, 64)
+                shift = number(r[m]) % 64
+                self.prove(shift == self.message_shift, "byte shift in sponge lane")
+                r[d] = r[n] << z.Int2BV(self.message_shift, 64)
             elif w & 0xFFE0FC00 == 0xCA000000:
                 r[d] = r[n] ^ r[m]
             elif w == 0xAA3703E8:
@@ -330,9 +343,9 @@ class Machine:
         raise ValueError("cycle without an invariant")
 
 
-def verify(image):
+def verify(image, single_symbol=b"parallel6single"):
     base, words = image.function(b"6Sponge6absorb", b"6slhdsa8shake256")
-    single, _ = image.function(b"parallel6single")
+    single, _ = image.function(single_symbol)
     bulk, _ = image.function(b"4sha36blocks")
     require(
         words[EXIT // 4 : EXIT // 4 + 5]

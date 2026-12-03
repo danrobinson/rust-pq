@@ -1,0 +1,37 @@
+
+theorem packed_small_ticket (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk seed : Array U8 N) (a : CacheopsRust.address.Adrs) (md : Slice U8) (digits : alloc.vec.Vec U32)
+    (count : digits.length=p.k.val)
+    (decode : ∀ t<p.k.val, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!)
+    (first active : Usize) (positive : 0<active.val) (width : active.val≤(@WIDTH@).val) (size : first.val+active.val≤p.k.val) (stop : U32) (limit : stop.val≤p.a.val)
+    (permutes : slhdsa.ShakeBatch.PermutationCorrect) (enabled : kernel.available N = ok true) (stride : Usize) (strideEq : stride.val=p.a.val+1) (cells xmss : HeapTable N) (offset : Nat)
+    (target : ∀ i < active.val, ∀ j ≤ stop.val, cells.val[(first.val+i)*stride.val+j]? =
+      some (heapCell (offset+((first.val+i)*stride.val+j))))
+    (h : CachePoolHeap N) (jobs : alloc.vec.Vec Job) (layers : Layers)
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsGroupSmall first active stop)) :
+    let worker := program.fill_worker concurrentFillOps heapCounter jobs layers sk seed xmss a cells stride p digits
+    ∃ ws, shakePlan.packedSmall p digits.deref offset first active stop sk seed a = ok ws ∧
+      Step h [worker] {h with counter := h.counter+1} [pending worker ws] := by
+  intro worker
+  obtain ⟨read,claim⟩ := WorkerSource.cache.sha2_ops.sign_parallel.Effects.claim_counter h room
+  obtain ⟨secrets,auth,secretValues,authValues,step⟩ := packed_small_claim_fips p pn sk seed a md digits count decode
+    first active positive width size stop limit permutes enabled stride strideEq cells xmss offset target heapCounter h jobs layers [] [] (read ▸ job)
+  obtain ⟨ws,computed,plan⟩ := spec_imp_exists (shakePlan.packed_small_writes p pn sk seed a md digits.deref
+    (by simpa using count) (by simpa using decode) offset first active positive width size stop limit permutes)
+  refine ⟨ws,computed,?_⟩
+  have values := columns_entries secrets auth
+  rw [show secrets.map byteEntry = _ from secretValues,show auth.map (List.map byteEntry) = _ from authValues] at values
+  have eq := offset_writes_eq offset _ ws _ values (by
+    simpa [shakePlan.destinations,shakePlan.forsSlot,shakePlan.forsRows,List.product,List.map_flatten,List.flatMap_def,
+      List.range_succ_eq_map,List.map_map,Function.comp_def,strideEq,Nat.add_assoc,Nat.add_comm 1] using plan)
+  have cols := pending_columns offset auth [] worker
+  simp only [pending,List.append_nil] at cols
+  have secret := pending_actions offset (toStr "unique FORS sk slot") secrets (offsetWrites offset auth.flatten) worker
+  have merged : offsetWrites offset secrets ++ offsetWrites offset auth.flatten = ws := by
+    simpa [offsetWrites] using eq
+  rw [merged] at secret
+  change Step h [worker] _ [(WorkerRanges.actions (heapPut offset (toStr "unique FORS sk slot")) () secrets >>= fun _ =>
+    WorkerRanges.actions (WorkerRanges.actions (heapPut offset (toStr "unique FORS small slot")) ()) () auth >>= fun _ => worker)] at step
+  rw [cols,secret] at step
+  simpa only [heapCounter,claim] using step

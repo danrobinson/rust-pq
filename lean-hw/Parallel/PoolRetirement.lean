@@ -30,6 +30,15 @@ structure Snapshot (workers : Nat) where
 
 def Snapshot.start (workers : Nat) : Snapshot workers := ⟨fun _ => (0,.waiting),2*workers,[]⟩
 
+/-- Apply the effects of one MIR control-flow edge to the dispatched pool. -/
+def Snapshot.advance (s : Snapshot workers) (w : Fin workers) (a : Action) (dest : Nat) :
+    Snapshot workers := ⟨move s.control w a dest,updateWord s.word a,
+      (emit w.val a).toList ++ s.modifications⟩
+
+theorem Snapshot.advance_block (s : Snapshot workers) (w actor : Fin workers) (a : Action) (dest : Nat) :
+    ((s.advance actor a dest).control w).1 = if w = actor then dest else (s.control w).1 := by
+  by_cases same : w = actor <;> simp [advance,move,same]
+
 /-- A single tagged edge in the checked worker control graph. -/
 inductive SnapshotStep (graph : List Edge) {workers : Nat} :
     Snapshot workers → Fin workers → Action → Snapshot workers → Prop where
@@ -307,6 +316,29 @@ theorem Interleaving.completed (checked : check graph certificate = true)
   · cases outcome : cleanup w with
     | none => cases scrubbed <;> simp [returned,outcome,events,resultEvents,callbackEvents]
     | some second => cases second <;> cases scrubbed <;> simp [returned,outcome,events,resultEvents,callbackEvents]
+
+/-- Decode a completed dispatch at its first low observation, including
+which helpers panicked and whether payload cleanup itself panicked. -/
+theorem Interleaving.low_outcomes (checked : check graph certificate = true)
+    (run : Interleaving graph workers state word mods) (low : word < 2) :
+    ∃ cleanup : Fin workers → Option Bool,
+      (∀ w, ∃ scrubbed, (state w).2 = .retired (cleanup w) scrubbed ∨
+        (state w).2 = .finished (cleanup w) scrubbed) ∧
+      (∀ w, .flagPanic w.val ∈ mods ↔ (cleanup w).isSome = true) ∧
+      (word = 1 ↔ ∃ w, (cleanup w).isSome = true) := by
+  classical
+  let outcome := fun w => (run.retired_at checked low w).choose
+  have done := fun w => (run.retired_at checked low w).choose_spec
+  obtain ⟨legal,flags⟩ := run.completed checked outcome done
+  refine ⟨outcome,done,flags,?_⟩
+  constructor
+  · intro failed
+    obtain ⟨i,flag⟩ := (panic_bit legal).mp (by omega)
+    let w : Fin workers := ⟨i,run.assigned flag⟩
+    exact ⟨w,(flags w).mp flag⟩
+  · rintro ⟨w,failed⟩
+    have odd := (panic_bit legal).mpr ⟨w.val,(flags w).mpr failed⟩
+    omega
 
 /-- The current dispatch's normal retirement history obtained from the
 worker-event projection. Stop a helper at its decrement or its return:

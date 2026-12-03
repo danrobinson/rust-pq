@@ -1,0 +1,17 @@
+import Shakebatch.LinuxRound
+import Cachepath.AppleHybrid
+import Kxdispatch.Availability
+import Parallel.CacheSha2Writes
+import Parallel.CacheAbsentPublication
+import Parallel.CacheCopyBytes
+import Parallel.CacheMessageEntry
+
+open Aeneas Aeneas.Std Result ControlFlow CacheopsRust
+namespace WorkerSource
+
+class Publications where
+  Cell : Type → Type
+  set : {T : Type} → Cell T → T → Result (core.result.Result Unit T)
+
+variable [pub : Publications]
+abbrev std.sync.once_lock.OnceLock := pub.Cell

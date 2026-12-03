@@ -152,6 +152,82 @@ theorem all_fair_readers (n : Nat) (trace : Nat → Nat → State)
   obtain ⟨k,_,read⟩ := fair_reader (runs w live) (fair w live) 0
   exact ⟨k,after_read (runs w live) read⟩
 
+private theorem sender_done {a b : State} (step : Step a b) (doneAt : a.2 = done) : b.2 = done := by
+  cases step <;> simp_all
+
+private theorem stays_done {trace : Nat → State} (run : Schedule trace) {t : Nat}
+    (sent : (trace t).2 = done) {u : Nat} (later : t ≤ u) : (trace u).2 = done := by
+  induction later with
+  | refl => exact sent
+  | @step u _ ih =>
+    rcases run.2 u with same | step
+    · exact same ▸ ih
+    · exact sender_done step ih
+
+private def readerStages : Worker → Nat
+  | waitingForLock => 2
+  | spinning | checking => 1
+  | sleeping | reading => 0
+
+private theorem reader_decreases {a b : State} (step : Step a b) (sent : a.2 = done)
+    (awake : a.1 ≠ sleeping) : readerStages b.1 < readerStages a.1 := by
+  cases step <;> simp_all [readerStages]
+
+/-- Once the swap and any required notification finish, weak progress of
+this helper suffices. It has at most two more non-stuttering transitions. -/
+theorem reader_after_publication {trace : Nat → State} (run : Schedule trace)
+    (t : Nat) (sent : (trace t).2 = done)
+    (progress : ∀ u ≥ t, (trace u).1 ≠ reading →
+      ∃ v ≥ u, trace (v+1) ≠ trace v) :
+    ∃ k ≥ t, ∀ u ≥ k, (trace u).1 = reading := by
+  suffices reach : ∀ u ≥ t, ∃ k ≥ u, (trace k).1 = reading by
+    obtain ⟨k,after,read⟩ := reach t (Nat.le_refl _)
+    exact ⟨k,after,fun _ later => after_read run read _ later⟩
+  let rank := fun i => readerStages (trace i).1
+  have smaller {i} (later : t ≤ i) (step : Step (trace i) (trace (i+1))) : rank (i+1) < rank i := by
+    have doneAt := stays_done run sent later
+    have reached := reachable run i
+    have awake := (published (w := (trace i).1) (s := (trace i).2) reached).1 doneAt
+    exact reader_decreases step doneAt awake
+  have down (u : Nat) (after : t ≤ u) (v : Nat) (later : u ≤ v) : rank v ≤ rank u := by
+    induction later with
+    | refl => exact Nat.le_refl _
+    | @step v h ih =>
+      rcases run.2 v with same | step
+      · exact Nat.le_trans (Nat.le_of_eq (congrArg (fun s : State => readerStages s.1) same)) ih
+      · exact Nat.le_trans (Nat.le_of_lt (smaller (Nat.le_trans after h) step)) ih
+  intro u
+  induction bound : rank u using Nat.strongRecOn generalizing u with
+  | ind n ih =>
+    intro later
+    by_cases read : (trace u).1 = reading
+    · exact ⟨u,Nat.le_refl _,read⟩
+    obtain ⟨v,after,changed⟩ := progress u later read
+    have step := (run.2 v).resolve_left changed
+    have dec := Nat.lt_of_lt_of_le (smaller (Nat.le_trans later after) step) (down u later v after)
+    obtain ⟨k,atK,reads⟩ := ih _ (bound ▸ dec) (v+1) rfl (by omega)
+    exact ⟨k,by omega,reads⟩
+
+/-- The dispatcher can publish to a spinning helper and the helper can then
+remain unscheduled. Publication alone gives no unconditional reader progress. -/
+theorem published_without_reader : ∃ trace : Nat → State, Schedule trace ∧
+    (∀ i, trace (i+1) = (spinning,done)) ∧
+    (∀ i, (trace i).1 ≠ reading) ∧ ¬ Fair trace := by
+  let trace : Nat → State
+    | 0 => (spinning,beforeSwap)
+    | _+1 => (spinning,done)
+  have run : Schedule trace := by
+    refine ⟨rfl,?_⟩
+    intro i
+    cases i with
+    | zero => exact Or.inr Step.publishSpin
+    | succ => exact Or.inl rfl
+  have never (i : Nat) : (trace i).1 ≠ reading := by cases i <;> simp [trace]
+  refine ⟨trace,run,fun _ => rfl,never,?_⟩
+  intro fair
+  obtain ⟨i,_,reads⟩ := fair_reader run fair 0
+  exact never i reads
+
 /-- Concrete fair execution through sleep, notification and locked recheck. -/
 theorem fair_parked_run : ∃ trace, Schedule trace ∧ Fair trace ∧
     trace 3=(sleeping,beforeSwap) ∧ trace 8=(reading,done) := by

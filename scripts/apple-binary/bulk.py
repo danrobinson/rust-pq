@@ -19,7 +19,8 @@ class Transfer:
     State and one block of message words are independent, disjoint ABI regions.
     """
 
-    def __init__(self):
+    def __init__(self, stack_size=624):
+        self.stack_size = stack_size
         self.x = {0: ("state", 0), 1: ("data", 0), 2: ("length", 0), 31: ("stack", 0)}
         self.v = {}
         self.data_reads = []
@@ -36,7 +37,7 @@ class Transfer:
         off += idx
         require(
             off % 8 == 0
-            and 0 <= off < {"stack": 624, "state": 200, "data": 136}[space],
+            and 0 <= off < {"stack": self.stack_size, "state": 200, "data": 136}[space],
             "bulk memory bounds",
         )
         if write is not None:

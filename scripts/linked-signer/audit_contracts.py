@@ -71,7 +71,9 @@ def vector_operations():
         require(not solver.satisfiable(extra_constraints=[actual != expected]), op)
 
     check("ZeroHI64ofV128", c.Concat(c.BVV(0, 64), value[63:0]))
+    check("ZeroHI96ofV128", c.Concat(c.BVV(0, 96), value[31:0]))
     check("Reverse8sIn32_x4", c.Concat(*(value.get_byte(i ^ 3) for i in range(16))))
+    check("Reverse8sIn64_x2", c.Concat(*(value.get_byte(i ^ 7) for i in range(16))))
     for width in (16, 32, 64):
         # Enumerate bits in the *result* and index the original 128-bit input.
         half = width // 2
@@ -100,5 +102,5 @@ if __name__ == "__main__":
     memory_regions()
     vector_operations()
     print(
-        "Passed memory-region controls and symbolic checks for all seven supplemental VEX operations"
+        "Passed memory-region controls and symbolic checks for all supplemental VEX operations"
     )

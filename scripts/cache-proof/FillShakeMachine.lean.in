@@ -1,0 +1,26 @@
+structure PackedKernel where
+  available : Usize → Result Bool
+  permute : slhdsa.ShakeBatch.Matrix @WIDTH@ → Result (slhdsa.ShakeBatch.Matrix @WIDTH@)
+
+def nativeMode : Bool := @FEATURE@
+
+namespace FeatureSource
+@DETECTOR@
+@FEATURE_SOURCE@
+end FeatureSource
+
+def kernel : PackedKernel where
+  available := FeatureSource.cache.shake_ops.simd.available
+  permute := (@MACHINE@).permute
+
+local instance : slhdsa.ShakeBatch.Machine := ⟨@WIDTH@, kernel.permute⟩
+
+theorem native_decision {N : Usize} (p : CacheopsRust.params.Params) (pn : slhdsa.PN (toSlhParams p) N) :
+    kernel.available N=ok nativeMode := by
+  change FeatureSource.cache.shake_ops.simd.available N = ok nativeMode
+  rcases pn.nok with size|size|size <;>
+    simp [FeatureSource.cache.shake_ops.simd.available,size,FeatureSource.shake256.parallel.available,
+      nativeMode,bind_ok] <;> rfl
+
+theorem native_permutation : nativeMode=true → slhdsa.ShakeBatch.PermutationCorrect := by
+  exact @CORRECT@

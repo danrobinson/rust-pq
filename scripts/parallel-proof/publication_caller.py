@@ -9,6 +9,9 @@ from pathlib import Path
 SCALAR_CLAIM = runpy.run_path(str(Path(__file__).with_name('publication_scalar_claim.py')))
 
 
+SHA2_CLAIM = runpy.run_path(str(Path(__file__).with_name('publication_sha2_claim.py')))
+
+
 def update(state, register, value):
     if register is None:
         return
@@ -473,7 +476,7 @@ def successors(obj,pc,nxt,op,args,relocations):
     return (target,) if unconditional else (target,nxt)
 
 
-def check(obj,number,code,sites,width,*,scalar_shake=False):
+def check(obj,number,code,sites,width,*,scalar_worker=False,shake=False,wide_sha2=False):
     if not sites:
         return
     pcs = sorted(code)
@@ -481,9 +484,12 @@ def check(obj,number,code,sites,width,*,scalar_shake=False):
     stack = '1' if obj.order=='big' else 'sp'
     argument = 'x1' if obj.arm else '4' if obj.order=='big' else 'dx' if obj.windows or obj.pointer==4 else 'si'
     states = {pcs[0]: {stack: 0}}
-    if scalar_shake:
+    if scalar_worker:
         initial = '3' if obj.order=='big' else 'cx'
         states[pcs[0]][SCALAR_CLAIM['register_key'](initial)] = 'capture'
+    if wide_sha2:
+        first = 'x0' if obj.arm else 'cx' if obj.windows else 'di'
+        states[pcs[0]][SHA2_CLAIM['reg'](first)] = 'capture'
     pending = deque(states)
     while pending:
         pc = pending.popleft()
@@ -494,7 +500,9 @@ def check(obj,number,code,sites,width,*,scalar_shake=False):
         following_pcs = successors(obj,pc,nxt,op,args,refs)
         if not following_pcs:
             continue
-        if scalar_shake:
+        if wide_sha2:
+            SHA2_CLAIM['step'](globals(),obj,op,args,state,refs)
+        if scalar_worker:
             step = 'power_step' if obj.order=='big' else 'intel_step'
             SCALAR_CLAIM[step](globals(),nxt,op,args,state,refs)
         if obj.arm:
@@ -506,7 +514,9 @@ def check(obj,number,code,sites,width,*,scalar_shake=False):
         else:
             intel_step(obj,nxt,op,args,state,refs)
         trim_stack(state,state.get(stack))
-        if scalar_shake:
+        if wide_sha2:
+            SHA2_CLAIM['trim'](state)
+        if scalar_worker:
             SCALAR_CLAIM['trim'](state,state.get(stack),obj.pointer)
         for index,successor in enumerate(following_pcs):
             if successor not in code:
@@ -517,8 +527,10 @@ def check(obj,number,code,sites,width,*,scalar_shake=False):
             if previous != shared:
                 states[successor] = shared
                 pending.append(successor)
-    if scalar_shake:
-        SCALAR_CLAIM['check'](obj,number,code,states,successors,width,sites)
+    if scalar_worker:
+        SCALAR_CLAIM['check'](obj,number,code,states,successors,width,sites,shake=shake)
+    if wide_sha2:
+        SHA2_CLAIM['check'](globals(),obj,number,code,states)
     for pc in sites:
         state = states.get(pc,{})
         begin, option = state.get(stack),state.get(argument)

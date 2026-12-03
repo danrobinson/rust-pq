@@ -58,6 +58,10 @@ private theorem issued {n left count history} (h : Trace n left count history) (
       · exact .inl (.inr h)
     · exact .inr (List.mem_cons_of_mem _ hr)
 
+theorem Trace.pending_of_no_decrement (h : Trace n left count history) (w : Fin n)
+    (pending : .decrement w.val ∉ history) : w.val ∈ left :=
+  (issued h w w.isLt).resolve_right pending
+
 /-- A release decrement of `w` heads a release sequence whose tail is the
 last modification observed. Relaxed panic RMWs extend this sequence too. -/
 inductive ReleaseSequence (w : Nat) : List Modification → Prop
@@ -507,6 +511,67 @@ theorem borrow_lifetime (epochs : (e : Nat) → Epoch e) (co : Coherent epochs) 
 private theorem write_clear (epochs : (e : Nat) → Epoch e) (e : Nat) :
     HB epochs (.initialize e) (.clear e) :=
   (HB.single (.writeReset e)).trans ((HB.single (.resetJoin e)).trans (.single (.joinClear e)))
+
+private theorem claim_release (epochs : (e : Nat) → Epoch e) (e : Nat) :
+    HB epochs (.claim e) (.release e) :=
+  (HB.single (.claimWrite e)).trans ((write_clear epochs e).trans (.single (.clearRelease e)))
+
+theorem release_later_claim (epochs : (e : Nat) → Epoch e) {i j : Nat} (lt : i<j) :
+    HB epochs (.release i) (.claim j) := by
+  obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le (Nat.succ_le_of_lt lt)
+  induction k with
+  | zero => exact .single (.handoff i (busy_predecessor (epochs _).unlocked))
+  | succ k ih =>
+    exact (ih (by omega)).trans ((claim_release epochs _).trans
+      (.single (.handoff _ (busy_predecessor (epochs _).unlocked))))
+
+/-- If a worker calls back into dispatch after copying its job and before its
+    decrement, that call cannot win the busy CAS. This uses the ordering of
+    successful epochs and addresses the case in which the caller is a worker
+    of the same pool. No fairness or separate caller/helper-ID premise is used. -/
+theorem no_nested_claim (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
+    (before : Event → Event → Prop) (trans : ∀ {a b c}, before a b → before b c → before a c)
+    (acyclic : ∀ a, ¬before a a) (projects : ∀ {a b}, HB epochs a b → before a b)
+    (outer inner w : Nat) (assigned : w < (epochs outer).workers)
+    (entered : before (.copyJob outer w) (.claim inner))
+    (leaves : before (.claim inner) (.decrement outer w)) : False := by
+  have copied : HB epochs (.claim outer) (.copyJob outer w) :=
+    (HB.single (.claimWrite outer)).trans (borrow_lifetime epochs co outer w assigned).1
+  by_cases earlier : inner<outer
+  · have order := (claim_release epochs inner).trans ((release_later_claim epochs earlier).trans copied)
+    exact acyclic _ (trans (projects order) entered)
+  by_cases same : inner=outer
+  · subst inner
+    exact acyclic _ (trans (projects copied) entered)
+  have later := release_later_claim epochs (i:=outer) (j:=inner) (by omega)
+  have retire : HB epochs (.decrement outer w) (.release outer) :=
+    (HB.single (.sequenceAcquire outer w (coherent_counter_source epochs co outer w assigned))).trans
+      ((HB.single (.joinClear outer)).trans (.single (.clearRelease outer)))
+  exact acyclic _ (trans leaves (projects (retire.trans later)))
+
+/-- A caller and an issued worker cannot be the same serial thread if their
+    control intervals are disjoint, or if the claim runs inside an existing
+    worker callback. A completed join observes its own issued worker's
+    decrement. Admission of that worker follows publication by this claim. -/
+theorem guard_thread_separation (epochs : (e : Nat) → Epoch e) (co : Coherent epochs)
+    (before : Event → Event → Prop) (trans : ∀ {a b c}, before a b → before b c → before a c)
+    (acyclic : ∀ a, ¬before a a) (projects : ∀ {a b}, HB epochs a b → before a b)
+    (e w : Nat) (issued : w < (epochs e).workers) (helper caller : Thread)
+    (serial : helper=caller → before (.decrement e w) (.claim e) ∨
+      before (.join e) (.copyJob e w) ∨
+      ∃ outer slot, slot < (epochs outer).workers ∧ before (.copyJob outer slot) (.claim e) ∧
+        before (.claim e) (.decrement outer slot)) : helper≠caller := by
+  intro eq
+  rcases serial eq with previous|later|⟨outer,slot,issued',enter,leave⟩
+  · have admitted := (borrow_lifetime epochs co e w issued).1
+    have retire : HB epochs (.copyJob e w) (.decrement e w) :=
+      (HB.single (.copyUse e w)).trans (.single (.useDecrement e w))
+    exact acyclic _ (trans previous (projects ((HB.single (.claimWrite e)).trans (admitted.trans retire))))
+  · have retired : HB epochs (.copyJob e w) (.join e) :=
+      (HB.single (.copyUse e w)).trans ((HB.single (.useDecrement e w)).trans
+        (.single (.sequenceAcquire e w (coherent_counter_source epochs co e w issued))))
+    exact acyclic _ (trans later (projects retired))
+  · exact no_nested_claim epochs co before trans acyclic projects outer e slot issued' enter leave
 
 /-- A borrow in any retired epoch finishes before the shared job cell is
 overwritten by any later successful dispatcher, including another thread.

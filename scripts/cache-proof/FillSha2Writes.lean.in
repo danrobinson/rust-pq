@@ -1,0 +1,152 @@
+open CacheopsRust.cache.parallelSign
+variable {N : Usize}
+
+abbrev Table (N : Usize) := alloc.vec.Vec (pub.Cell (Array U8 N))
+
+def store (cells : Table N) (message : Str) (w : Usize × Array U8 N) : Result Unit := do
+  let cell ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice _) cells w.1
+  let r ← std.sync.once_lock.OnceLock.set cell w.2
+  core.result.Result.expect (Array.Insts.CoreFmtDebug N core.fmt.DebugU8) r message
+
+theorem small_iteration (p : params.Params) (sk : Array U8 N) (seed : hash.Seed N)
+    (a : address.Adrs) (t digit : U32) (base : Usize) (it : core.ops.range.Range U32)
+    (cells : Table N) :
+    fill_worker_loop0_loop0.body sk seed a cells p.a t digit base it =
+    (do let (o,nxt) ← core.iter.range.IteratorRange.next core.iter.range.StepU32 it
+        match o with
+        | none => ok (done ())
+        | some h =>
+          let w ← smallNode p sk seed a t digit h base
+          store cells (toStr "unique FORS small slot") w
+          ok (cont nxt)) := by
+  unfold fill_worker_loop0_loop0.body smallNode store
+  simp only [Bind.bind, instMonadResult, Std.bind_assoc, bind_ok]
+
+def publishNodes (cells : Table N) : Stores N → Result Unit
+  | [] => ok ()
+  | w :: tail => do
+    store cells (toStr "unique FORS small slot") w
+    publishNodes cells tail
+
+open slhdsa (PN SeedOk bytes paramsS adrsS spec_imp_exists)
+theorem node_sequence (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (a : CacheopsRust.address.Adrs) (t digit : U32) (base : Usize)
+    (live : t.val < p.k.val) (row : base.val = t.val*(p.a.val+1))
+    (selected : digit.val = (Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (cells : Table N) (it : core.ops.range.Range U32) (limit : it.end.val ≤ p.a.val) :
+    let rows := ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a))
+    ∃ ws : Stores N, ws.map storeBytes =
+      (List.range' (base.val+1+it.start.val) (it.end.val-it.start.val)).map (fun i => (i,rows[i]!)) ∧
+      fill_worker_loop0_loop0 it sk seed a cells p.a t digit base = publishNodes cells ws := by
+  intro rows
+  by_cases more : it.start.val < it.end.val
+  · obtain ⟨⟨o,nxt⟩,advance,tag,inc,ends⟩ := spec_imp_exists
+      (core.iter.range.IteratorRange.next_U32_some_spec it more)
+    obtain ⟨⟨dest,v⟩,calcNode,pos,value⟩ := spec_imp_exists
+      (small_node_write p pn md sk seed hs a t digit it.start base live (more.trans_le limit) row selected)
+    have nextLimit : nxt.end.val ≤ p.a.val := ends ▸ limit
+    obtain ⟨ws,indices,tail⟩ := node_sequence p pn md sk seed hs a t digit base live row selected cells nxt nextLimit
+    refine ⟨(dest,v)::ws,?_,?_⟩
+    · have count : it.end.val-it.start.val = (nxt.end.val-nxt.start.val)+1 := by rw [ends,inc];omega
+      rw [count,List.range'_succ, List.map_cons, List.map_cons, indices]
+      simp [storeBytes, pos, value, rows, inc, Nat.add_assoc]
+    · unfold fill_worker_loop0_loop0
+      rw [Aeneas.Std.loop.eq_1, small_iteration p, advance]
+      simp [tag,calcNode,Bind.bind,instMonadResult,Std.bind_assoc]
+      change (do store cells (toStr "unique FORS small slot") (dest,v)
+                 fill_worker_loop0_loop0 nxt sk seed a cells p.a t digit base) = _
+      rw [tail]; rfl
+  · obtain ⟨⟨o,nxt⟩,advance,tag,_⟩ := spec_imp_exists
+      (core.iter.range.IteratorRange.next_U32_none_spec it (by omega))
+    refine ⟨[],by simp [Nat.sub_eq_zero_of_le (by omega : it.end.val ≤ it.start.val)],?_⟩
+    unfold fill_worker_loop0_loop0
+    rw [Aeneas.Std.loop.eq_1,small_iteration p,advance]
+    simp [tag,publishNodes]
+termination_by it.end.val-it.start.val
+decreasing_by rw [ends,inc]; omega
+
+theorem ticket_lookup (jobs : alloc.vec.Vec Job) (id : Usize) (job : Job)
+    (ticket : jobs.val[id.val]? = some job) :
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Job) (alloc.vec.Vec.deref jobs) id =
+      ok (some job) := by
+  simp [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, Slice.getElem?_Usize_eq,
+    alloc.vec.Vec.deref, Slice.from_val, ticket]
+
+theorem small_writes (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (md : Slice U8) (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (a : CacheopsRust.address.Adrs) (t digit stop : U32) (stride id : Usize)
+    (live : t.val < p.k.val) (stepSize : stride.val = p.a.val+1)
+    (selected : digit.val = (Spec.base2b (bytes md.val) p.a.val p.k.val)[t.val]!)
+    (limit : stop.val ≤ p.a.val) (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : Table N)
+    (ticket : jobs.val[id.val]? = some (.ForsSmall t digit stop)) :
+    let rows := ParallelCached.forsRows (paramsS (toSlhParams p)) (bytes md.val) (bytes sk.val)
+      (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a))
+    ∃ first rest, (first :: rest).map storeBytes =
+      (List.range' (t.val*(p.a.val+1)) (stop.val+1)).map (fun i => (i,rows[i]!)) ∧
+      afterClaim id jobs layers sk seed xmss a cells stride p =
+        (do store cells (toStr "unique FORS sk slot") first
+            publishNodes cells rest
+            ok (cont ())) := by
+  intro rows
+  obtain ⟨⟨base,v⟩,secret,pos,value⟩ := spec_imp_exists
+    (small_secret_write p pn md sk seed hs a t digit stride live stepSize selected)
+  obtain ⟨ws,indices,tail⟩ := node_sequence p pn md sk seed hs a t digit base live pos selected cells
+    ⟨0#u32,stop⟩ limit
+  refine ⟨(base,v),ws,?_,?_⟩
+  · rw [List.range'_succ, List.map_cons, List.map_cons, indices]
+    simp [storeBytes,value,pos,rows]
+  · have lookup := ticket_lookup _ _ _ ticket
+    have factor : afterClaim id jobs layers sk seed xmss a cells stride p = (do
+        let w ← smallSecret p sk seed a t digit stride
+        store cells (toStr "unique FORS sk slot") w
+        fill_worker_loop0_loop0 ⟨0#u32,stop⟩ sk seed a cells p.a t digit w.1
+        ok (cont ())) := by
+      simp [afterClaim,lookup,smallSecret,store,Bind.bind,instMonadResult,Std.bind_assoc]
+    rw [factor,secret]
+    simp [tail]
+
+theorem xmss_writes (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (a : CacheopsRust.address.Adrs) (id stride layer slot : Usize) (height : U32)
+    (tree : U64) (leaf : U32) (leafBound : leaf.val < 2^p.hp.val)
+    (inside : layer.val < p.d.val) (below : height.val < p.hp.val)
+    (place : slot.val = layer.val*p.hp.val+height.val)
+    (jobs : alloc.vec.Vec Job) (layers : Layers) (table : LayerTable p.hp.val tree.val leaf.val p.d.val layers)
+    (xmss cells : Table N) (ticket : jobs.val[id.val]? = some (.Xmss layer height slot)) :
+    ∃ v, bytes v.val = ParallelCached.xmssValue (paramsS (toSlhParams p)) (bytes sk.val)
+        (bytes seed.pk_seed.val) tree.val leaf.val slot.val ∧
+      afterClaim id jobs layers sk seed xmss a cells stride p =
+        (do store xmss (toStr "unique XMSS slot") (slot,v)
+            ok (cont ())) := by
+  obtain ⟨⟨dest,v⟩,calcXmss,pos,value⟩ := spec_imp_exists
+    (xmss_table_ticket_fips (.sha2 seed) hs p pn sk tree leaf leafBound layer inside height below slot place layers table)
+  subst dest
+  refine ⟨v,value,?_⟩
+  have factor : afterClaim id jobs layers sk seed xmss a cells stride p = (do
+      let w ← xmssTicket (.sha2 seed) layers layer height slot sk
+      store xmss (toStr "unique XMSS slot") w
+      ok (cont ())) := by
+    simp [afterClaim,ticket_lookup _ _ _ ticket,xmssTicket,store,Std.bind_assoc]
+    congr 1
+    funext pair
+    cases pair
+    simp [Std.bind_assoc]
+  rw [factor,calcXmss]
+  simp
+
+theorem fors_node_writes (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk : Array U8 N) (seed : CacheopsRust.hash.Seed N) (hs : SeedOk (toSlhSeed seed))
+    (a : CacheopsRust.address.Adrs) (id stride slot : Usize) (index height : U32)
+    (room : (index.val+1)*2^height.val < 2^32)
+    (jobs : alloc.vec.Vec Job) (layers : Layers) (xmss cells : Table N)
+    (ticket : jobs.val[id.val]? = some (.ForsNode height index slot)) :
+    ∃ v, bytes v.val = Spec.forsNode (paramsS (toSlhParams p)) (bytes sk.val) index.val height.val
+        (bytes seed.pk_seed.val) (adrsS (toSlhAdrs a)) ∧
+      afterClaim id jobs layers sk seed xmss a cells stride p =
+        (do store cells (toStr "unique FORS slot") (slot,v)
+            ok (cont ())) := by
+  obtain ⟨v,node,value⟩ := spec_imp_exists
+    (slhdsa.fors_node_spec _ pn sk index height _ hs (toSlhAdrs a) room)
+  exact ⟨v,value,by simp [afterClaim,ticket_lookup _ _ _ ticket,store,fors.fors_node,node,Std.bind_assoc]⟩

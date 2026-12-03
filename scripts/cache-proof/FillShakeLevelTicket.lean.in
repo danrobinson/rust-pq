@@ -1,0 +1,30 @@
+
+theorem @MODE@_level_ticket (p : CacheopsRust.params.Params) (pn : PN (toSlhParams p) N)
+    (sk seed : Array U8 N) (a : CacheopsRust.address.Adrs) (md : Slice U8) (digits : alloc.vec.Vec U32)
+    (count : digits.length=p.k.val)
+    (decode : ∀ t<p.k.val, digits.val[t]!.val=(Spec.base2b (bytes md.val) p.a.val p.k.val)[t]!)
+    (first active : Usize) @BOUNDS@ (size : first.val+active.val≤p.k.val) (height : U32) (below : height.val<p.a.val)
+    @FEATURE@ (stride : Usize) (strideEq : stride.val=p.a.val+1) (cells xmss : HeapTable N) (offset : Nat)
+    (target : ∀ i < active.val, cells.val[(first.val+i)*stride.val+1+height.val]? =
+      some (heapCell (offset+((first.val+i)*stride.val+1+height.val))))
+    (h : CachePoolHeap N) (jobs : alloc.vec.Vec Job) (layers : Layers)
+    (room : h.counter+1 < 2^System.Platform.numBits)
+    (job : jobs.val[h.counter]? = some (.ForsGroupLevel first active height)) :
+    let worker := program.fill_worker concurrentFillOps heapCounter jobs layers sk seed xmss a cells stride p digits
+    ∃ ws, shakePlan.@CALC@ p digits.deref offset first active height sk seed a = ok ws ∧
+      Step h [worker] {h with counter := h.counter+1} [pending worker ws] := by
+  intro worker
+  obtain ⟨read,claim⟩ := WorkerSource.cache.sha2_ops.sign_parallel.Effects.claim_counter h room
+  obtain ⟨writes,source,step⟩ := @MODE@_level_claim_fips p pn sk seed a md digits count decode
+    first active @WIDTHARGS@ size height below @DISPATCH@ stride strideEq cells xmss offset target heapCounter h
+    jobs layers [] [] (read ▸ job)
+  obtain ⟨ws,computed,plan⟩ := spec_imp_exists (shakePlan.@MODE@_level_writes p pn sk seed a md digits.deref
+    (by simpa using count) (by simpa using decode) offset first active @WIDTHARGS@ size height below @PERMUTES@)
+  refine ⟨ws,computed,?_⟩
+  have eq := level_writes_eq offset stride.val first.val active.val height.val _ writes ws source
+    (by simpa only [strideEq,shakePlan.destinations,shakePlan.forsSlot,shakePlan.forsRows,List.map_map,Function.comp_def] using plan)
+  have actions := pending_actions offset (toStr "unique FORS slot") writes [] worker
+  simp only [pending,List.append_nil,eq] at actions
+  change Step h [worker] _ [(WorkerRanges.actions (heapPut offset (toStr "unique FORS slot")) () writes >>= fun _ => worker)] at step
+  rw [actions] at step
+  simpa only [heapCounter,claim] using step

@@ -225,6 +225,29 @@ theorem nativeDigits_eq (p : Params) (hv : p.Valid) (m : Bytes) (size : m.length
   change _ = _ ++ base2b (toByte (checksum (slhdsa.Armwide.nibbles m) <<< 4) 2) 4 3
   rw [slhdsa.Armwide.base2b_checksum3 _ bound]
 
+private theorem checksum_sum (m : Bytes) (start : Nat) :
+    (slhdsa.Armwide.nibbles m).foldl (fun a d => a + (15-d)) start +
+      (slhdsa.Armwide.nibbles m).sum = start + 30*m.length := by
+  induction m generalizing start with
+  | nil => simp [slhdsa.Armwide.nibbles]
+  | cons b bs ih =>
+    have h := ih (start + (15 - b.toNat / 16) + (15 - b.toNat % 16))
+    have bound := b.isLt
+    simp [slhdsa.Armwide.nibbles, Nat.mul_succ] at h ⊢
+    omega
+
+/-- The compiled SHA-2 vector code subtracts the sum of the nibbles from
+    the maximum possible sum, then emits three big-endian checksum digits. -/
+theorem subtractive_digits_eq (p : Params) (hv : p.Valid) (m : Bytes) (size : m.length = p.n) :
+    let ds := slhdsa.Armwide.nibbles m
+    let s := 30*m.length - ds.sum
+    ds ++ [(s >>> 8) &&& 15, (s >>> 4) &&& 15, s &&& 15] = wotsDigits p m := by
+  rw [← nativeDigits_eq p hv m size]
+  have h := checksum_sum m 0
+  have eqn : 30*m.length - (slhdsa.Armwide.nibbles m).sum =
+      checksum (slhdsa.Armwide.nibbles m) := by unfold checksum; omega
+  simp [eqn,nativeDigits]
+
 def digitAt (m : Bytes) (c : Nat) : Nat :=
   let ds := slhdsa.Armwide.nibbles m
   if c < ds.length then ds[c]! else (checksum ds >>> (8 - 4 * (c - ds.length))) &&& 15

@@ -719,7 +719,7 @@ def main():
     )
     common["facade"]["audit_theorems"](
         "Parallel.PoolFairDispatch",
-        ["ParallelWorkerPool.fair_dispatch"],
+        ["ParallelWorkerPool.fair_dispatch", "ParallelWorkerPool.dispatch_after_publication"],
     )
     common["facade"]["audit_theorems"](
         "Parallel.WorkerJoinedPool",

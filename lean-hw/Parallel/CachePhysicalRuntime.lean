@@ -76,20 +76,23 @@ def PhysicalReturn.readHeap (out : PhysicalReturn N) (xmss fors : Nat) : CachePo
 /-- The observation belongs to the returned dispatch. Both arrays stay
 live and disjoint through readback. The witness binds the physical writes
 to the same returned callback history used for the ticket proof. -/
-structure PhysicalObservation (jobs : TypedPlan N) (limit xmssCount forsCount : Nat)
+structure ArrayGeometry (xmssCount forsCount : Nat)
     (out : PhysicalReturn N) : Prop where
   xmssValid : out.xmss.Valid xmssCount N.val
   forsValid : out.fors.Valid forsCount N.val
   arraysDisjoint : xmssCount = 0 ∨ forsCount = 0 ∨
     out.xmss.base + xmssCount*out.xmss.stride ≤ out.fors.base ∨
     out.fors.base + forsCount*out.fors.stride ≤ out.xmss.base
+
+structure PhysicalObservation (jobs : TypedPlan N) (limit xmssCount forsCount : Nat)
+    (out : PhysicalReturn N) : Prop extends ArrayGeometry xmssCount forsCount out where
   counter : out.counter = out.joined.counter
   writes : ∃ history : CachePoolHeap.ReturnedPublications jobs out.pool limit out.joined,
     Nonempty (CachePoolHeap.PostJoin.Observation history.dispatch out.joined.cells
       (out.layoutAt xmssCount) (out.flagAt xmssCount) (out.payloadAt xmssCount) history.wrote)
 
 /-- Distinct flattened slots identify disjoint records of the two arrays. -/
-theorem PhysicalObservation.cells_disjoint (obs : PhysicalObservation jobs limit xmss fors out)
+theorem ArrayGeometry.cells_disjoint (obs : ArrayGeometry xmss fors out)
     {i j : Nat} (ordered : i < j) (inside : j < xmss+fors) :
     out.cellBase xmss i + (out.arrayAt xmss i).stride ≤ out.cellBase xmss j ∨
     out.cellBase xmss j + (out.arrayAt xmss j).stride ≤ out.cellBase xmss i := by
@@ -110,6 +113,44 @@ theorem PhysicalObservation.cells_disjoint (obs : PhysicalObservation jobs limit
     left
     simpa [PhysicalReturn.cellBase,PhysicalReturn.arrayAt,ix,jx] using
       row_end out.fors (i := i-xmss) (j := j-xmss) (by omega)
+
+theorem PhysicalObservation.cells_disjoint (obs : PhysicalObservation jobs limit xmss fors out)
+    {i j : Nat} (ordered : i < j) (inside : j < xmss+fors) :
+    out.cellBase xmss i + (out.arrayAt xmss i).stride ≤ out.cellBase xmss j ∨
+    out.cellBase xmss j + (out.arrayAt xmss j).stride ≤ out.cellBase xmss i :=
+  obs.toArrayGeometry.cells_disjoint ordered inside
+
+def PhysicalReturn.payloadByte (out : PhysicalReturn N) (xmss i k : Nat) : Nat :=
+  out.cellBase xmss i + (out.layoutAt xmss i).payload + k
+
+theorem ArrayGeometry.payload_inside {N : Usize} {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out)
+    (byte : k<N.val) :
+    out.cellBase xmss i ≤ out.payloadByte xmss i k ∧
+      out.payloadByte xmss i k < out.cellBase xmss i + (out.arrayAt xmss i).stride := by
+  unfold PhysicalReturn.payloadByte PhysicalReturn.layoutAt
+  have bounded : (out.arrayAt xmss i).layout.payload+N.val ≤ (out.arrayAt xmss i).stride := by
+    unfold PhysicalReturn.arrayAt
+    split
+    · have valid := g.xmssValid
+      obtain ⟨size,_,_,bound,_⟩ := valid
+      omega
+    · have valid := g.forsValid
+      obtain ⟨size,_,_,bound,_⟩ := valid
+      omega
+  omega
+
+theorem ArrayGeometry.payloadByte_injective {N : Usize} {out : PhysicalReturn N} (g : ArrayGeometry xmss fors out)
+    (hi : i<xmss+fors) (hj : j<xmss+fors) (hk : k<N.val) (hl : l<N.val)
+    (same : out.payloadByte xmss i k=out.payloadByte xmss j l) : i=j ∧ k=l := by
+  have a := g.payload_inside (i:=i) hk
+  have b := g.payload_inside (i:=j) hl
+  have slot : i=j := by
+    rcases lt_trichotomy i j with h|h|h
+    · rcases g.cells_disjoint h hj with bound|bound <;> omega
+    · exact h
+    · rcases g.cells_disjoint h hi with bound|bound <;> omega
+  subst j
+  exact ⟨rfl,by simpa [PhysicalReturn.payloadByte] using same⟩
 
 theorem PhysicalObservation.readHeap_eq
     (obs : PhysicalObservation jobs limit xmss fors out)

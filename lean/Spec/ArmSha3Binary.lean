@@ -49,6 +49,24 @@ def runBulk (code layout : List Nat) (a : State) (rc : Lane) (scratch : Register
   let result ← code.foldlM (stepBulk rc) initial
   return (layout.map result).toArray
 
+/-- One half of the native single-state round uses three disjoint 16-byte
+    spills. Slots 32 through 34 are the corresponding halves at SP+0,+16,+32. -/
+def stepSingle (rc : Lane) (r : Registers) (w : Nat) : Option Registers :=
+  let reg := w % 32
+  let slot := w / 1024 % 4096
+  if w &&& 0xffc003e0 == 0x3d8003e0 && slot < 3 then
+    some (fun j => if j == 32+slot then r reg else r j)
+  else if w &&& 0xffc003e0 == 0x3dc003e0 && slot < 3 then
+    some (fun j => if j == reg then r (32+slot) else r j)
+  else step rc r w
+
+def runSingle (code layout : List Nat) (a : State) (rc : Lane) (scratch : Registers) :
+    Option State := do
+  let initial := (layout.zipIdx).foldl (fun r (reg,row) j =>
+    if j == reg then a[row]! else r j) scratch
+  let result ← code.foldlM (stepSingle rc) initial
+  return (layout.map result).toArray
+
 /-- The linked UMULH/LSR sequence for the count of whole 136-byte rate blocks. -/
 theorem rateQuotient (n : Nat) (h : n < 2^64) :
     n * 0xf0f0f0f0f0f0f0f1 / 2^64 / 128 = n / 136 := by omega

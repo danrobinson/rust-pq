@@ -351,9 +351,27 @@ def check_calls(objdump,path,obj,initializers,callers):
                 sites.append(pc)
         if found!=expected_count:
             raise ValueError(f'{caller}: found {found} native initializer calls for {expected_count} LLVM calls')
-        scalar_shake = (obj.pointer==4 or obj.order=='big') and (
-            caller.startswith('_RNC') and '9shake_ops13sign_parallel' in caller)
-        CALLER['check'](obj,number,code,sites,initializers[setter][0],scalar_shake=scalar_shake)
+        scalar_worker = (obj.pointer==4 or obj.order=='big') and caller.startswith('_RNC') and (
+            '9shake_ops13sign_parallel' in caller or '8sha2_ops13sign_parallel' in caller)
+        wide_sha2 = (not scalar_worker and caller.startswith('_RNC') and '8sha2_ops13sign_parallel' in caller)
+        CALLER['check'](obj,number,code,sites,initializers[setter][0],scalar_worker=scalar_worker,
+                        shake='9shake_ops13sign_parallel' in caller,
+                        wide_sha2=wide_sha2)
+        if wide_sha2 and obj.arm and obj.apple and initializers[setter][0] == 16:
+            # A widened SHA-256 scratch index loses the bound that protects the saved pointers.
+            indexed = {args[1].split(', ')[1] for op,args in code.values()
+                       if op == 'str' and re.fullmatch(r'\[x\d+, x\d+, lsl #4\]', args[1])}
+            mutated = {pc: (op, [*args[:2], '#0x7fffffffffffffff'])
+                       if op == 'and' and args[0] in indexed and args[2] == '#0x3' else (op,args)
+                       for pc,(op,args) in code.items()}
+            if mutated != code:
+                try:
+                    CALLER['check'](obj,number,mutated,sites,16,wide_sha2=True)
+                except ValueError as error:
+                    if 'changes the counter, increment, or queue bound' not in str(error):
+                        raise
+                else:
+                    raise ValueError('SHA-2 claim checker accepted an unbounded scratch index')
 
 
 def check(objdump,readobj,target,path,initializers,callers=None,*,digest_binding=None,geometry=()):

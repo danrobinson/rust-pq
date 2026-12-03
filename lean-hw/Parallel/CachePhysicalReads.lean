@@ -52,7 +52,7 @@ theorem checked_ledger {N : Usize} (physical : List (List (Nat × Array U8 N)))
   simpa [writes,planWrites,List.getElem?_map,List.getElem?_eq_getElem live,
     List.getElem?_eq_getElem (len.symm ▸ live)] using h
 
-private theorem project_run {N n t} (actual : Nat → List (Nat × Array U8 N))
+theorem project_run {N n t} (actual : Nat → List (Nat × Array U8 N))
     (model : Nat → List (Nat × Spec.Bytes)) (agrees : ∀ i<n, (actual i).map byteEntry=model i)
     {pending cells} (run : Run n actual t pending cells) :
     Run n model t (pending.map byteEntry) (fun j => (cells j).map (fun a => bytes a.val)) := by

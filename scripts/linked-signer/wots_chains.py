@@ -4,6 +4,7 @@
 # ///
 """Inductive proof of both masked Apple SHAKE WOTS chains, including their full hash addresses."""
 
+from functools import cached_property
 import argparse
 from pathlib import Path
 import re
@@ -30,6 +31,25 @@ from driver import (
     RESULT,
 )
 import arm_vector_ir
+from angr.storage.memory_mixins import DefaultMemory
+from angr.storage.memory_mixins.paged_memory.pages.ultra_page import UltraPage
+
+
+class SignerPage(UltraPage):
+    def _ultra_changed_candidates(self,other):
+        # angr 9.2.213 can count the entire length of a cross-page symbolic
+        # object from a page-local offset. Compare every byte of this page
+        # when the two execution histories have no common page ancestor.
+        require(len(self.symbolic_bitmap)==len(other.symbolic_bitmap),'different signer page sizes')
+        return range(len(self.symbolic_bitmap))
+
+
+class SignerMemory(DefaultMemory):
+    PAGE_TYPE = SignerPage
+
+
+signer_plugins = angr.SimState._presets['default'].copy()
+signer_plugins.add_default_plugin('sym_memory',SignerMemory)
 
 SEED, ADDRESS, VALUES = KEY + 128, KEY + 256, KEY + 512
 
@@ -67,7 +87,19 @@ def return_call(st, ret=None):
 
 class ImageEnv:
     def __init__(self, path, image, n):
-        self.image, self.n = image, n
+        self.path, self.image, self.n = path, image, n
+        self.fors_child_calls = {}
+        self.shake_absorbs = {}
+        self.xmss_node_calls = {}
+        self.sha_lane_compressors = {}
+        self.sha_endpoint_compressor = None
+        self.sha_endpoint_hooks = set()
+        self.leaf_frames = {}
+        self.wots_leaf_calls = {}
+        self.fors_frames = {}
+        self.wots_driver_layouts = {}
+        self.wots_recovery_layouts = {}
+        self.wots_chain_frames = {}
         self.project = angr.load_shellcode(
             bytes(image.data), arch="aarch64", load_address=image.base
         )
@@ -89,6 +121,16 @@ class ImageEnv:
             self.stubs[at] = name
         self.permute = self.fun(b"4sha37permute", b"6slhdsa8shake2568parallel")[0]
 
+    @cached_property
+    def packed_lanes(self):
+        from cache_packed_keccak import LaneBindings
+        return LaneBindings(self.image,self.permute)
+
+    @cached_property
+    def zero(self):
+        from pure_sign import import_address
+        return import_address(self.image,self.path,'_bzero')
+
     def fun(self, suffix, part=b"6slhdsa5shake"):
         pc, words = self.image.function(suffix, part)
         return pc, pc + len(words) * 4
@@ -96,6 +138,7 @@ class ImageEnv:
     def blank(self, pc):
         s = self.project.factory.blank_state(
             addr=pc,
+            plugin_preset=signer_plugins,
             add_options={
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_REGISTERS,
                 angr.options.SYMBOL_FILL_UNCONSTRAINED_MEMORY,
@@ -104,22 +147,37 @@ class ImageEnv:
         s.regs.sp, s.regs.lr = STACK, RETURN
         return s
 
-    def library(self, s):
+    def next_public_call(self,pc,returned):
+        state = self.blank(pc)
+        require(returned.addr==RETURN and returned.solver.satisfiable(),'unreachable public API handoff')
+        state.register_plugin('memory',returned.memory.copy({}))
+        state.solver.reload_solver(list(returned.solver.constraints))
+        return state
+
+    def library(self, s, max_size=8192):
         dst, src, size = (integer(s, getattr(s.regs, "x" + str(j))) for j in range(3))
         memcopy = self.stubs[s.addr] == "memcpy"
         read = size if memcopy else 16
         require(
-            0 < size <= 8192 and (src + read <= dst or dst + size <= src),
+            0 < size <= max_size and (src + read <= dst or dst + size <= src),
             "invalid overlap or library length",
         )
-        data = load(s, src, read)
-        if not memcopy:
+        if memcopy:
+            # Keep each symbolic memory object within one backing page. A single
+            # large Concat can span multiple angr pages at different offsets.
+            offset = 0
+            while offset < size:
+                width = min(size-offset, 128, 4096-(src+offset)%4096, 4096-(dst+offset)%4096)
+                wrbytes(s, dst+offset, load(s, src+offset, width))
+                offset += width
+        else:
+            data = load(s, src, read)
             data = (
                 c.Concat(*([data] * ((size + 15) // 16))).get_bytes(0, size)
                 if size > 16
                 else data.get_bytes(0, size)
             )
-        wrbytes(s, dst, data)
+            wrbytes(s, dst, data)
         return_call(s, dst if memcopy else None)
 
 

@@ -91,7 +91,7 @@ def project(mir, source):
 def certificate(prog):
     return """import Parallel.PoolClaimLease
 import Parallel.PoolVisibleLease
-import Parallel.PoolRetirementProgress
+import Parallel.PoolBlockLog
 open ParallelPool.Lease
 def actual : Program := ⟨""" + ",\n".join(prog) + """⟩
 example : actual = production := rfl
@@ -250,6 +250,7 @@ open ParallelPool.Lease.Worker
 def graph : List Edge := [{graph}]
 def inv : Certificate := [{cert}]
 theorem checked : Worker.check graph inv = true := by decide
+theorem workerLabels : labelsExact graph = true := by decide
 theorem workerRetirement {{pc p hist d}} (path : Walk graph pc p hist) (retire : (pc,.decrement,d)∈graph) :
     ∃ cleanup scrubbed, hist.filter (· != .other) = .idle :: resultEvents cleanup scrubbed :=
   retire_order checked path retire
@@ -268,6 +269,14 @@ theorem fairNormalRetirement {{workers left word mods}} {{trace : Nat → Snapsh
     (writes : WritesMatch trace mods) (legal : ParallelPool.Borrow.Trace workers left word mods) :
     NormalRetirement workers word mods :=
   schedule.normal_retirement checked persists ready writes legal
+theorem fairWorkerExit {{workers}} (log : Worker.MirLog workers) (path : log.Follows graph)
+    (progress : ∀ t, 2 ≤ (log.snapshot t).word → ∃ u ≥ t, ∃ w a dest, a ≠ .other ∧
+      log u = some (w,a,dest)) :
+    ∃ k, ∀ t ≥ k, (log.snapshot t).word < 2 := by
+  apply (log.clock path).eventually_low checked
+  intro t high
+  obtain ⟨u,later,w,a,dest,productive,edge⟩ := progress t high
+  exact ⟨u,later,w,a,productive,log.edge path edge⟩
 {paths}
 {mutants}
 end WorkerProof
@@ -334,6 +343,7 @@ open ParallelPool.Lease.Caller
 def cfg : List Caller.Edge := [{graph}]
 def states : Caller.Certificate := [{states}]
 theorem valid : Caller.check {start} cfg states = true := by decide
+theorem callerLabels : labelsExact cfg = true := by decide
 theorem normal {{pc p hist d}} (run : Caller.Walk {start} cfg pc p hist) (exit : (pc,.normal,d)∈cfg) :
     hist.filter Caller.keep=[.drop,.call] := normal_order valid run exit
 theorem unwinding {{pc p hist d}} (run : Caller.Walk {start} cfg pc p hist) (exit : (pc,.unwind,d)∈cfg) :
@@ -405,20 +415,30 @@ def main():
     parser.add_argument("--toolchain",default="nightly-2026-09-17")
     parser.add_argument("--target", action="append", help="Rust target for MIR replay (repeatable)")
     args = parser.parse_args()
-    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease","Parallel.PoolRetirementProgress"],
+    facade["run"](["lake","build","Parallel.PoolClaimLease","Parallel.PoolVisibleLease","Parallel.PoolBlockLog"],
                   root/"lean-hw")
     facade["audit_theorems"]("Parallel.PoolWorkerLease", ["ParallelPool.Lease.Worker." + name for name in
         ("all_paths", "retire_order", "finish_order")])
     facade["audit_theorems"]("Parallel.PoolRetirement", ["ParallelPool.Lease.Worker." + name for name in (
         "Interleaving.local_history", "Interleaving.counter_trace", "Interleaving.word_fits",
         "Interleaving.decrement_safe", "Interleaving.native_decrement", "Interleaving.native_mark_failed",
-        "Interleaving.completed",
+        "Interleaving.completed", "Interleaving.low_outcomes",
         "NormalRetirement.exact_history",
     )])
     facade["audit_theorems"]("Parallel.PoolRetirementProgress", ["ParallelPool.Lease.Worker." + name for name in (
+        "WorkerClock.unique_copy", "WorkerClock.eventually_low", "WorkerClock.guard_outcomes", "WorkerClock.zero_guard_returned",
         "RetirementSchedule.history_suffix", "RetirementSchedule.normal_retirement",
         "RetirementSchedule.low_read_at", "ObservedRetirement.normal", "ObservedRetirement.joined",
     )])
+    facade["audit_theorems"]("Parallel.PoolBlockLog", [
+        f"ParallelPool.Lease.{role}.{theorem}" for role in ("Worker", "Caller")
+        for theorem in ("BlockLog.decoded_path", "MirLog.decode_blocks")
+    ])
+    facade["audit_theorems"]("Parallel.PoolMirClock", [
+        "ParallelPool.Lease.Worker.MirLog.clock", "ParallelPool.Lease.Worker.MirLog.callback_edge",
+        "ParallelPool.Lease.Caller.MirLog.clock",
+    ])
+    facade["audit_theorems"]("Parallel.PoolCallerLease", ["ParallelPool.Lease.Caller.Clock.normal_returned"])
     source = (root / "rust/src/pool.rs").read_text()
     with tempfile.TemporaryDirectory(prefix="pool-lease-") as temp:
         scratch=Path(temp)
@@ -432,7 +452,7 @@ def main():
             print(f"{target or 'host'}: closure lease, six worker completion paths and caller cleanup checked; mutants rejected.", flush=True)
     facade["audit_theorems"]("Parallel.PoolLease",["ParallelPool.Lease."+n for n in
         ("exact_object","no_address_confusion","scoped_invocation")])
-    facade["audit_theorems"]("Parallel.PoolVisibleLease", ["ParallelPool.Lease.dispatched_closure"])
+    facade["audit_theorems"]("Parallel.PoolVisibleLease", ["ParallelPool.Lease.dispatched_closure", "ParallelPool.Lease.retired_copy_object"])
     print("Lean checked the claimed object, both worker exits, cleanup and the next dispatch. Mutants were rejected.")
 
 if __name__ == "__main__":

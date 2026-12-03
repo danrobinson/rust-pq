@@ -73,9 +73,12 @@ for op in ("Iop_Sh32Ux4", "Iop_Sh64Ux2"):
 
 
 class Padding(Driver):
-    def __init__(self, path, image, bits):
+    def __init__(self, path, image, bits, parameters=None):
         n = 16 if bits == 256 else 32
-        row, param, *_ = objects(path, image, n, "s", "sha2")
+        if parameters is None:
+            row, param, *_ = objects(path, image, n, "s", "sha2")
+        else:
+            row, param = parameters
         super().__init__(row, param, "slh_sign_internal", "sha2")
         self.bits = bits
         self.block = bits // 4

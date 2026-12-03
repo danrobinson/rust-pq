@@ -67,6 +67,30 @@ def wrbytes(state, addr, data):
     state.memory.store(integer(state, addr), data, endness=BE)
 
 
+def page_chunks(at,size):
+    offset = 0
+    while offset<size:
+        width = min(size-offset,128,4096-(at+offset)%4096)
+        yield offset,width
+        offset += width
+
+
+def load_blocks(state,at,size):
+    return c.Concat(*(load(state,at+off,width) for off,width in page_chunks(at,size)))
+
+
+def store_blocks(state,at,value):
+    for off,width in page_chunks(at,value.size()//8):
+        wrbytes(state,at+off,value.get_bytes(off,width))
+
+
+def retire_frame(state,bottom,top):
+    # Separate cells keep a retired stack allocation inside angr's page geometry
+    # when the caller later merges the two authentication-path branches.
+    for off,width in page_chunks(bottom,top-bottom):
+        state.memory.store(bottom+off,blob('retired_frame',width),inspect=False)
+
+
 def chunks(name, size):
     return [(i, blob(name, min(size - i, 128))) for i in range(0, size, 128)]
 
@@ -171,11 +195,10 @@ def clobber_scratch(s):
     for i in range(18):
         setattr(s.regs, f"x{i}", c.BVS("scratch", 64))
     for i in range(32):
-        old = getattr(s.regs, f"q{i}")
         setattr(
             s.regs,
             f"q{i}",
-            c.Concat(c.BVS("scratch_high", 64), old[63:0])
+            c.Concat(c.BVS("scratch_high", 64), getattr(s.regs, f"d{i}"))
             if 8 <= i < 16
             else c.BVS("scratch_simd", 128),
         )

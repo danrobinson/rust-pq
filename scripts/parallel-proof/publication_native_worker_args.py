@@ -137,6 +137,7 @@ class WorkerReplay(HEADER['ArmHeaderReplay']):
         self.compare_kind, self.less, self.equal = None, None, None
         self.fetched = False
         self.bound = False
+        self.exhausted = False
         self.locked = False
         self.tags = self.calls = self.feature_reads = 0
         self.regs[self.abi[0]] = Address('capture')
@@ -201,6 +202,7 @@ class WorkerReplay(HEADER['ArmHeaderReplay']):
             if self.compare_kind != 'range' or self.less is None:
                 raise ValueError('native SHAKE worker bounds branch ignores its ticket and queue length')
             self.bound = self.less
+            self.exhausted = not self.less
             return not self.less
         if op in ('cbz', 'cbnz'):
             value = self.arm_read(args[0])
@@ -438,7 +440,10 @@ class PackedWorkerReplay(WorkerReplay):
 class ArmWorkerReplay(PackedWorkerReplay):
     def builtin_claim(self):
         claimed = self.claim(self.regs.get('x1'), self.regs.get('x0'))
+        # Both checked helper paths use integer registers only.
+        vectors = {reg: value for reg, value in self.regs.items() if reg.startswith('q')}
         self.return_from_call()
+        self.regs.update(vectors)
         self.regs['x0'] = claimed
 
     def branch(self, op, args):
@@ -1188,7 +1193,7 @@ def check_trace(obj, sec, code, first, target, cache, initializer, replay, sette
             raise ValueError('native SHAKE worker leaves its decoded body')
         op, args = code[pc]
         if op in ('ret', 'retq'):
-            if replay.inside or replay.bound or replay.tags or not replay.fetched:
+            if replay.inside or replay.bound or replay.tags or not replay.fetched or not replay.exhausted:
                 raise ValueError('native SHAKE worker returns without the expected ticket dispatch')
             if (replay.regs[replay.sp] != Address('stack') or args
                     or any(replay.regs.get(reg) != value for reg, value in replay.saved.items())
@@ -1323,6 +1328,23 @@ def check_worker_loop(replay_type, obj, n, params, width, observations, trace, e
         raise ValueError('native packed worker reclaims after an exhausted backedge ticket')
 
 
+def check_sha2_entry(objdump, path, obj, functions, n):
+    worker, = [name for name in functions if name.startswith('_RNC')
+               and f'8sha2_ops13sign_parallelKj{n:x}_Es2_0' in name]
+    symbol = obj.spelling(worker)
+    section, entry = CORE['address_of'](obj, symbol)
+    decoder = CORE['DECODERS']['aarch64' if obj.arm else 'x86']
+    code, _ = decoder(objdump, path, symbol)
+    worker_type = ArmWorkerReplay if obj.arm else IntelWorkerReplay
+    replay = worker_type(obj, n, 1, 1, 0, 1, 0, False)
+    if obj.arm:
+        for i in range(8, 16):
+            reg = f'q{i}'
+            replay.qwrite(reg, CORE['symbolic_bits'](f'saved d{i} bit ', 64))
+            replay.saved[reg] = replay.regs[reg]
+    check_trace(obj, section, code, entry, None, None, None, replay)
+
+
 def check(objdump, path, target, functions, setters, *, apple_runtime_sha3=False):
     if not target.startswith(('aarch64-', 'x86_64-')):
         return
@@ -1345,6 +1367,7 @@ def check(objdump, path, target, functions, setters, *, apple_runtime_sha3=False
         arm_permute = CORE['address_of'](obj, CORE['entry'](obj, functions, marker))
     parameters = GROUP['checked_parameter_fields']()
     for n in (16, 24, 32):
+        check_sha2_entry(objdump, path, obj, functions, n)
         (worker,) = [name for name in functions
                      if name.startswith('_RNC') and f'9shake_ops13sign_parallelKj{n:x}_Es2_0' in name]
         helper = '10fors_nodes' if linux_arm else '16fors_group_level'

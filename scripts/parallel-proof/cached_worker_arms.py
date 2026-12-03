@@ -1,6 +1,30 @@
 """Check normal operand flow in the cached worker's XMSS and direct FORS node arms."""
 
 
+import re
+import subprocess
+
+
+def audit_proofs(path, code, names, external, run, lean):
+    """Allow only Lean's foundational axioms and the declared Rust interfaces."""
+    allowed = {"propext", "Classical.choice", "Quot.sound", "address.Adrs", "hash.Seed",
+               "core.sync.atomic.Atomic", "core.sync.atomic.private.Align4", "core.sync.atomic.private.Align8",
+               "std.sync.once_lock.OnceLock"} | set(external)
+    path.write_text("\n\n".join(code) + "\n" + "\n".join("#print axioms " + name for name in names) + "\n")
+    try:
+        result = run(["lake", "env", "lean", path], lean, text=True, stdout=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Lean rejected {path.name}\n{error.stdout}") from error
+    for name in names:
+        reports = re.findall(rf"^'{re.escape(name)}' (?:does not depend on any axioms|depends on axioms: "
+                             r"\[([^\]]*)\])$", result.stdout, re.MULTILINE)
+        if len(reports) != 1:
+            raise ValueError(f"missing axiom report for {name}")
+        unexpected = {a.strip() for a in reports[0].split(",") if a.strip()} - allowed
+        if unexpected:
+            raise ValueError(f"{name} uses unexpected axioms: {sorted(unexpected)}")
+
+
 FIELDS = {"Xmss": ("layer", "height", "slot"), "ForsNode": ("height", "node_idx", "slot"),
           "ForsSmall": ("tree", "idx", "small_end"),
           "ForsGroupLevel": ("first", "active", "height"),
@@ -246,9 +270,9 @@ def check_ticket_claim(translated, declaration, family):
         raise ValueError(f"{family} cached ticket dispatch no longer uses the claimed job")
 
 
-def check_arm(translated, declaration, family, constructor="Xmss", *, packed_enabled=True):
+def check_arm(translated, declaration, family, constructor="Xmss", *, packed_enabled=True, arguments=None):
     branch, job, variant = worker_arm(translated, declaration, constructor)
-    values = {1: "closure", job: "job"}
+    values = {**({1: "closure"} if arguments is None else arguments), job: "job"}
 
     def place(p):
         kind = p["kind"]

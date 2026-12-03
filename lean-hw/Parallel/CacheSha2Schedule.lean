@@ -25,6 +25,20 @@ theorem traces_length {N : Usize} {J : Type} (run : J → Result (List (Nat × A
     subst physical
     simp [ih _ rest]
 
+theorem traces_lookup {N : Usize} {J : Type} (run : J → Result (List (Nat × Array U8 N)))
+    (jobs : List (U64 × J)) (physical : List (List (Nat × Array U8 N))) (ready : traces run jobs=ok physical)
+    (i : Nat) (row : U64 × J) (lookup : jobs[i]?=some row) :
+    ∃ ws, physical[i]?=some ws ∧ run row.2=ok ws := by
+  induction jobs generalizing physical i with
+  | nil => simp at lookup
+  | cons job tail ih =>
+    cases head : run job.2 <;> cases rest : traces run tail <;>
+      simp [traces,head,rest,bind_ok] at ready
+    subst physical
+    cases i with
+    | zero => simp_all
+    | succ i => exact ih _ rest i lookup
+
 theorem traces_spec {N : Usize} {J : Type} (run : J → Result (List (Nat × Array U8 N)))
     (slots : U64 × J → List Nat) (value : Nat → Spec.Bytes) (sorted : List (U64 × J))
     (correct : ∀ row ∈ sorted, run row.2 ⦃ writes => writes.map byteEntry=(slots row).map fun i => (i,value i) ⦄) :

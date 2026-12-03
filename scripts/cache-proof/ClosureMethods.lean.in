@@ -1,0 +1,90 @@
+namespace cache.FAMILY_ops.sign_parallel
+
+variable {N : Std.Usize}
+
+section Comparator
+open closure.Insts.CoreOpsFunctionFnMutPairShared0PairU64JobShared1PairU64JobOrdering
+open closure.Insts.CoreOpsFunctionFnOncePairShared0PairU64JobShared1PairU64JobOrdering
+
+theorem compare_mut (x y : Std.U64) (a b : Job) :
+    call_mut (N := N) () ((x,a),(y,b)) = ok (compare y.val x.val, ()) := by
+  simp [call_mut, core.cmp.impls.OrdU64.cmp, lift, bind_ok]
+
+theorem compare_once (x y : Std.U64) (a b : Job) :
+    call_once (N := N) () ((x,a),(y,b)) = ok (compare y.val x.val) := by
+  simp [call_once, compare_mut, bind_ok]
+
+theorem sort_less (x y : Std.U64) (a b : Job) :
+    (do let (o, _) ← (closure.Insts.CoreOpsFunctionFnMutPairShared0PairU64JobShared1PairU64JobOrdering N).call_mut () ((x,a),(y,b))
+        ok (o == Ordering.lt)) = ok (decide (y.val < x.val)) := by
+  change (do let (o, _) ← call_mut (N := N) () ((x,a),(y,b)); ok (o == Ordering.lt)) = _
+  have order : (compare y.val x.val == Ordering.lt) = decide (y.val < x.val) := by
+    apply Bool.eq_iff_iff.mpr
+    simp [Nat.compare_eq_lt]
+  simp [compare_mut, order]
+end Comparator
+
+section Queue
+open closure_1.Insts.CoreOpsFunctionFnMutTuplePairU64JobJob
+open closure_1.Insts.CoreOpsFunctionFnOnceTuplePairU64JobJob
+
+theorem job_mut (weight : Std.U64) (j : Job) :
+    call_mut (N := N) () (weight,j) = ok (j, ()) := rfl
+
+theorem job_once (weight : Std.U64) (j : Job) :
+    call_once (N := N) () (weight,j) = ok j := by simp [call_once, job_mut, bind_ok]
+
+theorem collect_jobs (items : List (Std.U64 × Job)) :
+    items.mapM (fun p => do
+      let (j, _) ← (closure_1.Insts.CoreOpsFunctionFnMutTuplePairU64JobJob N).call_mut () p
+      ok j) = ok (items.map Prod.snd) := by
+  induction items with
+  | nil => rfl
+  | cons pair items ih =>
+    obtain ⟨weight,j⟩ := pair
+    rw [List.mapM_cons, ih]
+    have one : (do let (a, _) ← call_mut (N := N) () (weight,j); ok a) = ok j := by
+      simp [job_mut]
+    rw [one]
+    change Std.bind (ok j) (fun a => Std.bind (ok (items.map Prod.snd)) (fun xs => ok (a :: xs))) = _
+    simp [bind_ok]
+end Queue
+
+section Slots
+local notation "fresh" => std.sync.once_lock.OnceLock.new (Array Std.U8 N)
+
+theorem xmss_slot_mut (i : Std.Usize) :
+    closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockArrayU8N.call_mut (N := N) () i =
+    (do let s ← fresh; ok (s, ())) := rfl
+
+theorem fors_slot_mut (i : Std.Usize) :
+    closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockArrayU8N.call_mut (N := N) () i =
+    (do let s ← fresh; ok (s, ())) := rfl
+
+theorem xmss_slot_once (i : Std.Usize) :
+    closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeOnceLockArrayU8N.call_once (N := N) () i =
+    fresh := by
+  simp [closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeOnceLockArrayU8N.call_once, xmss_slot_mut]
+
+theorem fors_slot_once (i : Std.Usize) :
+    closure_3.Insts.CoreOpsFunctionFnOnceTupleUsizeOnceLockArrayU8N.call_once (N := N) () i =
+    fresh := by
+  simp [closure_3.Insts.CoreOpsFunctionFnOnceTupleUsizeOnceLockArrayU8N.call_once, fors_slot_mut]
+end Slots
+
+section Worker
+open closure_4.Insts.CoreOpsFunctionFnMutTupleTuple
+open closure_4.Insts.CoreOpsFunctionFnOnceTupleTuple
+local notation "invoke" => _root_.cache.FAMILY_ops.sign_parallel.closure_4.Insts.CoreOpsFunctionFnTupleTuple.call
+
+theorem worker_mut (env : closure_4 N) :
+    call_mut env () = (do invoke env (); ok env) := rfl
+
+theorem worker_once (env : closure_4 N) :
+    call_once env () = invoke env () := by
+  simp [call_once, worker_mut]
+  change (invoke env () >>= fun x => ok x) = _
+  exact Aeneas.Std.bind_pure _
+end Worker
+
+end cache.FAMILY_ops.sign_parallel

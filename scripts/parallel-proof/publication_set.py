@@ -26,6 +26,47 @@ def blocks_of(body):
     return dict(zip(labels[1::2], labels[2::2]))
 
 
+def check_ticket_exits(body, target):
+    size = 4 if target.startswith('i686-') else 8
+    word = f'i{size * 8}'
+    blocks = blocks_of(body)
+    entry = blocks['start']
+
+    def field(base, offset):
+        if offset:
+            base = one(rf'^  ({REG}) = getelementptr inbounds nuw i8, ptr {re.escape(base)}, '
+                       rf'{word} {offset}$', entry, 'queue field address')[1]
+        return base
+
+    def load_ptr(address):
+        return one(rf'^  ({REG}) = load ptr, ptr {re.escape(address)}, align {size},',
+                   entry, 'captured pointer')[1]
+
+    counter = load_ptr('%_1')
+    queue = load_ptr(field('%_1', size))
+    length = field(queue, 2 * size)
+    pattern = re.compile(
+        rf'^  ({REG}) = atomicrmw add ptr {re.escape(counter)}, {word} 1 monotonic, align {size}\n'
+        rf'  ({REG}) = load {word}, ptr {re.escape(length)}, align {size}[^\n]*\n'
+        rf'  ({REG}) = icmp ult {word} \1, \2\n'
+        rf'  br i1 \3, label %([\w.-]+), label %([\w.-]+)\s*$', re.M)
+    returns = {name for name, block in blocks.items() if re.search(r'^  ret ', block, re.M)}
+    exit_block, = returns
+    if blocks[exit_block].strip() != 'ret void':
+        raise ValueError('ticket exhaustion exit has additional effects')
+    claims = set()
+    for name, block in blocks.items():
+        branch = pattern.search(block)
+        if branch:
+            if branch[5] != exit_block or branch[4] == exit_block:
+                raise ValueError('ticket exhaustion takes the wrong branch')
+            claims.add(name)
+        elif re.search(rf'\blabel %{re.escape(exit_block)}\b', block):
+            raise ValueError('worker returns without checking an exhausted ticket')
+    if 'start' not in claims or len(claims) != 2 or body.count('atomicrmw add ') != 2:
+        raise ValueError('expected initial and repeated claims on the captured counter')
+
+
 def check_callers(body, setter, target, width, family):
     apple = target.endswith('apple-darwin')
     word = 'i32' if target.startswith('i686-') else 'i64'
@@ -70,6 +111,24 @@ def arguments(caller, functions, family, digest, target, native_callers=None):
         raise ValueError('cached signer did not call one width-specific worker callback')
     worker = callbacks.pop()
     callback = functions[worker]
+    size = 4 if target.startswith('i686-') else 8
+    uses = [line.strip().split(', !', 1)[0] for line in body.splitlines()
+            if re.search(r'%next\.i\b', line)]
+    if uses != [
+        f'%next.i = alloca [{size} x i8], align {size}',
+        'call void @llvm.lifetime.start.p0(ptr nonnull %next.i)',
+        f'store i{8*size} 0, ptr %next.i, align {size}',
+        f'store ptr %next.i, ptr %fill.i, align {size}',
+        'call void @llvm.lifetime.end.p0(ptr nonnull %next.i)',
+    ]:
+        raise ValueError('cached counter initialization or closure capture changed')
+    check_ticket_exits(callback, target)
+    try:
+        check_ticket_exits(callback.replace(' 1 monotonic,', ' 0 monotonic,', 1), target)
+    except ValueError:
+        pass
+    else:
+        raise ValueError('ticket checker accepted a stalled counter')
     setter_pattern = rf'\b(?:call|invoke) [^\n@]*@({SYMBOL}8OnceLockAhj\w+_E10initialize{SYMBOL})\('
     setters = set(re.findall(setter_pattern, callback))
     inline_setters = set(re.findall(setter_pattern, body))
