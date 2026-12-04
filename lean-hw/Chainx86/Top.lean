@@ -10,7 +10,7 @@ theorem chains_spec (N : Usize) (state : Array U32 8#usize) (blocks : Intel.Chai
     chain_blocks N state blocks starts ends ⦃ r => Intel.Chain.Ended N state blocks r starts ends ⦄ := by
   have narrow := Avx2.Chain.chains_spec N state blocks starts ends hn hs he
   have pair := Intel.Chain.chains_spec N state blocks starts ends hn hs he
-  have portable := chain_blocks_portable_spec N hn state blocks starts ends hs he
+  have portable := ChainPortableRust.chain_blocks_portable_spec N hn state blocks starts ends hs he
   unfold chain_blocks
   simp only [if_neg (show ¬ N > 32#usize by scalar_tac),
     if_neg (show ¬ starts.len < blocks.len by scalar_tac),if_neg (show ¬ ends.len < blocks.len by scalar_tac)]
@@ -23,14 +23,18 @@ theorem chains_spec (N : Usize) (state : Array U32 8#usize) (blocks : Intel.Chai
     | exact portable
     | apply Chain.chains_spec N state blocks starts ends (by omega) hs he
 
-/-- The original portable operation is selected even on malformed dimension inputs. -/
+/-- The portable operation is selected even on malformed dimension inputs. It is the
+same function as the `hw-sha2` build's (`ChainPortableRust.portable_eq`). -/
 theorem fallback_eq (N : Usize) (state : Array U32 8#usize) (blocks : Intel.Chain.Rows) (starts ends : Slice U32)
     (bad : N.val > 32 ∨ starts.length < blocks.length ∨ ends.length < blocks.length) :
     chain_blocks N state blocks starts ends = hash.chain_blocks_portable N state blocks starts ends := by
   by_cases width : N > 32#usize
   · simp only [chain_blocks,if_pos width]
+    exact ChainPortableRust.portable_eq N state blocks starts ends
   by_cases start : starts.len < blocks.len
   · simp only [chain_blocks,if_neg width,if_pos start]
+    exact ChainPortableRust.portable_eq N state blocks starts ends
   have stop : ends.len < blocks.len := by rcases bad with h|h|h <;> scalar_tac
   simp only [chain_blocks,if_neg width,if_neg start,if_pos stop]
+  exact ChainPortableRust.portable_eq N state blocks starts ends
 end slhdsa.X86.Dispatch

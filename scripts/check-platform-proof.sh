@@ -32,7 +32,7 @@ extract() {
     proofdir=lean-hw
   fi
   case "$package" in
-    Parent512|Gather512|Keypadding|Store256|Digest256|Parentblock|Parentx86|Parentarm|Leaf256|Parent256|Chainni|Chainvectors|Chainwrite|Chainwide|Chainavx2|Chainx86|Wots|Wotsx86|Wotswide|Wotsapi|Treehash|Keccakscalar|S8word|S8table|S8driver|S512driver|S512schedule|Kdiag|Kgridbulk|Kxouter|Kmixed|Kmixedperm|Kavx|Ksha3|Kneon|Kavxperm|Kappleperm|Kappleone|Kapplebulk|Kappleouter|Kneonperm|Kxdispatch|Kadisp|Koriented|Kbulk|Kspongel|Shakeabs|Xmssroot|Xmsskeys|Streamround|Armstream|Streamstep|Streamscalar|Streamvector|X86remainder|X86stream) proofdir=lean-hw ;;
+    Parent512|Gather512|Keypadding|Store256|Digest256|Parentblock|Parentx86|Parentarm|Leaf256|Parent256|Chainni|Chainvectors|Chainwrite|Chainwide|Chainavx2|Chainportable|Chainx86|Wots|Wotsx86|Wotswide|Wotsapi|Treehash|Keccakscalar|S8word|S8table|S8driver|S512driver|S512schedule|Kdiag|Kgridbulk|Kxouter|Kmixed|Kmixedperm|Kavx|Ksha3|Kneon|Kavxperm|Kappleperm|Kappleone|Kapplebulk|Kappleouter|Kneonperm|Kxdispatch|Kadisp|Koriented|Kbulk|Kspongel|Shakeabs|Xmssroot|Xmsskeys|Streamround|Armstream|Streamstep|Streamscalar|Streamvector|X86remainder|X86stream) proofdir=lean-hw ;;
   esac
   mkdir "$scratch/$package"
   (cd rust && CARGO_TARGET_DIR="$root/rust/target/charon" "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas "$@" \
@@ -51,6 +51,8 @@ extract() {
       same_translation "$scratch/$package/$name.lean" "$proofdir/$package/$name.lean"
     done
   fi
+  # scripts/check-verify.sh reads which translations this run compared.
+  [ -z "${BOUND_TRANSLATIONS:-}" ] || echo "$package $arch" >> "$BOUND_TRANSLATIONS"
   if [ "$package" = Keypadding ] || [ "$package" = Parentblock ] || [ "$package" = Streamround ] || [ "$package" = Keccakscalar ] || [ "$package" = Koriented ]; then
     # All operations in this extraction are implemented by Aeneas.
     for template in "$scratch/$package/"*External_Template.lean; do
@@ -848,6 +850,24 @@ for name in remainder256 remainder512 single256 single512; do
   grep -Fx "'slhdsa.X86.Stream.$name' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/x86-rem-axioms"
 done
 
+# The x86 chain kernels fall back to the portable loop, which calls the x86
+# `sha256::compress` just checked. Its text is shared with every other target,
+# so it is translated for x86 here and its one call bound to that function.
+extract Chainportable ChainPortableRust chainportable --start-from 'crate::hash::chain_blocks_portable' \
+  --opaque 'crate::sha256::compress'
+echo sha256.compress > "$scratch/expected"
+cmp "$scratch/actual" "$scratch/expected"
+grep -Fx 'abbrev sha256.compress := X86RemainderRust.sha256.compress' lean-hw/Chainportable/FunsExternal.lean
+for package in Chainni Chainavx2 Chainx86; do
+  grep -Fx 'abbrev hash.chain_blocks_portable := ChainPortableRust.hash.chain_blocks_portable' "lean-hw/$package/FunsExternal.lean"
+done
+(cd lean-hw && lake build Chainportable.Proof && lake env lean --stdin > "$scratch/chain-portable-axioms" <<'LEAN'
+import Chainportable.Proof
+#print axioms ChainPortableRust.chain_blocks_portable_spec
+LEAN
+)
+grep -Fx "'ChainPortableRust.chain_blocks_portable_spec' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/chain-portable-axioms"
+
 (cd lean-hw && lake build Streamvector.Controls Streamvector.Groups Streamscalar.Ordered && lake env lean --stdin > "$scratch/stream-gather-axioms" <<'LEAN'
 import Streamvector.Controls
 import Streamvector.Groups
@@ -1033,23 +1053,6 @@ LEAN
 )
 grep -Fx "'slhdsa.X86.XmssRoot.batch_root_fips' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/xmssroot-axioms"
 
-platform_arch=i686-unknown-linux-gnu
-extract Keccakscalar KeccakScalarRust keccakscalar --start-from 'crate::shake256::permute'
-extract Shakeabs ShakeAbsRust shakeabs --start-from 'crate::shake256::shake256' --opaque 'crate::shake256::permute'
-echo 'shake256.permute' > "$scratch/expected"
-cmp "$scratch/actual" "$scratch/expected"
-(cd lean-hw && lake build Shakeabs.Top && lake env lean --stdin > "$scratch/shakeabs-axioms" <<'LEAN'
-import Shakeabs.Top
-#print axioms slhdsa.PlatformShake.shake256_fips
-LEAN
-)
-grep -Fx "'slhdsa.PlatformShake.shake256_fips' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/shakeabs-axioms"
-
-unset platform_arch
-python3 "$root/scripts/check-arm-api-proof.py"
-python3 "$root/scripts/check-platform-encoding.py"
-python3 "$root/scripts/check-portable-shake.py"
-sh "$root/scripts/check-keccak-assembly.sh"
 platform_arch=x86_64-unknown-linux-gnu
 extract S8word S8wordRust s8word --start-from 'crate::sha256::stream::expand'
 cat > "$scratch/expected" <<'NAMES'
@@ -1096,6 +1099,31 @@ import S8driver.Top
 LEAN
 )
 grep -Fx "'slhdsa.X86.Stream.Eight.prescheduled256' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/stream8-driver-axioms"
+unset platform_arch
+# Everything above is SHA-2; everything below is Keccak, the SHAKE parameter
+# sets and the wider interfaces. scripts/check-verify.sh stops here.
+if [ "${KERNEL_SCOPE:-all}" = sha2 ]; then
+  echo "SHA-2 kernels checked."
+  exit 0
+fi
+
+platform_arch=i686-unknown-linux-gnu
+extract Keccakscalar KeccakScalarRust keccakscalar --start-from 'crate::shake256::permute'
+extract Shakeabs ShakeAbsRust shakeabs --start-from 'crate::shake256::shake256' --opaque 'crate::shake256::permute'
+echo 'shake256.permute' > "$scratch/expected"
+cmp "$scratch/actual" "$scratch/expected"
+(cd lean-hw && lake build Shakeabs.Top && lake env lean --stdin > "$scratch/shakeabs-axioms" <<'LEAN'
+import Shakeabs.Top
+#print axioms slhdsa.PlatformShake.shake256_fips
+LEAN
+)
+grep -Fx "'slhdsa.PlatformShake.shake256_fips' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/shakeabs-axioms"
+
+unset platform_arch
+python3 "$root/scripts/check-arm-api-proof.py"
+python3 "$root/scripts/check-platform-encoding.py"
+python3 "$root/scripts/check-portable-shake.py"
+sh "$root/scripts/check-keccak-assembly.sh"
 platform_arch=x86_64-unknown-linux-gnu
 extract Kavx KavxRust kavx --start-from 'crate::shake256::parallel::avx512::round'
 cat > "$scratch/expected" <<'NAMES'
