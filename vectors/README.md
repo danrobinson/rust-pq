@@ -7,6 +7,9 @@ They are read by `rust/tests/acvp.rs` and by the Lean specification test (`lean/
 `arm-wrappers.txt`: the record of the twenty-eight intrinsic wrappers of the `hw-sha2` backends
 (`rust/src/sha256.rs` and `rust/src/sha512.rs`, modules `hw::arm`) on one processor (Apple M5),
 2,961 calls with their results (the first 1,745 for the eighteen SHA-256 wrappers, then 1,216
-for the ten SHA-512 wrappers, added on 2026-11-22). `cargo test --release --features hw-sha2` in `rust/` checks the processor it runs on
-against it (`ARM_VECTORS_WRITE=1` rewrites it instead); `lean-hw/ArmTest.lean` runs the Lean
+for the ten SHA-512 wrappers, added on 2026-11-22), followed by 64 calls of `sha512::hw::arm::store_be`,
+the one wrapper only the `platform-sha2` build has (added on 2026-12-04; 3,025 lines in all).
+`cargo test --release --features hw-sha2` in `rust/` checks the processor it runs on
+against the first 2,961, and `--features platform-sha2` against all of them (`ARM_VECTORS_WRITE=1`
+with `platform-sha2` rewrites the file instead); `lean-hw/ArmTest.lean` runs the Lean
 model of the wrappers on the same file.

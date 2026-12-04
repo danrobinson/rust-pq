@@ -87,7 +87,7 @@ fi
 
 # The model of the wrappers on the cases recorded from a processor
 # (vectors/arm-wrappers.txt).
-(cd lean-hw && lake build Keccakasm.ReleaseWitness Slhdsa.Proofs.Hw.Wrappers Slhdsa.Proofs.Hw512.Wrappers \
+(cd lean-hw && lake build Keccakasm.ReleaseWitness Slhdsa.Proofs.Hw.Wrappers Slhdsa.Proofs.Hw512.Wrappers Paired.Wrappers \
    && lake env lean --run ArmTest.lean ../vectors/arm-wrappers.txt)
 
 # No sorry, axiom, native_decide or bv_decide in any Lean source the hw-sha2

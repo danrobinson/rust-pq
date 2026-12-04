@@ -35,7 +35,7 @@ extract() {
     Parent512|Gather512|Keypadding|Store256|Digest256|Parentblock|Parentx86|Parentarm|Leaf256|Parent256|Chainni|Chainvectors|Chainwrite|Chainwide|Chainavx2|Chainx86|Wots|Wotsx86|Wotswide|Wotsapi|Treehash|Keccakscalar|S8word|S8table|S8driver|S512driver|S512schedule|Kdiag|Kgridbulk|Kxouter|Kmixed|Kmixedperm|Kavx|Ksha3|Kneon|Kavxperm|Kappleperm|Kappleone|Kapplebulk|Kappleouter|Kneonperm|Kxdispatch|Kadisp|Koriented|Kbulk|Kspongel|Shakeabs|Xmssroot|Xmsskeys|Streamround|Armstream|Streamstep|Streamscalar|Streamvector|X86remainder|X86stream) proofdir=lean-hw ;;
   esac
   mkdir "$scratch/$package"
-  (cd rust && "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas "$@" \
+  (cd rust && CARGO_TARGET_DIR="$root/rust/target/charon" "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas "$@" \
     --opaque "$opaque" --dest-file "$scratch/$llbc.llbc" -- \
     --locked --features platform-sha2 --target "$arch")
   .tools/aeneas/bin/aeneas -backend lean -abort-on-error -no-progress-bar -namespace "$namespace" \
@@ -114,6 +114,7 @@ done
 extract Paired PairedRust paired --start-from 'crate::sha512::paired::compress_parents'
 cat > "$scratch/expected" <<'NAMES'
 core.core_arch.arm_shared.neon.uint64x2_t
+core.hint.black_box
 sha512.hw.arm.add
 sha512.hw.arm.ext1
 sha512.hw.arm.load_be
@@ -122,15 +123,23 @@ sha512.hw.arm.sha512h
 sha512.hw.arm.sha512h2
 sha512.hw.arm.sha512su0
 sha512.hw.arm.sha512su1
-sha512.hw.arm.store_words
+sha512.hw.arm.store_be
 NAMES
 cmp "$scratch/actual" "$scratch/expected"
-(cd lean-hw && lake build Paired.Proof && lake env lean --stdin > "$scratch/paired-axioms.log" <<'LEAN'
+# `store_be` is the one wrapper only this build has. Paired/Wrappers.lean ties its
+# definition to the plain function ArmTest.lean runs on the recorded cases.
+(cd lean-hw && lake build Paired.Proof Paired.Wrappers && lake env lean --stdin > "$scratch/paired-axioms.log" <<'LEAN'
 import Paired.Proof
+import Paired.Wrappers
 #print axioms slhdsa.H512.Paired.parents_spec
+#print axioms slhdsa.H512.Paired.rounds_spec
+#print axioms slhdsa.wr512_store_be
+#print axioms slhdsa.wr512_store_be_undef
 LEAN
 )
-grep -Fx "'slhdsa.H512.Paired.parents_spec' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/paired-axioms.log"
+for name in H512.Paired.parents_spec H512.Paired.rounds_spec wr512_store_be wr512_store_be_undef; do
+  grep -Fx "'slhdsa.$name' depends on axioms: [propext, Classical.choice, Quot.sound]" "$scratch/paired-axioms.log"
+done
 extract Shani ShaNiRust shani --start-from 'crate::sha256::x86::compress_pair'
 cat > "$scratch/expected" <<'NAMES'
 core.core_arch.x86.__m128i

@@ -315,8 +315,9 @@ and, without the instructions (`Hw512/Guard.lean`), `compress_block512_undef`:
 
 - *The instruction model is the processor's behaviour.* This is tested, not proved.
   [vectors/arm-wrappers.txt](vectors/arm-wrappers.txt) records what the wrappers return on an
-  Apple M5 for 2,961 inputs (1,745 SHA-256, 1,216 SHA-512); `cargo test --features hw-sha2` checks the record against the
-  processor it runs on, and [lean-hw/ArmTest.lean](lean-hw/ArmTest.lean) runs the model on the
+  Apple M5 for 3,025 inputs (1,745 SHA-256, 1,216 SHA-512, and 64 for `sha512::hw::arm::store_be`, the one
+  wrapper only the `platform-sha2` paired SHA-512 kernel uses); `cargo test --features hw-sha2` checks the record against the
+  processor it runs on (`--features platform-sha2` for the last 64), and [lean-hw/ArmTest.lean](lean-hw/ArmTest.lean) runs the model on the
   same record. They agree on every case.
 - *Each wrapper does what its definition says*: that the intrinsic it calls is the instruction
   named, and that its bounds check covers the memory it touches. With the two vector types, the

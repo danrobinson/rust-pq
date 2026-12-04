@@ -307,6 +307,15 @@ pub(crate) mod hw {
                 unsafe { vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(b.as_ptr().add(at)))) }
             }
 
+            /// The two words of `a`, each big-endian, at `b[at..at + 16]`.
+            /// Only the paired kernel of the `platform-sha2` build uses it; its
+            /// meaning is defined in `lean-hw/Paired/FunsExternal.lean`.
+            #[cfg(feature = "platform-sha2")]
+            pub fn store_be(b: &mut [u8], at: usize, a: V) {
+                assert!(b.len() >= 16 && at <= b.len() - 16);
+                unsafe { vst1q_u8(b.as_mut_ptr().add(at), vrev64q_u8(vreinterpretq_u8_u64(a))) }
+            }
+
             /// Word-wise sum modulo 2^64.
             pub fn add(a: V, b: V) -> V {
                 unsafe { vaddq_u64(a, b) }

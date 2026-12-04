@@ -1,5 +1,6 @@
 import Slhdsa.Proofs.Hw.Wrappers
 import Slhdsa.Proofs.Hw512.Wrappers
+import Paired.Wrappers
 
 /-! Runs the Lean meaning of the intrinsic wrappers on the cases recorded
 from a processor in `vectors/arm-wrappers.txt`, which
@@ -14,6 +15,11 @@ resp. `Arm.haveSha512 = true`), equal to a plain function (an instruction of
 (`wWordsIn`, `w64WordsIn`, `wBytesIn`) for the ones that touch memory. Each case below
 calls those same functions and bounds checks, by name; only the parsing of the
 record is written here.
+
+The last cases (`store_be64`) are of the one wrapper only the `platform-sha2`
+build has, `sha512::hw::arm::store_be` of the paired SHA-512 kernel. It is
+defined in `Paired/FunsExternal.lean`, and `Paired/Wrappers.lean` proves it
+equal to the plain function `w64StoreBe` behind `wBytesIn`.
 
     lake env lean --run ArmTest.lean ../vectors/arm-wrappers.txt
 -/
@@ -83,6 +89,9 @@ def check (line : String) : Bool :=
   | ["load_be64", bs, i, "=", r] =>
     let b := bytesOf bs
     wBytesIn b.length i.toNat! && w64LoadBe b i.toNat! == vec2 r
+  | ["store_be64", bs, i, v, "=", r] =>
+    let b := bytesOf bs
+    wBytesIn b.length i.toNat! && w64StoreBe b i.toNat! (vec2 v) == bytesOf r
   | ["add64", a, b, "=", r] => Arm.ADD2 (vec2 a) (vec2 b) == vec2 r
   | ["ext1", a, b, "=", r] => Arm.EXT1 (vec2 a) (vec2 b) == vec2 r
   | ["sha512su0", a, b, "=", r] => Arm.SHA512SU0 (vec2 a) (vec2 b) == vec2 r
