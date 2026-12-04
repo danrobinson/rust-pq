@@ -6,7 +6,7 @@ root=$PWD
 export PATH="$HOME/.cargo/bin:$HOME/.elan/bin:$PATH"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-(cd rust && "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas --start-from 'crate::fors::wide::subtree' \
+(cd rust && CARGO_TARGET_DIR="$root/rust/target/charon" "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas --start-from 'crate::fors::wide::subtree' \
   --opaque 'crate::sha256::x86::fors_leaves' --opaque 'crate::sha256::x86::fors_parents' \
   --opaque 'crate::sha512::parents::parents' --opaque 'crate::hash::thash_pair' \
   --dest-file "$scratch/xfors.llbc" -- --locked --features platform-sha2 --target x86_64-unknown-linux-gnu)

@@ -18,6 +18,13 @@ os.environ["PATH"] = os.pathsep.join(str(Path.home() / tool / "bin") for tool in
 
 
 def run(args, cwd, **kwargs):
+    # Charon compiles against its own build of the standard library
+    # (~/.cache/charon), and Cargo's fingerprints do not record that. Dependencies
+    # left in the crate's target directory by a plain nightly build of the same
+    # target look fresh to Cargo and then fail to load ("can't find crate").
+    # Charon therefore builds in a directory of its own.
+    if Path(str(args[0])).name == "charon" and "env" not in kwargs:
+        kwargs["env"] = {**os.environ, "CARGO_TARGET_DIR": str(Path(cwd) / "target" / "charon")}
     return subprocess.run(args, cwd=cwd, check=True, **kwargs)
 
 
