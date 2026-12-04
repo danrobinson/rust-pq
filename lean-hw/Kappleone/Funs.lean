@@ -31,58 +31,101 @@ namespace KappleoneRust
 def sha512.hw.arm.available : Result Bool := do
   ok true
 
-/-- [slhdsa::shake256::parallel::single::{impl core::ops::function::FnMut<(usize,), [u64; 2usize]> for slhdsa::shake256::parallel::single::{closure}<'_0>}::call_mut]:
-    Source: 'src/shake256/parallel.rs', lines 343:41-343:62 -/
-def
-  shake256.parallel.single.closure.Insts.CoreOpsFunctionFnMutTupleUsizeArrayU642.call_mut
-  (c : shake256.parallel.single.closure) (tupled_args : Std.Usize) :
-  Result ((Array Std.U64 2#usize) × shake256.parallel.single.closure)
-  := do
-  let i ← Array.index_usize c tupled_args
-  let a := Array.repeat 2#usize i
-  ok (a, c)
+/-- [slhdsa::shake256::RC]
+    Source: 'src/shake256.rs', lines 31:0-56:2 -/
+@[global_simps, irreducible]
+def shake256.RC : Array Std.U64 24#usize :=
+  Array.make 24#usize [
+    1#u64, 32898#u64, 9223372036854808714#u64, 9223372039002292224#u64,
+    32907#u64, 2147483649#u64, 9223372039002292353#u64,
+    9223372036854808585#u64, 138#u64, 136#u64, 2147516425#u64, 2147483658#u64,
+    2147516555#u64, 9223372036854775947#u64, 9223372036854808713#u64,
+    9223372036854808579#u64, 9223372036854808578#u64, 9223372036854775936#u64,
+    32778#u64, 9223372039002259466#u64, 9223372039002292353#u64,
+    9223372036854808704#u64, 2147483649#u64, 9223372039002292232#u64
+    ]
 
-/-- [slhdsa::shake256::parallel::single::{impl core::ops::function::FnOnce<(usize,), [u64; 2usize]> for slhdsa::shake256::parallel::single::{closure}<'_0>}::call_once]:
-    Source: 'src/shake256/parallel.rs', lines 343:41-343:62 -/
+/-- [slhdsa::shake256::parallel::sha3::single::{impl core::ops::function::FnMut<(u64,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::single::{closure}}::call_mut]:
+    Source: 'src/shake256/parallel.rs', lines 437:30-437:54 -/
 def
-  shake256.parallel.single.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeArrayU642.call_once
-  (c : shake256.parallel.single.closure) (i : Std.Usize) :
-  Result (Array Std.U64 2#usize)
+  shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnMutTupleU64uint64x2_t.call_mut
+  (c : shake256.parallel.sha3.single.closure) (tupled_args : Std.U64) :
+  Result (core.core_arch.arm_shared.neon.uint64x2_t ×
+    shake256.parallel.sha3.single.closure)
   := do
-  let (a, _) ←
-    shake256.parallel.single.closure.Insts.CoreOpsFunctionFnMutTupleUsizeArrayU642.call_mut
+  let uxt ← core.core_arch.arm_shared.neon.generated.vdupq_n_u64 tupled_args
+  ok (uxt, c)
+
+/-- [slhdsa::shake256::parallel::sha3::single::{impl core::ops::function::FnOnce<(u64,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::single::{closure}}::call_once]:
+    Source: 'src/shake256/parallel.rs', lines 437:30-437:54 -/
+def
+  shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnOnceTupleU64uint64x2_t.call_once
+  (c : shake256.parallel.sha3.single.closure) (i : Std.U64) :
+  Result core.core_arch.arm_shared.neon.uint64x2_t
+  := do
+  let (uxt, _) ←
+    shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnMutTupleU64uint64x2_t.call_mut
       c i
-  ok a
+  ok uxt
 
-/-- Trait implementation: [slhdsa::shake256::parallel::single::{impl core::ops::function::FnOnce<(usize,), [u64; 2usize]> for slhdsa::shake256::parallel::single::{closure}<'_0>}]
-    Source: 'src/shake256/parallel.rs', lines 343:41-343:62 -/
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::single::{impl core::ops::function::FnOnce<(u64,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::single::{closure}}]
+    Source: 'src/shake256/parallel.rs', lines 437:30-437:54 -/
 @[reducible]
 def
-  shake256.parallel.single.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeArrayU642
-  : core.ops.function.FnOnce shake256.parallel.single.closure Std.Usize (Array
-  Std.U64 2#usize) := {
+  shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnOnceTupleU64uint64x2_t
+  : core.ops.function.FnOnce shake256.parallel.sha3.single.closure Std.U64
+  core.core_arch.arm_shared.neon.uint64x2_t := {
   call_once :=
-    shake256.parallel.single.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeArrayU642.call_once
+    shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnOnceTupleU64uint64x2_t.call_once
 }
 
-/-- Trait implementation: [slhdsa::shake256::parallel::single::{impl core::ops::function::FnMut<(usize,), [u64; 2usize]> for slhdsa::shake256::parallel::single::{closure}<'_0>}]
-    Source: 'src/shake256/parallel.rs', lines 343:41-343:62 -/
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::single::{impl core::ops::function::FnMut<(u64,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::single::{closure}}]
+    Source: 'src/shake256/parallel.rs', lines 437:30-437:54 -/
 @[reducible]
 def
-  shake256.parallel.single.closure.Insts.CoreOpsFunctionFnMutTupleUsizeArrayU642
-  : core.ops.function.FnMut shake256.parallel.single.closure Std.Usize (Array
-  Std.U64 2#usize) := {
+  shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnMutTupleU64uint64x2_t
+  : core.ops.function.FnMut shake256.parallel.sha3.single.closure Std.U64
+  core.core_arch.arm_shared.neon.uint64x2_t := {
   FnOnceInst :=
-    shake256.parallel.single.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeArrayU642
+    shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnOnceTupleU64uint64x2_t
   call_mut :=
-    shake256.parallel.single.closure.Insts.CoreOpsFunctionFnMutTupleUsizeArrayU642.call_mut
+    shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnMutTupleU64uint64x2_t.call_mut
 }
 
-/-- [slhdsa::shake256::parallel::single]: loop body 0:
-    Source: 'src/shake256/parallel.rs', lines 347:4-349:5 -/
+/-- [slhdsa::shake256::parallel::sha3::single]: loop body 0:
+    Source: 'src/shake256/parallel.rs', lines 438:8-440:9 -/
 @[rust_loop_body]
-def shake256.parallel.single_loop.body
-  (words : Array (Array Std.U64 2#usize) 25#usize)
+def shake256.parallel.sha3.single_loop0.body
+  (iter : core.slice.iter.Iter Std.U64)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (ControlFlow ((core.slice.iter.Iter Std.U64) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize)) (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => ok (done a)
+  | some rc =>
+    let a1 ← shake256.parallel.sha3.round a rc
+    ok (cont (iter1, a1))
+
+/-- [slhdsa::shake256::parallel::sha3::single]: loop 0:
+    Source: 'src/shake256/parallel.rs', lines 438:8-440:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.single_loop0
+  (iter : core.slice.iter.Iter Std.U64)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  := do
+  loop
+    (fun (iter1, a1) => shake256.parallel.sha3.single_loop0.body iter1 a1)
+    (iter, a)
+
+/-- [slhdsa::shake256::parallel::sha3::single]: loop body 1:
+    Source: 'src/shake256/parallel.rs', lines 441:8-443:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.single_loop1.body
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
   (iter : core.ops.range.Range Std.Usize) (state : Array Std.U64 25#usize) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U64
     25#usize)) (Array Std.U64 25#usize))
@@ -92,36 +135,46 @@ def shake256.parallel.single_loop.body
   match o with
   | none => ok (done state)
   | some i =>
-    let a ← Array.index_usize words i
-    let i1 ← Array.index_usize a 0#usize
+    let uxt ← Array.index_usize a i
+    let i1 ←
+      core.core_arch.arm_shared.neon.generated.vgetq_lane_u64 0#i32 uxt
     let a1 ← Array.update state i i1
     ok (cont (iter1, a1))
 
-/-- [slhdsa::shake256::parallel::single]: loop 0:
-    Source: 'src/shake256/parallel.rs', lines 347:4-349:5 -/
+/-- [slhdsa::shake256::parallel::sha3::single]: loop 1:
+    Source: 'src/shake256/parallel.rs', lines 441:8-443:9 -/
 @[rust_loop]
-def shake256.parallel.single_loop
+def shake256.parallel.sha3.single_loop1
   (iter : core.ops.range.Range Std.Usize) (state : Array Std.U64 25#usize)
-  (words : Array (Array Std.U64 2#usize) 25#usize) :
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
   Result (Array Std.U64 25#usize)
   := do
   loop
-    (fun (iter1, state1) => shake256.parallel.single_loop.body words iter1
+    (fun (iter1, state1) => shake256.parallel.sha3.single_loop1.body a iter1
       state1)
     (iter, state)
 
+/-- [slhdsa::shake256::parallel::sha3::single]:
+    Source: 'src/shake256/parallel.rs', lines 436:4-444:5 -/
+def shake256.parallel.sha3.single
+  (state : Array Std.U64 25#usize) : Result (Array Std.U64 25#usize) := do
+  let a ←
+    core.array.Array.map
+      shake256.parallel.sha3.single.closure.Insts.CoreOpsFunctionFnMutTupleU64uint64x2_t
+      state ()
+  let iter ←
+    SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+      shake256.RC
+  let a1 ← shake256.parallel.sha3.single_loop0 iter a
+  shake256.parallel.sha3.single_loop1 { start := 0#usize, «end» := 25#usize }
+    state a1
+
 /-- [slhdsa::shake256::parallel::single]:
-    Source: 'src/shake256/parallel.rs', lines 342:0-350:1 -/
+    Source: 'src/shake256/parallel.rs', lines 705:0-709:1 -/
 def shake256.parallel.single
   (state : Array Std.U64 25#usize) : Result (Array Std.U64 25#usize) := do
-  let words ←
-    core.array.from_fn 25#usize
-      shake256.parallel.single.closure.Insts.CoreOpsFunctionFnMutTupleUsizeArrayU642
-      state
   let b ← sha512.hw.arm.available
   massert b
-  let words1 ← shake256.parallel.sha3.permute words
-  shake256.parallel.single_loop { start := 0#usize, «end» := 25#usize } state
-    words1
+  shake256.parallel.sha3.single state
 
 end KappleoneRust

@@ -25,6 +25,651 @@ noncomputable section
 
 namespace KapplepermRust
 
+/-- [slhdsa::shake256::parallel::sha3::round_inplace]:
+    Source: 'src/shake256/parallel.rs', lines 169:4-228:5 -/
+def shake256.parallel.sha3.round_inplace
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) (rc : Std.U64)
+  :
+  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  := do
+  let uxt ← Array.index_usize a 0#usize
+  let uxt1 ← Array.index_usize a 5#usize
+  let uxt2 ← Array.index_usize a 10#usize
+  let uxt3 ← Array.index_usize a 15#usize
+  let uxt4 ← Array.index_usize a 20#usize
+  let uxt5 ← core.core_arch.aarch64.neon.generated.veor3q_u64 uxt2 uxt3 uxt4
+  let uxt6 ← core.core_arch.aarch64.neon.generated.veor3q_u64 uxt uxt1 uxt5
+  let uxt7 ← Array.index_usize a 1#usize
+  let uxt8 ← Array.index_usize a 6#usize
+  let uxt9 ← Array.index_usize a 11#usize
+  let uxt10 ← Array.index_usize a 16#usize
+  let uxt11 ← Array.index_usize a 21#usize
+  let uxt12 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt9 uxt10 uxt11
+  let uxt13 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt7 uxt8 uxt12
+  let uxt14 ← Array.index_usize a 2#usize
+  let uxt15 ← Array.index_usize a 7#usize
+  let uxt16 ← Array.index_usize a 12#usize
+  let uxt17 ← Array.index_usize a 17#usize
+  let uxt18 ← Array.index_usize a 22#usize
+  let uxt19 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt16 uxt17 uxt18
+  let uxt20 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt14 uxt15 uxt19
+  let uxt21 ← Array.index_usize a 3#usize
+  let uxt22 ← Array.index_usize a 8#usize
+  let uxt23 ← Array.index_usize a 13#usize
+  let uxt24 ← Array.index_usize a 18#usize
+  let uxt25 ← Array.index_usize a 23#usize
+  let uxt26 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt23 uxt24 uxt25
+  let uxt27 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt21 uxt22 uxt26
+  let uxt28 ← Array.index_usize a 4#usize
+  let uxt29 ← Array.index_usize a 9#usize
+  let uxt30 ← Array.index_usize a 14#usize
+  let uxt31 ← Array.index_usize a 19#usize
+  let uxt32 ← Array.index_usize a 24#usize
+  let uxt33 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt30 uxt31 uxt32
+  let uxt34 ←
+    core.core_arch.aarch64.neon.generated.veor3q_u64 uxt28 uxt29 uxt33
+  let uxt35 ←
+    Array.index_usize (Array.make 5#usize [ uxt6, uxt13, uxt20, uxt27, uxt34 ])
+      4#usize
+  let uxt36 ←
+    Array.index_usize (Array.make 5#usize [ uxt6, uxt13, uxt20, uxt27, uxt34 ])
+      1#usize
+  let uxt37 ← core.core_arch.aarch64.neon.generated.vrax1q_u64 uxt35 uxt36
+  let uxt38 ←
+    Array.index_usize (Array.make 5#usize [ uxt6, uxt13, uxt20, uxt27, uxt34 ])
+      0#usize
+  let uxt39 ←
+    Array.index_usize (Array.make 5#usize [ uxt6, uxt13, uxt20, uxt27, uxt34 ])
+      2#usize
+  let uxt40 ← core.core_arch.aarch64.neon.generated.vrax1q_u64 uxt38 uxt39
+  let uxt41 ←
+    Array.index_usize (Array.make 5#usize [ uxt6, uxt13, uxt20, uxt27, uxt34 ])
+      3#usize
+  let uxt42 ← core.core_arch.aarch64.neon.generated.vrax1q_u64 uxt36 uxt41
+  let uxt43 ← core.core_arch.aarch64.neon.generated.vrax1q_u64 uxt39 uxt35
+  let uxt44 ← core.core_arch.aarch64.neon.generated.vrax1q_u64 uxt41 uxt38
+  let uxt45 ←
+    Array.index_usize
+      (Array.make 5#usize [ uxt37, uxt40, uxt42, uxt43, uxt44 ]) 1#usize
+  let t ← core.core_arch.aarch64.neon.generated.vxarq_u64 63#i32 uxt7 uxt45
+  let uxt46 ←
+    Array.index_usize
+      (Array.make 5#usize [ uxt37, uxt40, uxt42, uxt43, uxt44 ]) 0#usize
+  let uxt47 ← core.core_arch.arm_shared.neon.generated.veorq_u64 uxt uxt46
+  let a1 ← Array.update a 0#usize uxt47
+  let uxt48 ← Array.index_usize a1 6#usize
+  let uxt49 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 20#i32 uxt48 uxt45
+  let a2 ← Array.update a1 1#usize uxt49
+  let uxt50 ← Array.index_usize a2 9#usize
+  let uxt51 ←
+    Array.index_usize
+      (Array.make 5#usize [ uxt37, uxt40, uxt42, uxt43, uxt44 ]) 4#usize
+  let uxt52 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 44#i32 uxt50 uxt51
+  let a3 ← Array.update a2 6#usize uxt52
+  let uxt53 ← Array.index_usize a3 22#usize
+  let uxt54 ←
+    Array.index_usize
+      (Array.make 5#usize [ uxt37, uxt40, uxt42, uxt43, uxt44 ]) 2#usize
+  let uxt55 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 3#i32 uxt53 uxt54
+  let a4 ← Array.update a3 9#usize uxt55
+  let uxt56 ← Array.index_usize a4 14#usize
+  let uxt57 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 25#i32 uxt56 uxt51
+  let a5 ← Array.update a4 22#usize uxt57
+  let uxt58 ← Array.index_usize a5 20#usize
+  let uxt59 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 46#i32 uxt58 uxt46
+  let a6 ← Array.update a5 14#usize uxt59
+  let uxt60 ← Array.index_usize a6 2#usize
+  let uxt61 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 2#i32 uxt60 uxt54
+  let a7 ← Array.update a6 20#usize uxt61
+  let uxt62 ← Array.index_usize a7 12#usize
+  let uxt63 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 21#i32 uxt62 uxt54
+  let a8 ← Array.update a7 2#usize uxt63
+  let uxt64 ← Array.index_usize a8 13#usize
+  let uxt65 ←
+    Array.index_usize
+      (Array.make 5#usize [ uxt37, uxt40, uxt42, uxt43, uxt44 ]) 3#usize
+  let uxt66 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 39#i32 uxt64 uxt65
+  let a9 ← Array.update a8 12#usize uxt66
+  let uxt67 ← Array.index_usize a9 19#usize
+  let uxt68 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 56#i32 uxt67 uxt51
+  let a10 ← Array.update a9 13#usize uxt68
+  let uxt69 ← Array.index_usize a10 23#usize
+  let uxt70 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 8#i32 uxt69 uxt65
+  let a11 ← Array.update a10 19#usize uxt70
+  let uxt71 ← Array.index_usize a11 15#usize
+  let uxt72 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 23#i32 uxt71 uxt46
+  let a12 ← Array.update a11 23#usize uxt72
+  let uxt73 ← Array.index_usize a12 4#usize
+  let uxt74 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 37#i32 uxt73 uxt51
+  let a13 ← Array.update a12 15#usize uxt74
+  let uxt75 ← Array.index_usize a13 24#usize
+  let uxt76 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 50#i32 uxt75 uxt51
+  let a14 ← Array.update a13 4#usize uxt76
+  let uxt77 ← Array.index_usize a14 21#usize
+  let uxt78 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 62#i32 uxt77 uxt45
+  let a15 ← Array.update a14 24#usize uxt78
+  let uxt79 ← Array.index_usize a15 8#usize
+  let uxt80 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 9#i32 uxt79 uxt65
+  let a16 ← Array.update a15 21#usize uxt80
+  let uxt81 ← Array.index_usize a16 16#usize
+  let uxt82 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 19#i32 uxt81 uxt45
+  let a17 ← Array.update a16 8#usize uxt82
+  let uxt83 ← Array.index_usize a17 5#usize
+  let uxt84 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 28#i32 uxt83 uxt46
+  let a18 ← Array.update a17 16#usize uxt84
+  let uxt85 ← Array.index_usize a18 3#usize
+  let uxt86 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 36#i32 uxt85 uxt65
+  let a19 ← Array.update a18 5#usize uxt86
+  let uxt87 ← Array.index_usize a19 18#usize
+  let uxt88 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 43#i32 uxt87 uxt65
+  let a20 ← Array.update a19 3#usize uxt88
+  let uxt89 ← Array.index_usize a20 17#usize
+  let uxt90 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 49#i32 uxt89 uxt54
+  let a21 ← Array.update a20 18#usize uxt90
+  let uxt91 ← Array.index_usize a21 11#usize
+  let uxt92 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 54#i32 uxt91 uxt45
+  let a22 ← Array.update a21 17#usize uxt92
+  let uxt93 ← Array.index_usize a22 7#usize
+  let uxt94 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 58#i32 uxt93 uxt54
+  let a23 ← Array.update a22 11#usize uxt94
+  let uxt95 ← Array.index_usize a23 10#usize
+  let uxt96 ←
+    core.core_arch.aarch64.neon.generated.vxarq_u64 61#i32 uxt95 uxt46
+  let a24 ← Array.update a23 7#usize uxt96
+  let a25 ← Array.update a24 10#usize t
+  let b0 ← Array.index_usize a25 0#usize
+  let i ← 0#usize + 1#usize
+  let b1 ← Array.index_usize a25 i
+  let i1 ← 0#usize + 2#usize
+  let b2 ← Array.index_usize a25 i1
+  let i2 ← 0#usize + 3#usize
+  let b3 ← Array.index_usize a25 i2
+  let i3 ← 0#usize + 4#usize
+  let b4 ← Array.index_usize a25 i3
+  let uxt97 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b0 b2 b1
+  let a26 ← Array.update a25 0#usize uxt97
+  let uxt98 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b1 b3 b2
+  let a27 ← Array.update a26 i uxt98
+  let uxt99 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b2 b4 b3
+  let a28 ← Array.update a27 i1 uxt99
+  let uxt100 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b3 b0 b4
+  let a29 ← Array.update a28 i2 uxt100
+  let uxt101 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b4 b1 b0
+  let a30 ← Array.update a29 i3 uxt101
+  let b01 ← Array.index_usize a30 5#usize
+  let i4 ← 5#usize + 1#usize
+  let b11 ← Array.index_usize a30 i4
+  let i5 ← 5#usize + 2#usize
+  let b21 ← Array.index_usize a30 i5
+  let i6 ← 5#usize + 3#usize
+  let b31 ← Array.index_usize a30 i6
+  let i7 ← 5#usize + 4#usize
+  let b41 ← Array.index_usize a30 i7
+  let uxt102 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b01 b21 b11
+  let a31 ← Array.update a30 5#usize uxt102
+  let uxt103 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b11 b31 b21
+  let a32 ← Array.update a31 i4 uxt103
+  let uxt104 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b21 b41 b31
+  let a33 ← Array.update a32 i5 uxt104
+  let uxt105 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b31 b01 b41
+  let a34 ← Array.update a33 i6 uxt105
+  let uxt106 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b41 b11 b01
+  let a35 ← Array.update a34 i7 uxt106
+  let b02 ← Array.index_usize a35 10#usize
+  let i8 ← 10#usize + 1#usize
+  let b12 ← Array.index_usize a35 i8
+  let i9 ← 10#usize + 2#usize
+  let b22 ← Array.index_usize a35 i9
+  let i10 ← 10#usize + 3#usize
+  let b32 ← Array.index_usize a35 i10
+  let i11 ← 10#usize + 4#usize
+  let b42 ← Array.index_usize a35 i11
+  let uxt107 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b02 b22 b12
+  let a36 ← Array.update a35 10#usize uxt107
+  let uxt108 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b12 b32 b22
+  let a37 ← Array.update a36 i8 uxt108
+  let uxt109 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b22 b42 b32
+  let a38 ← Array.update a37 i9 uxt109
+  let uxt110 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b32 b02 b42
+  let a39 ← Array.update a38 i10 uxt110
+  let uxt111 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b42 b12 b02
+  let a40 ← Array.update a39 i11 uxt111
+  let b03 ← Array.index_usize a40 15#usize
+  let i12 ← 15#usize + 1#usize
+  let b13 ← Array.index_usize a40 i12
+  let i13 ← 15#usize + 2#usize
+  let b23 ← Array.index_usize a40 i13
+  let i14 ← 15#usize + 3#usize
+  let b33 ← Array.index_usize a40 i14
+  let i15 ← 15#usize + 4#usize
+  let b43 ← Array.index_usize a40 i15
+  let uxt112 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b03 b23 b13
+  let a41 ← Array.update a40 15#usize uxt112
+  let uxt113 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b13 b33 b23
+  let a42 ← Array.update a41 i12 uxt113
+  let uxt114 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b23 b43 b33
+  let a43 ← Array.update a42 i13 uxt114
+  let uxt115 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b33 b03 b43
+  let a44 ← Array.update a43 i14 uxt115
+  let uxt116 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b43 b13 b03
+  let a45 ← Array.update a44 i15 uxt116
+  let b04 ← Array.index_usize a45 20#usize
+  let i16 ← 20#usize + 1#usize
+  let b14 ← Array.index_usize a45 i16
+  let i17 ← 20#usize + 2#usize
+  let b24 ← Array.index_usize a45 i17
+  let i18 ← 20#usize + 3#usize
+  let b34 ← Array.index_usize a45 i18
+  let i19 ← 20#usize + 4#usize
+  let b44 ← Array.index_usize a45 i19
+  let uxt117 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b04 b24 b14
+  let a46 ← Array.update a45 20#usize uxt117
+  let uxt118 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b14 b34 b24
+  let a47 ← Array.update a46 i16 uxt118
+  let uxt119 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b24 b44 b34
+  let a48 ← Array.update a47 i17 uxt119
+  let uxt120 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b34 b04 b44
+  let a49 ← Array.update a48 i18 uxt120
+  let uxt121 ← core.core_arch.aarch64.neon.generated.vbcaxq_u64 b44 b14 b04
+  let a50 ← Array.update a49 i19 uxt121
+  let uxt122 ← Array.index_usize a50 0#usize
+  let uxt123 ← core.core_arch.arm_shared.neon.generated.vdupq_n_u64 rc
+  let uxt124 ←
+    core.core_arch.arm_shared.neon.generated.veorq_u64 uxt122 uxt123
+  Array.update a50 0#usize uxt124
+
+/-- [slhdsa::shake256::parallel::sha3::round_scalar]: loop body 0:
+    Source: 'src/shake256/parallel.rs', lines 247:8-254:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.round_scalar_loop0.body
+  (d0 : Std.U64) (d1 : Std.U64) (d2 : Std.U64) (d3 : Std.U64) (d4 : Std.U64)
+  (a : Array Std.U64 25#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U64 25#usize) × Std.Usize) (Array Std.U64
+    25#usize))
+  := do
+  if i < 25#usize
+  then
+    let i1 ← Array.index_usize a i
+    let i2 ← lift (i1 ^^^ d0)
+    let a1 ← Array.update a i i2
+    let i3 ← i + 1#usize
+    let i4 ← Array.index_usize a1 i3
+    let i5 ← lift (i4 ^^^ d1)
+    let a2 ← Array.update a1 i3 i5
+    let i6 ← i + 2#usize
+    let i7 ← Array.index_usize a2 i6
+    let i8 ← lift (i7 ^^^ d2)
+    let a3 ← Array.update a2 i6 i8
+    let i9 ← i + 3#usize
+    let i10 ← Array.index_usize a3 i9
+    let i11 ← lift (i10 ^^^ d3)
+    let a4 ← Array.update a3 i9 i11
+    let i12 ← i + 4#usize
+    let i13 ← Array.index_usize a4 i12
+    let i14 ← lift (i13 ^^^ d4)
+    let a5 ← Array.update a4 i12 i14
+    let i15 ← i + 5#usize
+    ok (cont (a5, i15))
+  else ok (done a)
+
+/-- [slhdsa::shake256::parallel::sha3::round_scalar]: loop 0:
+    Source: 'src/shake256/parallel.rs', lines 247:8-254:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.round_scalar_loop0
+  (d0 : Std.U64) (d1 : Std.U64) (d2 : Std.U64) (d3 : Std.U64) (d4 : Std.U64)
+  (a : Array Std.U64 25#usize) (i : Std.Usize) :
+  Result (Array Std.U64 25#usize)
+  := do
+  loop
+    (fun (a1, i1) => shake256.parallel.sha3.round_scalar_loop0.body d0 d1 d2 d3
+      d4 a1 i1)
+    (a, i)
+
+/-- [slhdsa::shake256::parallel::sha3::round_scalar]: loop body 1:
+    Source: 'src/shake256/parallel.rs', lines 281:8-289:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.round_scalar_loop1.body
+  (a : Array Std.U64 25#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U64 25#usize) × Std.Usize) (Array Std.U64
+    25#usize))
+  := do
+  if i < 25#usize
+  then
+    let b0 ← Array.index_usize a i
+    let i1 ← i + 1#usize
+    let b1 ← Array.index_usize a i1
+    let i2 ← i + 2#usize
+    let b2 ← Array.index_usize a i2
+    let i3 ← i + 3#usize
+    let b3 ← Array.index_usize a i3
+    let i4 ← i + 4#usize
+    let b4 ← Array.index_usize a i4
+    let i5 ← lift (~~~ b1)
+    let i6 ← lift (i5 &&& b2)
+    let i7 ← lift (b0 ^^^ i6)
+    let a1 ← Array.update a i i7
+    let i8 ← lift (~~~ b2)
+    let i9 ← lift (i8 &&& b3)
+    let i10 ← lift (b1 ^^^ i9)
+    let a2 ← Array.update a1 i1 i10
+    let i11 ← lift (~~~ b3)
+    let i12 ← lift (i11 &&& b4)
+    let i13 ← lift (b2 ^^^ i12)
+    let a3 ← Array.update a2 i2 i13
+    let i14 ← lift (~~~ b4)
+    let i15 ← lift (i14 &&& b0)
+    let i16 ← lift (b3 ^^^ i15)
+    let a4 ← Array.update a3 i3 i16
+    let i17 ← lift (~~~ b0)
+    let i18 ← lift (i17 &&& b1)
+    let i19 ← lift (b4 ^^^ i18)
+    let a5 ← Array.update a4 i4 i19
+    let i20 ← i + 5#usize
+    ok (cont (a5, i20))
+  else ok (done a)
+
+/-- [slhdsa::shake256::parallel::sha3::round_scalar]: loop 1:
+    Source: 'src/shake256/parallel.rs', lines 281:8-289:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.round_scalar_loop1
+  (a : Array Std.U64 25#usize) (i : Std.Usize) :
+  Result (Array Std.U64 25#usize)
+  := do
+  loop
+    (fun (a1, i1) => shake256.parallel.sha3.round_scalar_loop1.body a1 i1)
+    (a, i)
+
+/-- [slhdsa::shake256::parallel::sha3::round_scalar]:
+    Source: 'src/shake256/parallel.rs', lines 232:4-291:5 -/
+def shake256.parallel.sha3.round_scalar
+  (a : Array Std.U64 25#usize) (rc : Std.U64) :
+  Result (Array Std.U64 25#usize)
+  := do
+  let i ← Array.index_usize a 0#usize
+  let i1 ← Array.index_usize a 5#usize
+  let i2 ← lift (i ^^^ i1)
+  let i3 ← Array.index_usize a 10#usize
+  let i4 ← lift (i2 ^^^ i3)
+  let i5 ← Array.index_usize a 15#usize
+  let i6 ← lift (i4 ^^^ i5)
+  let i7 ← Array.index_usize a 20#usize
+  let c0 ← lift (i6 ^^^ i7)
+  let i8 ← Array.index_usize a 1#usize
+  let i9 ← Array.index_usize a 6#usize
+  let i10 ← lift (i8 ^^^ i9)
+  let i11 ← Array.index_usize a 11#usize
+  let i12 ← lift (i10 ^^^ i11)
+  let i13 ← Array.index_usize a 16#usize
+  let i14 ← lift (i12 ^^^ i13)
+  let i15 ← Array.index_usize a 21#usize
+  let c1 ← lift (i14 ^^^ i15)
+  let i16 ← Array.index_usize a 2#usize
+  let i17 ← Array.index_usize a 7#usize
+  let i18 ← lift (i16 ^^^ i17)
+  let i19 ← Array.index_usize a 12#usize
+  let i20 ← lift (i18 ^^^ i19)
+  let i21 ← Array.index_usize a 17#usize
+  let i22 ← lift (i20 ^^^ i21)
+  let i23 ← Array.index_usize a 22#usize
+  let c2 ← lift (i22 ^^^ i23)
+  let i24 ← Array.index_usize a 3#usize
+  let i25 ← Array.index_usize a 8#usize
+  let i26 ← lift (i24 ^^^ i25)
+  let i27 ← Array.index_usize a 13#usize
+  let i28 ← lift (i26 ^^^ i27)
+  let i29 ← Array.index_usize a 18#usize
+  let i30 ← lift (i28 ^^^ i29)
+  let i31 ← Array.index_usize a 23#usize
+  let c3 ← lift (i30 ^^^ i31)
+  let i32 ← Array.index_usize a 4#usize
+  let i33 ← Array.index_usize a 9#usize
+  let i34 ← lift (i32 ^^^ i33)
+  let i35 ← Array.index_usize a 14#usize
+  let i36 ← lift (i34 ^^^ i35)
+  let i37 ← Array.index_usize a 19#usize
+  let i38 ← lift (i36 ^^^ i37)
+  let i39 ← Array.index_usize a 24#usize
+  let c4 ← lift (i38 ^^^ i39)
+  let i40 ← lift (core.num.U64.rotate_left c1 1#u32)
+  let d0 ← lift (c4 ^^^ i40)
+  let i41 ← lift (core.num.U64.rotate_left c2 1#u32)
+  let d1 ← lift (c0 ^^^ i41)
+  let i42 ← lift (core.num.U64.rotate_left c3 1#u32)
+  let d2 ← lift (c1 ^^^ i42)
+  let i43 ← lift (core.num.U64.rotate_left c4 1#u32)
+  let d3 ← lift (c2 ^^^ i43)
+  let i44 ← lift (core.num.U64.rotate_left c0 1#u32)
+  let d4 ← lift (c3 ^^^ i44)
+  let a1 ← shake256.parallel.sha3.round_scalar_loop0 d0 d1 d2 d3 d4 a 0#usize
+  let i45 ← Array.index_usize a1 1#usize
+  let t ← lift (core.num.U64.rotate_left i45 1#u32)
+  let i46 ← Array.index_usize a1 6#usize
+  let i47 ← lift (core.num.U64.rotate_left i46 44#u32)
+  let a2 ← Array.update a1 1#usize i47
+  let i48 ← Array.index_usize a2 9#usize
+  let i49 ← lift (core.num.U64.rotate_left i48 20#u32)
+  let a3 ← Array.update a2 6#usize i49
+  let i50 ← Array.index_usize a3 22#usize
+  let i51 ← lift (core.num.U64.rotate_left i50 61#u32)
+  let a4 ← Array.update a3 9#usize i51
+  let i52 ← Array.index_usize a4 14#usize
+  let i53 ← lift (core.num.U64.rotate_left i52 39#u32)
+  let a5 ← Array.update a4 22#usize i53
+  let i54 ← Array.index_usize a5 20#usize
+  let i55 ← lift (core.num.U64.rotate_left i54 18#u32)
+  let a6 ← Array.update a5 14#usize i55
+  let i56 ← Array.index_usize a6 2#usize
+  let i57 ← lift (core.num.U64.rotate_left i56 62#u32)
+  let a7 ← Array.update a6 20#usize i57
+  let i58 ← Array.index_usize a7 12#usize
+  let i59 ← lift (core.num.U64.rotate_left i58 43#u32)
+  let a8 ← Array.update a7 2#usize i59
+  let i60 ← Array.index_usize a8 13#usize
+  let i61 ← lift (core.num.U64.rotate_left i60 25#u32)
+  let a9 ← Array.update a8 12#usize i61
+  let i62 ← Array.index_usize a9 19#usize
+  let i63 ← lift (core.num.U64.rotate_left i62 8#u32)
+  let a10 ← Array.update a9 13#usize i63
+  let i64 ← Array.index_usize a10 23#usize
+  let i65 ← lift (core.num.U64.rotate_left i64 56#u32)
+  let a11 ← Array.update a10 19#usize i65
+  let i66 ← Array.index_usize a11 15#usize
+  let i67 ← lift (core.num.U64.rotate_left i66 41#u32)
+  let a12 ← Array.update a11 23#usize i67
+  let i68 ← Array.index_usize a12 4#usize
+  let i69 ← lift (core.num.U64.rotate_left i68 27#u32)
+  let a13 ← Array.update a12 15#usize i69
+  let i70 ← Array.index_usize a13 24#usize
+  let i71 ← lift (core.num.U64.rotate_left i70 14#u32)
+  let a14 ← Array.update a13 4#usize i71
+  let i72 ← Array.index_usize a14 21#usize
+  let i73 ← lift (core.num.U64.rotate_left i72 2#u32)
+  let a15 ← Array.update a14 24#usize i73
+  let i74 ← Array.index_usize a15 8#usize
+  let i75 ← lift (core.num.U64.rotate_left i74 55#u32)
+  let a16 ← Array.update a15 21#usize i75
+  let i76 ← Array.index_usize a16 16#usize
+  let i77 ← lift (core.num.U64.rotate_left i76 45#u32)
+  let a17 ← Array.update a16 8#usize i77
+  let i78 ← Array.index_usize a17 5#usize
+  let i79 ← lift (core.num.U64.rotate_left i78 36#u32)
+  let a18 ← Array.update a17 16#usize i79
+  let i80 ← Array.index_usize a18 3#usize
+  let i81 ← lift (core.num.U64.rotate_left i80 28#u32)
+  let a19 ← Array.update a18 5#usize i81
+  let i82 ← Array.index_usize a19 18#usize
+  let i83 ← lift (core.num.U64.rotate_left i82 21#u32)
+  let a20 ← Array.update a19 3#usize i83
+  let i84 ← Array.index_usize a20 17#usize
+  let i85 ← lift (core.num.U64.rotate_left i84 15#u32)
+  let a21 ← Array.update a20 18#usize i85
+  let i86 ← Array.index_usize a21 11#usize
+  let i87 ← lift (core.num.U64.rotate_left i86 10#u32)
+  let a22 ← Array.update a21 17#usize i87
+  let i88 ← Array.index_usize a22 7#usize
+  let i89 ← lift (core.num.U64.rotate_left i88 6#u32)
+  let a23 ← Array.update a22 11#usize i89
+  let i90 ← Array.index_usize a23 10#usize
+  let i91 ← lift (core.num.U64.rotate_left i90 3#u32)
+  let a24 ← Array.update a23 7#usize i91
+  let a25 ← Array.update a24 10#usize t
+  let a26 ← shake256.parallel.sha3.round_scalar_loop1 a25 0#usize
+  let i92 ← Array.index_usize a26 0#usize
+  let i93 ← lift (i92 ^^^ rc)
+  Array.update a26 0#usize i93
+
+/-- [slhdsa::shake256::parallel::sha3::load_pair::{impl core::ops::function::FnMut<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::load_pair::{closure}<'_0, '_1>}::call_mut]:
+    Source: 'src/shake256/parallel.rs', lines 298:29-303:9 -/
+def
+  shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+  (c : shake256.parallel.sha3.load_pair.closure) (tupled_args : Std.Usize) :
+  Result (core.core_arch.arm_shared.neon.uint64x2_t ×
+    shake256.parallel.sha3.load_pair.closure)
+  := do
+  let (a, i) := c
+  let a1 ← Array.index_usize a tupled_args
+  let i1 ← i + 2#usize
+  let s ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U64)) a1
+      { start := i, «end» := i1 }
+  let r ←
+    core.array.TryFromArrayCopySlice.try_from 2#usize core.marker.CopyU64 s
+  let pair ← core.result.Result.unwrap core.fmt.DebugTryFromSliceError r
+  let uxt ←
+    core.intrinsics.transmute core.core_arch.arm_shared.neon.uint64x2_t pair
+  ok (uxt, c)
+
+/-- [slhdsa::shake256::parallel::sha3::load_pair::{impl core::ops::function::FnOnce<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::load_pair::{closure}<'_0, '_1>}::call_once]:
+    Source: 'src/shake256/parallel.rs', lines 298:29-303:9 -/
+def
+  shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t.call_once
+  (c : shake256.parallel.sha3.load_pair.closure) (i : Std.Usize) :
+  Result core.core_arch.arm_shared.neon.uint64x2_t
+  := do
+  let (uxt, _) ←
+    shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+      c i
+  ok uxt
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::load_pair::{impl core::ops::function::FnOnce<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::load_pair::{closure}<'_0, '_1>}]
+    Source: 'src/shake256/parallel.rs', lines 298:29-303:9 -/
+@[reducible]
+def
+  shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t
+  : core.ops.function.FnOnce shake256.parallel.sha3.load_pair.closure Std.Usize
+  core.core_arch.arm_shared.neon.uint64x2_t := {
+  call_once :=
+    shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t.call_once
+}
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::load_pair::{impl core::ops::function::FnMut<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::sha3::load_pair::{closure}<'_0, '_1>}]
+    Source: 'src/shake256/parallel.rs', lines 298:29-303:9 -/
+@[reducible]
+def
+  shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t
+  : core.ops.function.FnMut shake256.parallel.sha3.load_pair.closure Std.Usize
+  core.core_arch.arm_shared.neon.uint64x2_t := {
+  FnOnceInst :=
+    shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t
+  call_mut :=
+    shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+}
+
+/-- [slhdsa::shake256::parallel::sha3::load_pair]:
+    Source: 'src/shake256/parallel.rs', lines 295:4-304:5 -/
+def shake256.parallel.sha3.load_pair
+  (words : Array (Array Std.U64 8#usize) 25#usize) (off : Std.Usize) :
+  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  := do
+  core.array.from_fn 25#usize
+    shake256.parallel.sha3.load_pair.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t
+    (words, off)
+
+/-- [slhdsa::shake256::parallel::sha3::store_pair]: loop body 0:
+    Source: 'src/shake256/parallel.rs', lines 309:8-313:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.store_pair_loop.body
+  (off : Std.Usize)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array (Array
+    Std.U64 8#usize) 25#usize)) (Array (Array Std.U64 8#usize) 25#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done words)
+  | some i =>
+    let uxt ← Array.index_usize a i
+    let pair ← core.intrinsics.transmute (Array Std.U64 2#usize) uxt
+    let (a1, index_mut_back) ← Array.index_mut_usize words i
+    let i1 ← off + 2#usize
+    let (s, index_mut_back1) ←
+      core.array.Array.index_mut (core.ops.index.IndexMutSlice
+        (core.slice.index.SliceIndexRangeUsizeSlice Std.U64)) a1
+        { start := off, «end» := i1 }
+    let s1 ← lift (Array.to_slice pair)
+    let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU64 s s1
+    let a2 := index_mut_back1 s2
+    let a3 := index_mut_back a2
+    ok (cont (iter1, a3))
+
+/-- [slhdsa::shake256::parallel::sha3::store_pair]: loop 0:
+    Source: 'src/shake256/parallel.rs', lines 309:8-313:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.store_pair_loop
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) (off : Std.Usize)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  loop
+    (fun (iter1, words1) => shake256.parallel.sha3.store_pair_loop.body off a
+      iter1 words1)
+    (iter, words)
+
+/-- [slhdsa::shake256::parallel::sha3::store_pair]:
+    Source: 'src/shake256/parallel.rs', lines 308:4-314:5 -/
+@[reducible]
+def shake256.parallel.sha3.store_pair
+  (words : Array (Array Std.U64 8#usize) 25#usize) (off : Std.Usize)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  shake256.parallel.sha3.store_pair_loop
+    { start := 0#usize, «end» := 25#usize } words off a
+
 /-- [slhdsa::shake256::RC]
     Source: 'src/shake256.rs', lines 31:0-56:2 -/
 @[global_simps, irreducible]
@@ -39,48 +684,401 @@ def shake256.RC : Array Std.U64 24#usize :=
     9223372036854808704#u64, 2147483649#u64, 9223372039002292232#u64
     ]
 
-/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 0:
-    Source: 'src/shake256/parallel.rs', lines 159:4-159:29 -/
-@[rust_loop_body]
-def shake256.parallel.sha3.permute_loop.body
-  (iter : core.slice.iter.Iter Std.U64)
-  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
-  Result (ControlFlow ((core.slice.iter.Iter Std.U64) × (Array
-    core.core_arch.arm_shared.neon.uint64x2_t 25#usize)) (Array
-    core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+/-- [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnMut<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure#1}<'_0>}::call_mut]:
+    Source: 'src/shake256/parallel.rs', lines 388:33-388:48 -/
+def
+  shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+  (c : shake256.parallel.sha3.permute.closure_1) (tupled_args : Std.Usize) :
+  Result (Std.U64 × shake256.parallel.sha3.permute.closure_1)
   := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  let a ← Array.index_usize c tupled_args
+  let i ← Array.index_usize a 7#usize
+  ok (i, c)
+
+/-- [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnOnce<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure#1}<'_0>}::call_once]:
+    Source: 'src/shake256/parallel.rs', lines 388:33-388:48 -/
+def
+  shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+  (c : shake256.parallel.sha3.permute.closure_1) (i : Std.Usize) :
+  Result Std.U64
+  := do
+  let (i1, _) ←
+    shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+      c i
+  ok i1
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnOnce<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure#1}<'_0>}]
+    Source: 'src/shake256/parallel.rs', lines 388:33-388:48 -/
+@[reducible]
+def
+  shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  : core.ops.function.FnOnce shake256.parallel.sha3.permute.closure_1 Std.Usize
+  Std.U64 := {
+  call_once :=
+    shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+}
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnMut<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure#1}<'_0>}]
+    Source: 'src/shake256/parallel.rs', lines 388:33-388:48 -/
+@[reducible]
+def
+  shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+  : core.ops.function.FnMut shake256.parallel.sha3.permute.closure_1 Std.Usize
+  Std.U64 := {
+  FnOnceInst :=
+    shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  call_mut :=
+    shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+}
+
+/-- [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnMut<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure}<'_0>}::call_mut]:
+    Source: 'src/shake256/parallel.rs', lines 367:52-367:67 -/
+def
+  shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+  (c : shake256.parallel.sha3.permute.closure) (tupled_args : Std.Usize) :
+  Result (Std.U64 × shake256.parallel.sha3.permute.closure)
+  := do
+  let a ← Array.index_usize c tupled_args
+  let i ← Array.index_usize a 6#usize
+  ok (i, c)
+
+/-- [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnOnce<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure}<'_0>}::call_once]:
+    Source: 'src/shake256/parallel.rs', lines 367:52-367:67 -/
+def
+  shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+  (c : shake256.parallel.sha3.permute.closure) (i : Std.Usize) :
+  Result Std.U64
+  := do
+  let (i1, _) ←
+    shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+      c i
+  ok i1
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnOnce<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure}<'_0>}]
+    Source: 'src/shake256/parallel.rs', lines 367:52-367:67 -/
+@[reducible]
+def
+  shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  : core.ops.function.FnOnce shake256.parallel.sha3.permute.closure Std.Usize
+  Std.U64 := {
+  call_once :=
+    shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64.call_once
+}
+
+/-- Trait implementation: [slhdsa::shake256::parallel::sha3::permute::{impl core::ops::function::FnMut<(usize,), u64> for slhdsa::shake256::parallel::sha3::permute::{closure}<'_0>}]
+    Source: 'src/shake256/parallel.rs', lines 367:52-367:67 -/
+@[reducible]
+def
+  shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+  : core.ops.function.FnMut shake256.parallel.sha3.permute.closure Std.Usize
+  Std.U64 := {
+  FnOnceInst :=
+    shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU64
+  call_mut :=
+    shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64.call_mut
+}
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 0:
+    Source: 'src/shake256/parallel.rs', lines 368:8-374:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop0.body
+  (iter : core.ops.range.Range Std.Usize)
+  (a0 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  (s : Array Std.U64 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize) × (Array Std.U64
+    25#usize)) ((Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) ×
+    (Array Std.U64 25#usize)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done a)
-  | some rc =>
-    let a1 ← shake256.parallel.sha3.round a rc
-    ok (cont (iter1, a1))
+  | none => ok (done (a0, s))
+  | some k =>
+    let i ← 3#usize * k
+    let i1 ← Array.index_usize shake256.RC i
+    let a01 ← shake256.parallel.sha3.round_inplace a0 i1
+    let i2 ← i + 1#usize
+    let i3 ← Array.index_usize shake256.RC i2
+    let a02 ← shake256.parallel.sha3.round_inplace a01 i3
+    let i4 ← 2#usize * k
+    let i5 ← Array.index_usize shake256.RC i4
+    let s1 ← shake256.parallel.sha3.round_scalar s i5
+    let i6 ← i + 2#usize
+    let i7 ← Array.index_usize shake256.RC i6
+    let a03 ← shake256.parallel.sha3.round_inplace a02 i7
+    let i8 ← i4 + 1#usize
+    let i9 ← Array.index_usize shake256.RC i8
+    let s2 ← shake256.parallel.sha3.round_scalar s1 i9
+    ok (cont (iter1, a03, s2))
 
 /-- [slhdsa::shake256::parallel::sha3::permute]: loop 0:
-    Source: 'src/shake256/parallel.rs', lines 159:4-159:29 -/
+    Source: 'src/shake256/parallel.rs', lines 368:8-374:9 -/
 @[rust_loop]
-def shake256.parallel.sha3.permute_loop
-  (iter : core.slice.iter.Iter Std.U64)
-  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
-  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+def shake256.parallel.sha3.permute_loop0
+  (iter : core.ops.range.Range Std.Usize)
+  (a0 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  (s : Array Std.U64 25#usize) :
+  Result ((Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) × (Array
+    Std.U64 25#usize))
   := do
   loop
-    (fun (iter1, a1) => shake256.parallel.sha3.permute_loop.body iter1 a1)
-    (iter, a)
+    (fun (iter1, a01, s1) => shake256.parallel.sha3.permute_loop0.body iter1
+      a01 s1)
+    (iter, a0, s)
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 1:
+    Source: 'src/shake256/parallel.rs', lines 378:8-384:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop1.body
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a1 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U64
+    25#usize) × (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+    ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done (s, a1))
+  | some k =>
+    let i ← 3#usize * k
+    let i1 ← Array.index_usize shake256.RC i
+    let a11 ← shake256.parallel.sha3.round_inplace a1 i1
+    let i2 ← i + 1#usize
+    let i3 ← Array.index_usize shake256.RC i2
+    let a12 ← shake256.parallel.sha3.round_inplace a11 i3
+    let i4 ← 2#usize * k
+    let i5 ← 16#usize + i4
+    let i6 ← Array.index_usize shake256.RC i5
+    let s1 ← shake256.parallel.sha3.round_scalar s i6
+    let i7 ← i + 2#usize
+    let i8 ← Array.index_usize shake256.RC i7
+    let a13 ← shake256.parallel.sha3.round_inplace a12 i8
+    let i9 ← 16#usize + i4
+    let i10 ← i9 + 1#usize
+    let i11 ← Array.index_usize shake256.RC i10
+    let s2 ← shake256.parallel.sha3.round_scalar s1 i11
+    ok (cont (iter1, s2, a13))
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop 1:
+    Source: 'src/shake256/parallel.rs', lines 378:8-384:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.permute_loop1
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a1 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+  := do
+  loop
+    (fun (iter1, s1, a11) => shake256.parallel.sha3.permute_loop1.body iter1 s1
+      a11)
+    (iter, s, a1)
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 2:
+    Source: 'src/shake256/parallel.rs', lines 385:8-387:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop2.body
+  (s : Array Std.U64 25#usize) (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array (Array
+    Std.U64 8#usize) 25#usize)) (Array (Array Std.U64 8#usize) 25#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done words)
+  | some i =>
+    let i1 ← Array.index_usize s i
+    let (a, index_mut_back) ← Array.index_mut_usize words i
+    let a1 ← Array.update a 6#usize i1
+    let a2 := index_mut_back a1
+    ok (cont (iter1, a2))
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop 2:
+    Source: 'src/shake256/parallel.rs', lines 385:8-387:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.permute_loop2
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) (s : Array Std.U64 25#usize)
+  :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  loop
+    (fun (iter1, words1) => shake256.parallel.sha3.permute_loop2.body s iter1
+      words1)
+    (iter, words)
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 3:
+    Source: 'src/shake256/parallel.rs', lines 389:8-395:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop3.body
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a1 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U64
+    25#usize) × (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+    ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done (s, a1))
+  | some k =>
+    let i ← 3#usize * k
+    let i1 ← 12#usize + i
+    let i2 ← Array.index_usize shake256.RC i1
+    let a11 ← shake256.parallel.sha3.round_inplace a1 i2
+    let i3 ← 12#usize + i
+    let i4 ← i3 + 1#usize
+    let i5 ← Array.index_usize shake256.RC i4
+    let a12 ← shake256.parallel.sha3.round_inplace a11 i5
+    let i6 ← 2#usize * k
+    let i7 ← Array.index_usize shake256.RC i6
+    let s1 ← shake256.parallel.sha3.round_scalar s i7
+    let i8 ← 12#usize + i
+    let i9 ← i8 + 2#usize
+    let i10 ← Array.index_usize shake256.RC i9
+    let a13 ← shake256.parallel.sha3.round_inplace a12 i10
+    let i11 ← i6 + 1#usize
+    let i12 ← Array.index_usize shake256.RC i11
+    let s2 ← shake256.parallel.sha3.round_scalar s1 i12
+    ok (cont (iter1, s2, a13))
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop 3:
+    Source: 'src/shake256/parallel.rs', lines 389:8-395:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.permute_loop3
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a1 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+  := do
+  loop
+    (fun (iter1, s1, a11) => shake256.parallel.sha3.permute_loop3.body iter1 s1
+      a11)
+    (iter, s, a1)
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 4:
+    Source: 'src/shake256/parallel.rs', lines 399:8-405:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop4.body
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a2 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U64
+    25#usize) × (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+    ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize)))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done (s, a2))
+  | some k =>
+    let i ← 3#usize * k
+    let i1 ← Array.index_usize shake256.RC i
+    let a21 ← shake256.parallel.sha3.round_inplace a2 i1
+    let i2 ← i + 1#usize
+    let i3 ← Array.index_usize shake256.RC i2
+    let a22 ← shake256.parallel.sha3.round_inplace a21 i3
+    let i4 ← 2#usize * k
+    let i5 ← 8#usize + i4
+    let i6 ← Array.index_usize shake256.RC i5
+    let s1 ← shake256.parallel.sha3.round_scalar s i6
+    let i7 ← i + 2#usize
+    let i8 ← Array.index_usize shake256.RC i7
+    let a23 ← shake256.parallel.sha3.round_inplace a22 i8
+    let i9 ← 8#usize + i4
+    let i10 ← i9 + 1#usize
+    let i11 ← Array.index_usize shake256.RC i10
+    let s2 ← shake256.parallel.sha3.round_scalar s1 i11
+    ok (cont (iter1, s2, a23))
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop 4:
+    Source: 'src/shake256/parallel.rs', lines 399:8-405:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.permute_loop4
+  (iter : core.ops.range.Range Std.Usize) (s : Array Std.U64 25#usize)
+  (a2 : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result ((Array Std.U64 25#usize) × (Array
+    core.core_arch.arm_shared.neon.uint64x2_t 25#usize))
+  := do
+  loop
+    (fun (iter1, s1, a21) => shake256.parallel.sha3.permute_loop4.body iter1 s1
+      a21)
+    (iter, s, a2)
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop body 5:
+    Source: 'src/shake256/parallel.rs', lines 407:8-409:9 -/
+@[rust_loop_body]
+def shake256.parallel.sha3.permute_loop5.body
+  (s : Array Std.U64 25#usize) (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array (Array
+    Std.U64 8#usize) 25#usize)) (Array (Array Std.U64 8#usize) 25#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done words)
+  | some i =>
+    let i1 ← Array.index_usize s i
+    let (a, index_mut_back) ← Array.index_mut_usize words i
+    let a1 ← Array.update a 7#usize i1
+    let a2 := index_mut_back a1
+    ok (cont (iter1, a2))
+
+/-- [slhdsa::shake256::parallel::sha3::permute]: loop 5:
+    Source: 'src/shake256/parallel.rs', lines 407:8-409:9 -/
+@[rust_loop]
+def shake256.parallel.sha3.permute_loop5
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) (s : Array Std.U64 25#usize)
+  :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  loop
+    (fun (iter1, words1) => shake256.parallel.sha3.permute_loop5.body s iter1
+      words1)
+    (iter, words)
 
 /-- [slhdsa::shake256::parallel::sha3::permute]:
-    Source: 'src/shake256/parallel.rs', lines 85:8-92:9; this code is generated from a macro invocation at: 'src/shake256/parallel.rs', lines 159:4-159:29 -/
+    Source: 'src/shake256/parallel.rs', lines 365:4-410:5 -/
 def shake256.parallel.sha3.permute
-  (words : Array (Array Std.U64 2#usize) 25#usize) :
-  Result (Array (Array Std.U64 2#usize) 25#usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
   := do
-  let a ←
-    core.intrinsics.transmute (Array core.core_arch.arm_shared.neon.uint64x2_t
-      25#usize) words
-  let iter ←
-    SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
-      shake256.RC
-  let a1 ← shake256.parallel.sha3.permute_loop iter a
-  core.intrinsics.transmute (Array (Array Std.U64 2#usize) 25#usize) a1
+  let a0 ← shake256.parallel.sha3.load_pair words 0#usize
+  let s ←
+    core.array.from_fn 25#usize
+      shake256.parallel.sha3.permute.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      words
+  let (a01, s1) ←
+    shake256.parallel.sha3.permute_loop0
+      { start := 0#usize, «end» := 8#usize } a0 s
+  let words1 ← shake256.parallel.sha3.store_pair words 0#usize a01
+  let a1 ← shake256.parallel.sha3.load_pair words1 2#usize
+  let (s2, a11) ←
+    shake256.parallel.sha3.permute_loop1
+      { start := 0#usize, «end» := 4#usize } s1 a1
+  let words2 ←
+    shake256.parallel.sha3.permute_loop2
+      { start := 0#usize, «end» := 25#usize } words1 s2
+  let s3 ←
+    core.array.from_fn 25#usize
+      shake256.parallel.sha3.permute.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeU64
+      words2
+  let (s4, a12) ←
+    shake256.parallel.sha3.permute_loop3
+      { start := 0#usize, «end» := 4#usize } s3 a11
+  let words3 ← shake256.parallel.sha3.store_pair words2 2#usize a12
+  let a2 ← shake256.parallel.sha3.load_pair words3 4#usize
+  let (s5, a21) ←
+    shake256.parallel.sha3.permute_loop4
+      { start := 0#usize, «end» := 8#usize } s4 a2
+  let words4 ← shake256.parallel.sha3.store_pair words3 4#usize a21
+  shake256.parallel.sha3.permute_loop5
+    { start := 0#usize, «end» := 25#usize } words4 s5
 
 end KapplepermRust

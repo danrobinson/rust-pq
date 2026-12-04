@@ -25,6 +25,10 @@ noncomputable section
 
 namespace KneonpermRust
 
+/-- [slhdsa::shake256::parallel::WIDTH]
+    Source: 'src/shake256/parallel.rs', lines 7:0-7:34 -/
+@[global_simps, irreducible] def shake256.parallel.WIDTH : Std.Usize := 8#usize
+
 /-- [slhdsa::shake256::RC]
     Source: 'src/shake256.rs', lines 31:0-56:2 -/
 @[global_simps, irreducible]
@@ -39,10 +43,69 @@ def shake256.RC : Array Std.U64 24#usize :=
     9223372036854808704#u64, 2147483649#u64, 9223372039002292232#u64
     ]
 
-/-- [slhdsa::shake256::parallel::neon::permute]: loop body 0:
-    Source: 'src/shake256/parallel.rs', lines 231:4-231:24 -/
+/-- [slhdsa::shake256::parallel::neon::permute_active::{impl core::ops::function::FnMut<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::neon::permute_active::{closure}<'_0, '_1>}::call_mut]:
+    Source: 'src/shake256/parallel.rs', lines 525:54-530:13 -/
+def
+  shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+  (c : shake256.parallel.neon.permute_active.closure) (tupled_args : Std.Usize)
+  :
+  Result (core.core_arch.arm_shared.neon.uint64x2_t ×
+    shake256.parallel.neon.permute_active.closure)
+  := do
+  let (a, i) := c
+  let a1 ← Array.index_usize a tupled_args
+  let i1 ← i + 2#usize
+  let s ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U64)) a1
+      { start := i, «end» := i1 }
+  let r ←
+    core.array.TryFromArrayCopySlice.try_from 2#usize core.marker.CopyU64 s
+  let pair ← core.result.Result.unwrap core.fmt.DebugTryFromSliceError r
+  let uxt ←
+    core.intrinsics.transmute core.core_arch.arm_shared.neon.uint64x2_t pair
+  ok (uxt, c)
+
+/-- [slhdsa::shake256::parallel::neon::permute_active::{impl core::ops::function::FnOnce<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::neon::permute_active::{closure}<'_0, '_1>}::call_once]:
+    Source: 'src/shake256/parallel.rs', lines 525:54-530:13 -/
+def
+  shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t.call_once
+  (c : shake256.parallel.neon.permute_active.closure) (i : Std.Usize) :
+  Result core.core_arch.arm_shared.neon.uint64x2_t
+  := do
+  let (uxt, _) ←
+    shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+      c i
+  ok uxt
+
+/-- Trait implementation: [slhdsa::shake256::parallel::neon::permute_active::{impl core::ops::function::FnOnce<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::neon::permute_active::{closure}<'_0, '_1>}]
+    Source: 'src/shake256/parallel.rs', lines 525:54-530:13 -/
+@[reducible]
+def
+  shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t
+  : core.ops.function.FnOnce shake256.parallel.neon.permute_active.closure
+  Std.Usize core.core_arch.arm_shared.neon.uint64x2_t := {
+  call_once :=
+    shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t.call_once
+}
+
+/-- Trait implementation: [slhdsa::shake256::parallel::neon::permute_active::{impl core::ops::function::FnMut<(usize,), core::core_arch::arm_shared::neon::uint64x2_t> for slhdsa::shake256::parallel::neon::permute_active::{closure}<'_0, '_1>}]
+    Source: 'src/shake256/parallel.rs', lines 525:54-530:13 -/
+@[reducible]
+def
+  shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t
+  : core.ops.function.FnMut shake256.parallel.neon.permute_active.closure
+  Std.Usize core.core_arch.arm_shared.neon.uint64x2_t := {
+  FnOnceInst :=
+    shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeuint64x2_t
+  call_mut :=
+    shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t.call_mut
+}
+
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop body 1:
+    Source: 'src/shake256/parallel.rs', lines 531:12-533:13 -/
 @[rust_loop_body]
-def shake256.parallel.neon.permute_loop.body
+def shake256.parallel.neon.permute_active_loop0_loop0.body
   (iter : core.slice.iter.Iter Std.U64)
   (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
   Result (ControlFlow ((core.slice.iter.Iter Std.U64) × (Array
@@ -56,31 +119,123 @@ def shake256.parallel.neon.permute_loop.body
     let a1 ← shake256.parallel.neon.round a rc
     ok (cont (iter1, a1))
 
-/-- [slhdsa::shake256::parallel::neon::permute]: loop 0:
-    Source: 'src/shake256/parallel.rs', lines 231:4-231:24 -/
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop 1:
+    Source: 'src/shake256/parallel.rs', lines 531:12-533:13 -/
 @[rust_loop]
-def shake256.parallel.neon.permute_loop
+def shake256.parallel.neon.permute_active_loop0_loop0
   (iter : core.slice.iter.Iter Std.U64)
   (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
   Result (Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
   := do
   loop
-    (fun (iter1, a1) => shake256.parallel.neon.permute_loop.body iter1 a1)
+    (fun (iter1, a1) => shake256.parallel.neon.permute_active_loop0_loop0.body
+      iter1 a1)
     (iter, a)
 
-/-- [slhdsa::shake256::parallel::neon::permute]:
-    Source: 'src/shake256/parallel.rs', lines 85:8-92:9; this code is generated from a macro invocation at: 'src/shake256/parallel.rs', lines 231:4-231:24 -/
-def shake256.parallel.neon.permute
-  (words : Array (Array Std.U64 2#usize) 25#usize) :
-  Result (Array (Array Std.U64 2#usize) 25#usize)
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop body 2:
+    Source: 'src/shake256/parallel.rs', lines 534:12-538:13 -/
+@[rust_loop_body]
+def shake256.parallel.neon.permute_active_loop0_loop1.body
+  (off : Std.Usize)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize)
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array (Array
+    Std.U64 8#usize) 25#usize)) (Array (Array Std.U64 8#usize) 25#usize))
   := do
-  let a ←
-    core.intrinsics.transmute (Array core.core_arch.arm_shared.neon.uint64x2_t
-      25#usize) words
-  let iter ←
-    SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
-      shake256.RC
-  let a1 ← shake256.parallel.neon.permute_loop iter a
-  core.intrinsics.transmute (Array (Array Std.U64 2#usize) 25#usize) a1
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done words)
+  | some i =>
+    let uxt ← Array.index_usize a i
+    let pair ← core.intrinsics.transmute (Array Std.U64 2#usize) uxt
+    let (a1, index_mut_back) ← Array.index_mut_usize words i
+    let i1 ← off + 2#usize
+    let (s, index_mut_back1) ←
+      core.array.Array.index_mut (core.ops.index.IndexMutSlice
+        (core.slice.index.SliceIndexRangeUsizeSlice Std.U64)) a1
+        { start := off, «end» := i1 }
+    let s1 ← lift (Array.to_slice pair)
+    let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU64 s s1
+    let a2 := index_mut_back1 s2
+    let a3 := index_mut_back a2
+    ok (cont (iter1, a3))
+
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop 2:
+    Source: 'src/shake256/parallel.rs', lines 534:12-538:13 -/
+@[rust_loop]
+def shake256.parallel.neon.permute_active_loop0_loop1
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) (off : Std.Usize)
+  (a : Array core.core_arch.arm_shared.neon.uint64x2_t 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  loop
+    (fun (iter1, words1) =>
+      shake256.parallel.neon.permute_active_loop0_loop1.body off a iter1
+      words1)
+    (iter, words)
+
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop body 0:
+    Source: 'src/shake256/parallel.rs', lines 523:8-539:9 -/
+@[rust_loop_body]
+def shake256.parallel.neon.permute_active_loop0.body
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array (Array
+    Std.U64 8#usize) 25#usize)) (Array (Array Std.U64 8#usize) 25#usize))
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done words)
+  | some p =>
+    let off ← 2#usize * p
+    let a ←
+      core.array.from_fn 25#usize
+        shake256.parallel.neon.permute_active.closure.Insts.CoreOpsFunctionFnMutTupleUsizeuint64x2_t
+        (words, off)
+    let iter2 ←
+      SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+        shake256.RC
+    let a1 ← shake256.parallel.neon.permute_active_loop0_loop0 iter2 a
+    let words1 ←
+      shake256.parallel.neon.permute_active_loop0_loop1
+        { start := 0#usize, «end» := 25#usize } words off a1
+    ok (cont (iter1, words1))
+
+/-- [slhdsa::shake256::parallel::neon::permute_active]: loop 0:
+    Source: 'src/shake256/parallel.rs', lines 523:8-539:9 -/
+@[rust_loop]
+def shake256.parallel.neon.permute_active_loop0
+  (iter : core.ops.range.Range Std.Usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  loop
+    (fun (iter1, words1) => shake256.parallel.neon.permute_active_loop0.body
+      iter1 words1)
+    (iter, words)
+
+/-- [slhdsa::shake256::parallel::neon::permute_active]:
+    Source: 'src/shake256/parallel.rs', lines 519:4-540:5 -/
+def shake256.parallel.neon.permute_active
+  (words : Array (Array Std.U64 8#usize) 25#usize) (active : Std.Usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  let i ← lift (core.cmp.impls.OrdUsize.min active shake256.parallel.WIDTH)
+  let i1 ← i + 1#usize
+  let pairs ← i1 / 2#usize
+  shake256.parallel.neon.permute_active_loop0
+    { start := 0#usize, «end» := pairs } words
+
+/-- [slhdsa::shake256::parallel::neon::permute]:
+    Source: 'src/shake256/parallel.rs', lines 543:4-545:5 -/
+def shake256.parallel.neon.permute
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
+  := do
+  shake256.parallel.neon.permute_active words shake256.parallel.WIDTH
 
 end KneonpermRust

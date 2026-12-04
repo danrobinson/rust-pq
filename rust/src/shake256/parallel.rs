@@ -240,6 +240,9 @@ mod sha3 {
         let d2 = c1 ^ c3.rotate_left(1);
         let d3 = c2 ^ c4.rotate_left(1);
         let d4 = c3 ^ c0.rotate_left(1);
+        // Reborrow once for the loop: the Aeneas extraction cannot join the shared loans left by
+        // the reads above with the mutable loan the loop body leaves at its back edge.
+        let a = &mut *a;
         let mut i = 0;
         while i < 25 {
             a[i] ^= d0;
@@ -290,14 +293,23 @@ mod sha3 {
     #[inline]
     #[target_feature(enable = "neon,sha3")]
     unsafe fn load_pair(words: &States, off: usize) -> [V; 25] {
-        core::array::from_fn(|i| unsafe { vld1q_u64(words[i].as_ptr().add(off)) })
+        // The same unaligned 128-bit load as `vld1q_u64`, written without raw pointers so the
+        // proof extraction can read it.
+        core::array::from_fn(|i| {
+            let pair: [u64; 2] = words[i][off..off + 2].try_into().unwrap();
+            // SAFETY: `[u64; 2]` and `uint64x2_t` are 16 bytes of plain data with the
+            // lower-addressed word in lane 0.
+            unsafe { core::mem::transmute(pair) }
+        })
     }
 
     #[inline]
     #[target_feature(enable = "neon,sha3")]
     unsafe fn store_pair(words: &mut States, off: usize, a: &[V; 25]) {
         for i in 0..25 {
-            unsafe { vst1q_u64(words[i].as_mut_ptr().add(off), a[i]) };
+            // SAFETY: as in `load_pair`; this is the store `vst1q_u64` performs.
+            let pair: [u64; 2] = unsafe { core::mem::transmute(a[i]) };
+            words[i][off..off + 2].copy_from_slice(&pair);
         }
     }
 
@@ -505,16 +517,24 @@ mod neon {
 
     #[target_feature(enable = "neon")]
     pub(super) unsafe fn permute_active(words: &mut States, active: usize) {
-        let pairs = active.min(WIDTH).div_ceil(2);
+        // `(n + 1) / 2` rather than `div_ceil`: with it the compiler proves `off + 2 <= WIDTH`
+        // and emits no bounds checks for the slices below.
+        let pairs = (active.min(WIDTH) + 1) / 2;
         for p in 0..pairs {
             let off = 2 * p;
-            let mut a: [V; 25] =
-                core::array::from_fn(|i| unsafe { vld1q_u64(words[i].as_ptr().add(off)) });
+            let mut a: [V; 25] = core::array::from_fn(|i| {
+                let pair: [u64; 2] = words[i][off..off + 2].try_into().unwrap();
+                // SAFETY: `[u64; 2]` and `uint64x2_t` are 16 bytes of plain data with the
+                // lower-addressed word in lane 0.
+                unsafe { core::mem::transmute(pair) }
+            });
             for &rc in &RC {
                 a = unsafe { round(a, rc) };
             }
             for i in 0..25 {
-                unsafe { vst1q_u64(words[i].as_mut_ptr().add(off), a[i]) };
+                // SAFETY: as above.
+                let pair: [u64; 2] = unsafe { core::mem::transmute(a[i]) };
+                words[i][off..off + 2].copy_from_slice(&pair);
             }
         }
     }

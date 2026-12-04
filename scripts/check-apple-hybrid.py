@@ -42,8 +42,9 @@ def projected_round(i):
 
 
 def check_schedule(tmp, source):
-    # Replace the two-lane memory intrinsics with checked indexing of the same
-    # Rust row. Keep all dispatch arms, loops, round indices and store offsets.
+    # The two-lane loads and stores are checked slice copies of the Rust row; type
+    # their word pairs as symbolic words. Keep all dispatch arms, loops, round
+    # indices and store offsets.
     if not re.search(r'#\[cfg\(all\(target_arch = "aarch64", target_vendor = "apple"\)\)\]\s*pub\(crate\) const WIDTH: usize = 8;', source) or "type States = [[u64; WIDTH]; 25];" not in source:
         raise ValueError("review the Apple production state layout")
     sha3 = source.split("mod sha3 {", 1)[1]
@@ -53,10 +54,11 @@ def check_schedule(tmp, source):
     def module(name, body):
         body = re.sub(r'#\[target_feature\(enable = "[^"]+"\)\]', '', body)
         body = body.replace("[u64; 25]", "[Word; 25]")
-        body = body.replace("unsafe { vld1q_u64(words[i].as_ptr().add(off)) }",
-                            "[words[i][off], words[i][off+1]]")
-        body = body.replace("unsafe { vst1q_u64(words[i].as_mut_ptr().add(off), a[i]) }",
-                            "words[i][off..off+2].copy_from_slice(&a[i])")
+        load = "let pair: [u64; 2] = words[i][off..off + 2].try_into().unwrap();"
+        store = "let pair: [u64; 2] = unsafe { core::mem::transmute(a[i]) };"
+        if body.count(load) != 1 or body.count(store) != 1:
+            raise ValueError("review the Apple two-lane loads and stores")
+        body = body.replace("[u64; 2]", "[Word; 2]")
         return "mod " + name + " { use super::*; use super::round_" + name + " as round;\n" + body + "}\n"
     rc = re.search(r"const RC: \[u64; 24\] = \[(.*?)\];",
                    (ROOT/"rust/src/shake256.rs").read_text(), re.S)
@@ -67,7 +69,7 @@ def check_schedule(tmp, source):
         dispatch = dispatch.replace(original, "lift_" + original)
     probe = probe.replace("// PRODUCTION", module("sha3", sha3) + module("neon", neon) + dispatch)
     (tmp/"schedule.rs").write_text(probe)
-    subprocess.run(["rustc", tmp/"schedule.rs", "--cfg", 'lift_target_arch="aarch64"',
+    subprocess.run(["rustc", "--edition", "2021", tmp/"schedule.rs", "--cfg", 'lift_target_arch="aarch64"',
                     "--cfg", 'lift_target_vendor="apple"', "--cfg", 'lift_target_feature="neon"',
                     "-o", tmp/"schedule"], check=True)
     rows = subprocess.check_output([tmp/"schedule"], text=True).splitlines()

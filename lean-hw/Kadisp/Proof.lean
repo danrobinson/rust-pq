@@ -4,7 +4,7 @@ import Shakebatch.Lanes
 open Aeneas Aeneas.Std Result
 namespace slhdsa.Kadisp
 open KadispRust
-def machine : ShakeBatch.Machine := ⟨2#usize,shake256.parallel.permute⟩
+def machine : ShakeBatch.Machine := ⟨8#usize,shake256.parallel.permute⟩
 theorem permutation_correct : @ShakeBatch.PermutationCorrect machine := by
   intro s
   change shake256.parallel.permute s ⦃ _ => _ ⦄

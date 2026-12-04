@@ -1243,16 +1243,27 @@ shake256.parallel.avx512.round
 NAMES
 cmp "$scratch/actual" "$scratch/expected"
 platform_arch=aarch64-apple-darwin
-extract Kappleperm KapplepermRust kappleperm --start-from 'crate::shake256::parallel::sha3::permute' --opaque 'crate::shake256::parallel::sha3::round'
+extract Kappleperm KapplepermRust kappleperm --start-from 'crate::shake256::parallel::sha3::permute'
 cat > "$scratch/expected" <<'NAMES'
+core.core_arch.aarch64.neon.generated.vbcaxq_u64
+core.core_arch.aarch64.neon.generated.veor3q_u64
+core.core_arch.aarch64.neon.generated.vrax1q_u64
+core.core_arch.aarch64.neon.generated.vxarq_u64
+core.core_arch.arm_shared.neon.generated.vdupq_n_u64
+core.core_arch.arm_shared.neon.generated.veorq_u64
 core.core_arch.arm_shared.neon.uint64x2_t
 core.intrinsics.transmute
-shake256.parallel.sha3.round
 NAMES
 cmp "$scratch/actual" "$scratch/expected"
 platform_arch=aarch64-apple-darwin
-extract Kappleone KappleoneRust kappleone --start-from 'crate::shake256::parallel::single' --opaque 'crate::shake256::parallel::sha3::permute'
-echo 'shake256.parallel.sha3.permute' > "$scratch/expected"
+extract Kappleone KappleoneRust kappleone --start-from 'crate::shake256::parallel::single' --opaque 'crate::shake256::parallel::sha3::round'
+cat > "$scratch/expected" <<'NAMES'
+core.array.Array.map
+core.core_arch.arm_shared.neon.generated.vdupq_n_u64
+core.core_arch.arm_shared.neon.generated.vgetq_lane_u64
+core.core_arch.arm_shared.neon.uint64x2_t
+shake256.parallel.sha3.round
+NAMES
 cmp "$scratch/actual" "$scratch/expected"
 extract Kapplebulk KapplebulkRust kapplebulk --start-from 'crate::shake256::parallel::blocks' --opaque 'crate::shake256::parallel::sha3::round'
 cat > "$scratch/expected" <<'NAMES'

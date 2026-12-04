@@ -32,15 +32,15 @@ def sha512.hw.arm.available : Result Bool := do
   ok true
 
 /-- [slhdsa::shake256::parallel::available]:
-    Source: 'src/shake256/parallel.rs', lines 311:0-320:1 -/
+    Source: 'src/shake256/parallel.rs', lines 648:0-657:1 -/
 def shake256.parallel.available : Result Bool := do
   ok true
 
 /-- [slhdsa::shake256::parallel::permute]:
-    Source: 'src/shake256/parallel.rs', lines 322:0-339:1 -/
+    Source: 'src/shake256/parallel.rs', lines 660:0-677:1 -/
 def shake256.parallel.permute
-  (words : Array (Array Std.U64 2#usize) 25#usize) :
-  Result (Array (Array Std.U64 2#usize) 25#usize)
+  (words : Array (Array Std.U64 8#usize) 25#usize) :
+  Result (Array (Array Std.U64 8#usize) 25#usize)
   := do
   let b ← shake256.parallel.available
   massert b
