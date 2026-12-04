@@ -357,6 +357,16 @@ the same public statements. [Public API proofs](lean/Facade.lean)
 External DER parsing, operating-system entropy, allocation, and physical memory
 wiping have separate trust assumptions. [Adapter proof scope](compat/README.md#public-api-proofs)
 
+## Verification only ([verify/](verify))
+
+A program that only checks signatures can depend on [verify/](verify) instead: the `verify`
+functions of the six SHA-2 sets, re-exported from the verified crate with the build the proofs
+cover selected by architecture, and nothing else. `./scripts/check-verify.sh` is one check for
+exactly that code on Linux x86-64 and Linux AArch64. It translates the Rust afresh, has Lean check
+the six theorems against the fresh translation, and fails if any translated file those functions
+reach was not compared with the source. What the theorems leave to trust is listed, per target, in
+[verify/proof/](verify/proof); Lean computes the lists from the theorems.
+
 ## What is not proven
 
 - **Concrete hash hardness.** For fixed SHA-2 and SHAKE, primitive-game advantage at the relevant computational cost is an assumption of the signature guarantee. [Security](#security)
@@ -405,6 +415,8 @@ wiping have separate trust assumptions. [Adapter proof scope](compat/README.md#p
 - `quantum/` — the quantum security analysis of the SHA-2 and SHAKE parameter sets ([below](#quantum-adversaries-quantum-see-quantumstatusmd)).
 - `compat/` — the RustCrypto-style adapter (forwarding to `rust/src/adapter.rs` and the rest of the
   verified crate; its own code is not verified, see above).
+- `verify/` — the verification-only crate for the six SHA-2 sets, and the lists of what its theorems
+  rest on (`verify/proof/`).
 - `bench/` — benchmarks against other libraries, with interoperability checks.
 - `ct-evidence/` — binary-level constant-time test harness for emulator traces, dudect timing and disassembly.
 - `vectors/` — the NIST vectors for the twelve sets, and the record of the intrinsic wrappers on a
@@ -423,6 +435,7 @@ opam; see the Aeneas README), and, for `security/`, VCVio at `.tools/VCVio-upstr
 
 ```bash
 ./scripts/check.sh                     # everything except the quantum check
+./scripts/check-verify.sh              # only what a verifier runs (SHA-2, Linux x86-64 and AArch64)
 (cd quantum && scripts/check-integration.sh)
 ```
 

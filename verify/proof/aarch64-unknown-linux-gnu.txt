@@ -1,0 +1,90 @@
+# What the theorems about `verify` rest on: aarch64-unknown-linux-gnu, `slhdsa` with feature `hw-sha2`.
+# Written by scripts/check-verify-binding.py --write. scripts/check-verify.sh fails when the
+# list no longer matches the proofs, so a change here is a change to review.
+#
+# The theorem for SLH-DSA-SHA2-128s (the other five differ in the set and the lengths):
+#   slhdsa.sha2_128s.verify_spec : ∀ (m sig ctx : Aeneas.Std.Slice Aeneas.Std.U8)
+#     (pk : Aeneas.Std.Array Aeneas.Std.U8 32#usize),
+#     slhdsa.Room (Aeneas.Std.Slice.length m) 409 →
+#       Aeneas.Std.WP.spec (slhdsa.sets.sha2_128s.verify m sig ctx pk) fun b =>
+#         b = Spec.slhVerify Spec.sha2_128s (slhdsa.bytes ↑m) (slhdsa.bytes ↑sig) (slhdsa.bytes ↑ctx) (slhdsa.bytes ↑pk)
+# Axioms of all six: propext, Classical.choice, Quot.sound.
+#
+# extracted      a file Aeneas wrote from the Rust; the check compares it with a fresh translation
+# shared         a definition of the whole-crate translation made for another build, used here
+#                because its Rust is the same; the check compares it with a translation for this target
+# model          a hand-written definition of what a processor instruction or an untranslated
+#                function does; the theorem assumes it
+# support        a hand-written definition the models or the links between translations use
+# opaque         a constant with no definition: whether the processor has a feature
+# specification  a file of the FIPS 205 specification the function is proved equal to
+extracted Slhdsa.Funs
+extracted Slhdsa.Types
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.add
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.and
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.available
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.be_bytes
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.ext2
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.ext3
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.load_be
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.load_words
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.or
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.pair
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.sha256h
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.sha256h2
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.sha256su0
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.sha256su1
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.shl16
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.shr16
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.store_be
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.store_words
+model Slhdsa.FunsExternal slhdsa.sha256.hw.arm.zero
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.add
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.available
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.ext1
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.load_be
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.load_words
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.sha512h
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.sha512h2
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.sha512su0
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.sha512su1
+model Slhdsa.FunsExternal slhdsa.sha512.hw.arm.store_words
+support Arm Arm.ADD
+support Arm Arm.ADD2
+support Arm Arm.AND
+support Arm Arm.EXT1
+support Arm Arm.EXT2
+support Arm Arm.EXT3
+support Arm Arm.LSR
+support Arm Arm.LSR64
+support Arm Arm.ORR
+support Arm Arm.ROR
+support Arm Arm.ROR64
+support Arm Arm.SHA256H
+support Arm Arm.SHA256H2
+support Arm Arm.SHA256SU0
+support Arm Arm.SHA256SU1
+support Arm Arm.SHA256hash
+support Arm Arm.SHA256hashStep
+support Arm Arm.SHA512H
+support Arm Arm.SHA512H2
+support Arm Arm.SHA512SU0
+support Arm Arm.SHA512SU1
+support Arm Arm.SHAchoose
+support Arm Arm.SHAhashSIGMA0
+support Arm Arm.SHAhashSIGMA1
+support Arm Arm.SHAmajority
+support Arm Arm.SHL
+support Arm Arm.USHR
+support Arm Arm.V
+support Arm Arm.V2
+support Arm Arm.beBytes
+support Arm Arm.beWord
+support Arm Arm.beWord64
+opaque Arm.haveSha2
+opaque Arm.haveSha512
+specification Slhdsa.Proofs.Basic
+specification Spec.Sha256
+specification Spec.Sha512
+specification Spec.Shake256
+specification Spec.SlhDsa

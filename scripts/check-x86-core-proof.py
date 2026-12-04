@@ -46,8 +46,16 @@ PUBLIC_ENTRIES = [(f"sets.{s}.{e}", f"X86Public.slhdsa.{s}.{e}_spec", f"X86Publi
 PUBLIC_ENTRIES.append(("slh.slh_verify", "X86Message.slhdsa.SegmentedApi.verify_spec",
                        "X86Message.slhdsa.SegmentedApi.Program.slh.slh_verify"))
 
+# `verify` alone (scripts/check-verify-binding.py): the six entry points and the
+# interfaces they reach, which are fewer than the signing ones.
+VERIFY_ENTRIES = [entry for entry in PUBLIC_ENTRIES if entry[0].startswith("sets.") and entry[0].endswith(".verify")]
+VERIFY_BINDINGS = {name: PUBLIC_BINDINGS[name] for name in (
+    "sha256.compress", "sha512.compress", "sha256.x86.chain_blocks", "wots.wots_pk_from_sig",
+    "sha512.parents.path_parents", "sha256.sha256_from", "sha512.sha512_from", "slh.message.digest")}
+AUDIT = Path(__file__).with_name("verify-audit.lean")
 
-def check(scratch, entries, bindings, module, namespace, rust_target="x86_64-unknown-linux-gnu"):
+
+def check(scratch, entries, bindings, module, namespace, rust_target="x86_64-unknown-linux-gnu", audit=None):
     llbc = scratch / "slhdsa.llbc"
     target = scratch / "Slhdsa"
     roots = ["crate::" + entry.replace(".", "::") for entry, _, _ in entries]
@@ -59,10 +67,10 @@ def check(scratch, entries, bindings, module, namespace, rust_target="x86_64-unk
          "--target", rust_target], ROOT / "rust")
     run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
          "-no-progress-bar", "-split-files", "-dest", target, llbc], ROOT)
-    bind(target, scratch, entries, bindings, module, namespace)
+    bind(target, scratch, entries, bindings, module, namespace, audit)
 
 
-def bind(target, scratch, entries, bindings, module, namespace):
+def bind(target, scratch, entries, bindings, module, namespace, audit=None):
     types = set(declarations(body(LEAN / "Slhdsa/Types.lean")))
     for declaration in declarations(body(target / "Types.lean")):
         if declaration not in types:
@@ -87,6 +95,13 @@ def bind(target, scratch, entries, bindings, module, namespace):
         source.append("run_cmd Lean.Elab.Command.liftCoreM <| PlatformProof.bindEntry "
                       f"`{theorem} `{reference} `{namespace}.{entry} `{namespace}.{entry}_fips")
         source.append(f"#print axioms {namespace}.{entry}_fips")
+    if audit:
+        # What the bound statements rest on, read off the statements themselves.
+        names = lambda suffix: " ".join(f"`{namespace}.{entry}{suffix}," for entry, _, _ in entries).rstrip(",")
+        source += [AUDIT.read_text(), "set_option pp.fieldNotation false",
+                   f"#check @{namespace}.{entries[0][0]}_fips",
+                   "run_cmd Lean.Elab.Command.liftCoreM <| VerifyAudit.report "
+                   f"#[{names('')}] #[{names('_fips')}]"]
     proof = scratch / "SourceBinding.lean"
     proof.write_text("\n".join(source))
     result = subprocess.run(["lake", "env", "lean", proof], cwd=LEAN, stdout=subprocess.PIPE, text=True)
@@ -98,6 +113,9 @@ def bind(target, scratch, entries, bindings, module, namespace):
         if expected not in result.stdout.splitlines():
             raise ValueError(f"unexpected axiom audit for {entry}\n{result.stdout}")
         print(expected)
+    if audit:
+        kept = [line for line in result.stdout.splitlines() if "depends on axioms" not in line]
+        Path(audit).write_text("\n".join(kept) + "\n")
 
 
 if __name__ == "__main__":
