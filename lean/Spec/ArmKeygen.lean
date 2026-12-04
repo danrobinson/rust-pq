@@ -212,13 +212,32 @@ def inlineWords : List Nat := [0x6e200800, 0x6f00e401, 0xad0107e0, 0xad0207e1, 0
   0x5100050f, 0xd27f01d0, 0x3cf07963, 0x924005ef, 0x3cef7965, 0x5e056064,
   0x3cae7964, 0x17ffffe7, 0x3dc3d141, 0x4ea18441, 0x3dc3cd22, 0x4ea28400]
 
-/-- The current keygen image has the same register program with relocated
-IV and round-table loads. The witness generator resolves their linked addresses
+/-- Where the region holds a linked address, by word index: the page offsets of its
+three `adrp` instructions, and the 12-bit offsets of the two IV loads, of the `add`
+that completes the round-table address, and of the two IV reloads at the end. -/
+def inlineRelocations : List (Nat × Nat) :=
+  [(4,0x60ffffe0),(5,0x3ffc00),(6,0x60ffffe0),(7,0x3ffc00),(9,0x60ffffe0),(10,0x3ffc00),
+   (38,0x3ffc00),(40,0x3ffc00)]
+
+/-- The register program of `inlineWords` at any link address: every word agrees with
+it outside the address bits listed above, and the two reloads of the IV (words 38 and
+40) address what words 7 and 5 loaded. Rebuilding the image after a change elsewhere
+in the crate, or in another directory, moves this code and its constants and so
+changes those bits and nothing else. The witness generator resolves the addresses
 and reads both literal tables from the supplied image. -/
-def currentInlineWords : List Nat :=
-  [(4,0xf0000349),(5,0x3dc35d20),(6,0xf000034a),(7,0x3dc36141),
-   (9,0xd000038c),(10,0x9109018c),(38,0x3dc36141),(40,0x3dc35d22)].foldl
-    (fun acc (i,word) => acc.set i word) inlineWords
+def relocatedInline (words : List Nat) : Bool :=
+  words.length == inlineWords.length &&
+  (words.zip inlineWords).zipIdx.all (fun ((w,v),i) =>
+    let fixed := 0xffffffff - (inlineRelocations.lookup i).getD 0
+    w < 2^32 && (w &&& fixed) == (v &&& fixed)) &&
+  words[38]? == words[7]? &&
+  words[40]?.map (· &&& 0x3ffc00) == words[5]?.map (· &&& 0x3ffc00)
+
+example : relocatedInline inlineWords := by decide
+-- A reload from another address, another register, and another instruction are refused.
+example : !relocatedInline (inlineWords.set 38 0x3dc3d541) := by decide
+example : !relocatedInline (inlineWords.set 5 0x3dc3cd21) := by decide
+example : !relocatedInline (inlineWords.set 12 0x3ce87984) := by decide
 
 /-- The internal signer's inlined seed-compression region uses X9 as its counter
     and SP+112 for its message schedule. Its digest vectors have the keygen layout. -/
@@ -240,7 +259,7 @@ def inlineSeed (c : Config) (s : State) (words iv rounds : List Nat) (signer : B
   let h0 := Spec.SHA256.H0.map BitVec.toNat
   -- The load into Q0 reads EFGH. The adjacent literal loaded into Q1 holds ABCD.
   let code := if signer then s.pc == 0x10007a0e8 && words == signInlineWords
-    else (s.pc == 0x10007ad1c && words == inlineWords) || (s.pc == 0x1000af500 && words == currentInlineWords)
+    else relocatedInline words
   guard (code && iv == (h0.drop 4 ++ h0.take 4) && rounds == Spec.SHA256.K.map BitVec.toNat)
   let out := s.sp+(if signer then 112 else 32)
   guard (region out 64 s.sp (stack-s.sp))
