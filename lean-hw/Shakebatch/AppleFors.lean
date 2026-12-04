@@ -6,7 +6,9 @@ namespace slhdsa.ShakeBatch.Apple
 noncomputable section
 
 abbrev available := ShakeBatch.shake.batch.available KadispRust.shake256.parallel.available
-abbrev sign := @ShakeForestApple.slhdsa.ShakeBatch.shake.fors.fors_sign Kadisp.machine available
+/-- `fors_sign` as this target compiles it, `fors_node` with its subtree branch
+(`ForsSubtree.lean`); the parallel Keccak has eight lanes here. -/
+abbrev sign := @ShakeForestApple.slhdsa.ShakeBatch.Subtree.shake.fors.fors_sign Kadisp.machine available 8#usize
 abbrev recover := @ShakeForestApple.slhdsa.ShakeBatch.shake.fors.fors_pk_from_sig Kadisp.machine
   ShakeForestApple.slhdsa.ShakeBatch.scalarStream available
 
@@ -14,9 +16,9 @@ theorem fors_sign_spec {N : Usize} (p : slhdsa.params.Params) (hp : PN p N) (md 
     (sk seed : Array U8 N) (a : address.Adrs) (len : md.length=(p.k.val*p.a.val+7)/8) :
     sign p md sk seed a ⦃ out => bytes out.val=Spec.forsSign (Shake.params p) (bytes md.val)
       (bytes sk.val) (bytes seed.val) (adrsS a) ∧ out.length=p.k.val*(1+p.a.val)*N.val ⦄ :=
-  @ShakeForestApple.slhdsa.ShakeBatch.sign_dispatched Kadisp.machine
+  @ShakeForestApple.slhdsa.ShakeBatch.Subtree.sign_dispatched Kadisp.machine available 8#usize
     ShakeForestApple.slhdsa.ShakeBatch.scalarStream ShakeForestApple.slhdsa.ShakeBatch.scalarStreamCorrect
-    available N p hp md sk seed a len true (available_for_fips _ p hp) (fun _ => Kadisp.permutation_correct) (by decide)
+    N p hp md sk seed a len true (available_for_fips _ p hp) (fun _ => Kadisp.permutation_correct) (by decide)
 
 theorem fors_pk_from_sig_spec {N : Usize} (p : slhdsa.params.Params) (hp : PN p N) (sig md : Slice U8)
     (seed : Array U8 N) (a : address.Adrs) (len : sig.length=p.k.val*(1+p.a.val)*N.val)

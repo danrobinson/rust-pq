@@ -22,7 +22,14 @@ PLATFORMS = {
 CUTS = ("crate::shake::batch", "crate::shake::fors_batch", "crate::shake256")
 BASE = {"shake256.Sponge.new", "shake256.Sponge.absorb", "shake256.Sponge.finish",
         "shake.batch.available", "shake.batch.keygen", "shake.batch.sign", "shake.batch.recover",
-        "shake.fors_batch.sign", "shake.fors_batch.recover"}
+        "shake.fors_batch.sign", "shake.fors_batch.recover", "shake.fors_batch.fors_subtree_horiz"}
+# `fors_node` asks for the number of Keccak lanes; the constant is translated, not cut.
+LANES = ("crate::shake256::parallel::WIDTH",)
+# `fors_node` hands whole subtrees to `fors_batch::fors_subtree_horiz` where the batch is
+# available. `fors_sign` calls `fors_node` only where it is not (Shakebatch/ForsSubtree.lean),
+# so the function is bound to a call that fails: the theorems give every operation a
+# result, which they could not if the call were made.
+SUBTREE = "slhdsa.ShakeBatch.Subtree.shake.fors_batch.fors_subtree_horiz"
 
 
 def native_models(platform, raw, permutation):
@@ -39,12 +46,13 @@ def native_models(platform, raw, permutation):
         "shake.batch.recover": f"{batch}.batch.recover {machine} {stream}",
         "shake.fors_batch.sign": f"{batch}.fors_batch.sign {machine}",
         "shake.fors_batch.recover": f"{batch}.fors_batch.recover {machine} {stream}",
+        "shake.fors_batch.fors_subtree_horiz": SUBTREE,
     }
 
 
 def extraction(target, folder):
     roots = tuple(f"crate::sets::{s}::{op}" for s in SETS for op in OPS)
-    return facade["extract"]("rust", target, "Public", folder, roots, CUTS)
+    return facade["extract"]("rust", target, "Public", folder, roots, CUTS, LANES)
 
 
 def proof(package, imports, bindings, target_namespace, raw, scratch):
@@ -68,7 +76,7 @@ def proof(package, imports, bindings, target_namespace, raw, scratch):
         aliases.append(f"abbrev {name} {signature} := @{bindings[name]} {' '.join(args)}")
         seen.add(name)
     if set(bindings) != seen or seen != BASE:
-        raise ValueError("one or more of the nine algorithm bindings is missing")
+        raise ValueError("one or more of the algorithm bindings is missing")
     code = [*(f"import {name}" for name in imports), "open Aeneas Aeneas.Std Result ControlFlow Error",
             "set_option maxRecDepth 65536", "set_option maxHeartbeats 0", "noncomputable section",
             "open slhdsa", "namespace FreshSDK", f"abbrev shake256.Sponge := {raw}.shake256.Sponge", *aliases, common["body"](package / "Funs.lean"), "end FreshSDK"]
@@ -117,6 +125,7 @@ def forest(package, platform, scratch):
         "shake.hash.thash_pair": f"@{sponge}.slhdsa.shake.hash.thash_pair",
         "shake.fors_batch.sign": f"@slhdsa.ShakeBatch.shake.fors_batch.sign slhdsa.{machine}.machine",
         "shake.fors_batch.recover": f"@slhdsa.ShakeBatch.shake.fors_batch.recover slhdsa.{machine}.machine {stream}",
+        "shake.fors_batch.fors_subtree_horiz": "@" + SUBTREE,
         "shake256.Sponge.absorb": f"@{target}.shake256.Sponge.absorb",
         "shake.hash.digest": f"@{sponge}.slhdsa.shake.hash.digest",
         "shake.hash.start": f"@{sponge}.slhdsa.shake.hash.start",
@@ -237,7 +246,7 @@ def check_platform(platform, scratch):
     dispatch = facade["extract"]("rust", target, "Dispatch", scratch,
         ("crate::shake::fors::fors_sign", "crate::shake::fors::fors_pk_from_sig"),
         ("crate::shake::batch", "crate::shake::fors_batch", "crate::shake::hash",
-         "crate::shake::xmss", "crate::shake256"))
+         "crate::shake::xmss", "crate::shake256"), LANES)
     forest(dispatch, platform, scratch)
     facade_adapter(target, scratch)
     audit_facade(platform)
