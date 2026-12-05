@@ -21,4 +21,9 @@ set_option maxRecDepth 2048
 
 namespace KneonpermRust
 
+/-- [slhdsa::shake256::parallel::neon::permute_active::{closure}]
+    Source: 'src/shake256/parallel.rs', lines 525:54-530:13 -/
+def shake256.parallel.neon.permute_active.closure :=
+  Array (Array Std.U64 8#usize) 25#usize × Std.Usize
+
 end KneonpermRust

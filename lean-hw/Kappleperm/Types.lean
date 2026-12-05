@@ -21,4 +21,21 @@ set_option maxRecDepth 2048
 
 namespace KapplepermRust
 
+/-- [slhdsa::shake256::parallel::sha3::load_pair::{closure}]
+    Source: 'src/shake256/parallel.rs', lines 298:29-303:9 -/
+def shake256.parallel.sha3.load_pair.closure :=
+  Array (Array Std.U64 8#usize) 25#usize × Std.Usize
+
+/-- [slhdsa::shake256::parallel::sha3::permute::{closure#1}]
+    Source: 'src/shake256/parallel.rs', lines 388:33-388:48 -/
+@[reducible]
+def shake256.parallel.sha3.permute.closure_1 :=
+  Array (Array Std.U64 8#usize) 25#usize
+
+/-- [slhdsa::shake256::parallel::sha3::permute::{closure}]
+    Source: 'src/shake256/parallel.rs', lines 367:52-367:67 -/
+@[reducible]
+def shake256.parallel.sha3.permute.closure :=
+  Array (Array Std.U64 8#usize) 25#usize
+
 end KapplepermRust

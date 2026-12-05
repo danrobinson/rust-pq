@@ -36,7 +36,7 @@ theorem chains_spec (N : Usize) (state : Array U32 8#usize) (blocks : Intel.Chai
     simp only [remainder,Slice.from_val,pos]; rfl
   have tailLen : (remainder 8#usize blocks).length = blocks.length-off.val := by
     change (remainder 8#usize blocks).val.length = _; rw [tailVal,List.length_drop]
-  step with chain_blocks_portable_spec N hn state (remainder 8#usize blocks) ss es (by omega) (by omega) as ⟨tail,tl,rows⟩
+  step with ChainPortableRust.chain_blocks_portable_spec N hn state (remainder 8#usize blocks) ss es (by omega) (by omega) as ⟨tail,tl,rows⟩
   apply reassemble N state iv blocks tail g starts ends (initial_words iv state init) (gs ▸ hg) (by omega)
   intro k hk
   simpa only [tailVal,hss,hes,List.getElem!_drop,pos] using rows k (by omega)

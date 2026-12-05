@@ -1,11 +1,12 @@
 module
 public import Chainavx2.Types
+public import Chainportable.Funs
 public import Chainavx2.Chunks
 public import Parent512.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result
 namespace ChainAvx2Rust
-abbrev hash.chain_blocks_portable := slhdsa.hash.chain_blocks_portable
+abbrev hash.chain_blocks_portable := ChainPortableRust.hash.chain_blocks_portable
 abbrev sha256.x86.avx2.compress8 := Avx2Rust.sha256.x86.avx2.compress8
 
 def nativeLanes (x : _root_.core.core_arch.x86.__m256i) : Array U32 8#usize :=

@@ -1,4 +1,5 @@
 import Chainni.Shared
+import Chainportable.Proof
 open Aeneas Aeneas.Std Result
 namespace slhdsa.Intel.Chain
 
@@ -30,7 +31,7 @@ theorem residual (N : Usize) (state : Array U32 8#usize) (iv : Array Reg 2#usize
     (nextStep : ∀ i < 2, next.val[i]!.val = starts.val[i]!.val+k) :
     ChainNiRust.hash.chain_blocks_portable N state tmp next ends ⦃ out => Ended N state before out starts ends ⦄ := by
   obtain ⟨len,h⟩ := shared
-  apply WP.spec_mono (chain_blocks_portable_spec N hn state tmp next ends (by omega) (by omega))
+  apply WP.spec_mono (ChainPortableRust.chain_blocks_portable_spec N hn state tmp next ends (by omega) (by omega))
   rintro r ⟨lr,hr⟩
   refine ⟨by omega,fun i hi => ?_⟩
   rw [hr i (by omega),h i (by omega),init,nextStep i (by omega),run_split _ _ _ _ _ _ (steps i (by omega))]

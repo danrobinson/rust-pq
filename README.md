@@ -315,8 +315,9 @@ and, without the instructions (`Hw512/Guard.lean`), `compress_block512_undef`:
 
 - *The instruction model is the processor's behaviour.* This is tested, not proved.
   [vectors/arm-wrappers.txt](vectors/arm-wrappers.txt) records what the wrappers return on an
-  Apple M5 for 2,961 inputs (1,745 SHA-256, 1,216 SHA-512); `cargo test --features hw-sha2` checks the record against the
-  processor it runs on, and [lean-hw/ArmTest.lean](lean-hw/ArmTest.lean) runs the model on the
+  Apple M5 for 3,025 inputs (1,745 SHA-256, 1,216 SHA-512, and 64 for `sha512::hw::arm::store_be`, the one
+  wrapper only the `platform-sha2` paired SHA-512 kernel uses); `cargo test --features hw-sha2` checks the record against the
+  processor it runs on (`--features platform-sha2` for the last 64), and [lean-hw/ArmTest.lean](lean-hw/ArmTest.lean) runs the model on the
   same record. They agree on every case.
 - *Each wrapper does what its definition says*: that the intrinsic it calls is the instruction
   named, and that its bounds check covers the memory it touches. With the two vector types, the
@@ -355,6 +356,16 @@ the same public statements. [Public API proofs](lean/Facade.lean)
 
 External DER parsing, operating-system entropy, allocation, and physical memory
 wiping have separate trust assumptions. [Adapter proof scope](compat/README.md#public-api-proofs)
+
+## Verification only ([verify/](verify))
+
+A program that only checks signatures can depend on [verify/](verify) instead: the `verify`
+functions of the six SHA-2 sets, re-exported from the verified crate with the build the proofs
+cover selected by architecture, and nothing else. `./scripts/check-verify.sh` is one check for
+exactly that code on Linux x86-64 and Linux AArch64. It translates the Rust afresh, has Lean check
+the six theorems against the fresh translation, and fails if any translated file those functions
+reach was not compared with the source. What the theorems leave to trust is listed, per target, in
+[verify/proof/](verify/proof); Lean computes the lists from the theorems.
 
 ## What is not proven
 
@@ -404,6 +415,8 @@ wiping have separate trust assumptions. [Adapter proof scope](compat/README.md#p
 - `quantum/` — the quantum security analysis of the SHA-2 and SHAKE parameter sets ([below](#quantum-adversaries-quantum-see-quantumstatusmd)).
 - `compat/` — the RustCrypto-style adapter (forwarding to `rust/src/adapter.rs` and the rest of the
   verified crate; its own code is not verified, see above).
+- `verify/` — the verification-only crate for the six SHA-2 sets, and the lists of what its theorems
+  rest on (`verify/proof/`).
 - `bench/` — benchmarks against other libraries, with interoperability checks.
 - `ct-evidence/` — binary-level constant-time test harness for emulator traces, dudect timing and disassembly.
 - `vectors/` — the NIST vectors for the twelve sets, and the record of the intrinsic wrappers on a
@@ -422,8 +435,14 @@ opam; see the Aeneas README), and, for `security/`, VCVio at `.tools/VCVio-upstr
 
 ```bash
 ./scripts/check.sh                     # everything except the quantum check
+./scripts/check-verify.sh              # only what a verifier runs (SHA-2, Linux x86-64 and AArch64)
 (cd quantum && scripts/check-integration.sh)
 ```
+
+The first two build the Lean proofs, then run their checks at the same time, one per processor
+([scripts/parallel.py](scripts/parallel.py)). `CHECK_JOBS=N` sets another number, and `CHECK_LOGS=DIR`
+keeps each check's output in `DIR`. A check that fails does not stop the others. With the proofs
+already built each takes 8 to 9 minutes on a 36-core machine, as long as its slowest translation.
 
 ## Security
 

@@ -1,0 +1,219 @@
+# What the theorems about `verify` rest on: x86_64-unknown-linux-gnu, `slhdsa` with feature `platform-sha2`.
+# Written by scripts/check-verify-binding.py --write. scripts/check-verify.sh fails when the
+# list no longer matches the proofs, so a change here is a change to review.
+#
+# The theorem for SLH-DSA-SHA2-128s (the other five differ in the set and the lengths):
+#   X86Verify.sets.sha2_128s.verify_fips : ∀ (m sig ctx : Slice U8) (pk : Std.Array U8 32#usize),
+#     Room (Slice.length m) 409 →
+#       X86Verify.sets.sha2_128s.verify m sig ctx pk ⦃ b =>
+#         b = Spec.slhVerify Spec.sha2_128s (bytes ↑m) (bytes ↑sig) (bytes ↑ctx) (bytes ↑pk) ⦄
+# Axioms of all six: propext, Classical.choice, Quot.sound.
+#
+# extracted      a file Aeneas wrote from the Rust; the check compares it with a fresh translation
+# shared         a definition of the whole-crate translation made for another build, used here
+#                because its Rust is the same; the check compares it with a translation for this target
+# model          a hand-written definition of what a processor instruction or an untranslated
+#                function does; the theorem assumes it
+# support        a hand-written definition the models or the links between translations use
+# opaque         a constant with no definition: whether the processor has a feature
+# specification  a file of the FIPS 205 specification the function is proved equal to
+extracted Avx2.Funs
+extracted Chainavx2.Funs
+extracted Chainavx2.Types
+extracted Chainni.Funs
+extracted Chainportable.Funs
+extracted Chainvectors.Funs
+extracted Chainwide.Funs
+extracted Chainwide.Types
+extracted Chainwrite.Funs
+extracted Chainwrite.Types
+extracted Chainx86.Funs
+extracted Parent512.Funs
+extracted Parent512.Types
+extracted Parentblock.Funs
+extracted Parentblock.Types
+extracted Parentx86.Funs
+extracted Platform.Funs
+extracted Rcavx.Funs
+extracted Rcdispatch.Funs
+extracted Rcni.Funs
+extracted S512driver.Funs
+extracted S512driver.Types
+extracted S512schedule.Funs
+extracted S8driver.Funs
+extracted S8table.Funs
+extracted S8table.Types
+extracted S8word.Funs
+extracted Segmented.Funs
+extracted Segmented.Types
+extracted Segmentedapi.Funs
+extracted Segmentedapi.Types
+extracted Shani.Funs
+extracted Shani.Types
+extracted Slhdsa.Funs
+extracted Slhdsa.Types
+extracted Store256.Funs
+extracted Store256.Types
+extracted Streamround.Funs
+extracted Streamscalar.Funs
+extracted Streamscalar.Types
+extracted Streamstep.Funs
+extracted Wots.Funs
+extracted Wots.Types
+extracted Wotsapi.Funs
+extracted Wotsapi.Types
+extracted Wotswide.Funs
+extracted Wotswide.Types
+extracted Wotsx86.Funs
+extracted Wotsx86.Types
+extracted X86remainder.Funs
+extracted X86stream.Funs
+shared Slhdsa.Funs slhdsa.address.Adrs.compress
+shared Slhdsa.Funs slhdsa.address.Adrs.with_word3
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha256
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha256_loop
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha256_loop.body
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha512
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha512_loop
+shared Slhdsa.Funs slhdsa.hash.mgf1_sha512_loop.body
+shared Slhdsa.Funs slhdsa.hash.short_block
+shared Slhdsa.Funs slhdsa.sha256.H0
+shared Slhdsa.Funs slhdsa.sha256.sha256
+shared Slhdsa.Funs slhdsa.sha512.H0
+shared Slhdsa.Funs slhdsa.sha512.sha512
+shared Slhdsa.Types slhdsa.address.Adrs
+shared Slhdsa.Types slhdsa.hash.Seed
+shared Slhdsa.Types slhdsa.params.Params
+model Armstream.FunsExternal ArmStreamRust.core.slice.Slice.as_chunks
+model Armstream.FunsExternal ArmStreamRust.core.slice.raw.from_ref
+model Chainavx2.FunsExternal ChainAvx2Rust.instLaneReprArray__m256iOfNatOfNatNatU32_chainavx2
+model Chainavx2.FunsExternal ChainAvx2Rust.nativeLanes
+model Chainwide.FunsExternal ChainWideRust.MemoryElement
+model Chainwide.FunsExternal ChainWideRust.core.core_arch.x86.avx512f.laneMask
+model Chainwide.FunsExternal ChainWideRust.core.ptr.const_ptr.RawPtrConstT.add
+model Chainwide.FunsExternal ChainWideRust.core.slice.Slice.as_ptr
+model Chainwide.FunsExternal ChainWideRust.instMemoryElementArrayU8
+model Chainwide.FunsExternal ChainWideRust.instMemoryElementU32
+model Chainwide.FunsExternal ChainWideRust.instMemoryElementU8
+model Chainwide.FunsExternal ChainWideRust.sha256.x86.sha_ni.get
+model Chainwrite.FunsExternal ChainWriteRust.core.num.U16.trailing_zeros
+model Chainx86.FunsExternal ChainX86Rust.sha256.x86.has_avx2.get
+model Chainx86.FunsExternal ChainX86Rust.sha256.x86.has_avx512.get
+model Digest256.FunsExternal DigestRust.core.core_arch.x86.address
+model Digest256.FunsExternal DigestRust.core.core_arch.x86.little
+model Gather512.FunsExternal GatherRust.ReadPtr
+model Gather512.FunsExternal GatherRust.core.core_arch.x86.address
+model Gather512.FunsExternal GatherRust.core.core_arch.x86.byteAt
+model Gather512.FunsExternal GatherRust.core.core_arch.x86.littleWord
+model Gather512.FunsExternal GatherRust.core.ptr.const_ptr.RawPtrConstT.add
+model Gather512.FunsExternal GatherRust.core.ptr.const_ptr.RawPtrConstT.cast
+model Gather512.FunsExternal GatherRust.core.slice.Slice.as_ptr
+model Gather512.FunsExternal GatherRust.sha256.x86.avx512_available
+model Parent512.FunsExternal Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+model Parent512.FunsExternal LaneRepr
+model Parent512.FunsExternal core.array.Array.map
+model Parent512.FunsExternal core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+model Parent512.FunsExternal core.intrinsics.transmute
+model Parent512.FunsExternal instLaneReprArrayU64OfNatOfNatNat__m512i
+model Parent512.FunsExternal instLaneRepr__m512iArrayU64OfNatOfNatNat
+model Parent512.TypesExternal core.array.iter.IntoIter
+model Platform.FunsExternal slhdsa.X86.ofWords64
+model Platform.FunsExternal slhdsa.X86.selectWord
+model Platform.FunsExternal slhdsa.X86.ternary
+model Platform.FunsExternal slhdsa.X86.word64
+model Rcavx.FunsExternal RcAvxRust.align
+model Rcavx.FunsExternal RcAvxRust.cast
+model Rcavx.FunsExternal RcAvxRust.constantsAt
+model Rcavx.FunsExternal RcAvxRust.core.mem.size_of
+model Rcavx.FunsExternal RcAvxRust.core.ptr.const_ptr.RawPtrConstT.cast
+model Rcavx.FunsExternal RcAvxRust.core.slice.Slice.as_ptr
+model Rcavx.FunsExternal RcAvxRust.core.slice.Slice.as_rchunks
+model Rcavx.FunsExternal RcAvxRust.lanes
+model Rcavx.FunsExternal RcAvxRust.map
+model Rcavx.FunsExternal RcAvxRust.mask128
+model Rcavx.FunsExternal RcAvxRust.mask256half
+model Rcavx.FunsExternal RcAvxRust.roundConstants
+model Rcavx.FunsExternal RcAvxRust.sha512.x86_avx2.cast_ms
+model Rcavx.FunsExternal RcAvxRust.sha512.x86_avx2.cast_rs
+model Rcavx.FunsExternal RcAvxRust.sha512.x86_avx2.load_data_avx
+model Rcavx.FunsExternal RcAvxRust.sha512.x86_avx2.load_data_avx2
+model Rcavx.FunsExternal RcAvxRust.sha512.x86_avx2.rk
+model Rcavx.FunsExternal RcAvxRust.unpack
+model Rcavx.FunsExternal RcAvxRust.zip
+model Rcdispatch.FunsExternal RcDispatchRust.sha256.shani_cpuid.get
+model Rcdispatch.FunsExternal RcDispatchRust.sha256.soft.unroll.compress
+model Rcdispatch.FunsExternal RcDispatchRust.sha512.avx2_cpuid.get
+model Rcdispatch.FunsExternal RcDispatchRust.sha512.soft.unroll.compress
+model Rcni.FunsExternal RcNiRust.sha256.x86_sha.load_block
+model Rcni.FunsExternal RcNiRust.sha256.x86_sha.load_state
+model Rcni.FunsExternal RcNiRust.sha256.x86_sha.store_state
+model S8table.FunsExternal S8tableRust.core.core_arch.x86.address
+model S8table.FunsExternal S8tableRust.core.core_arch.x86.byteAt
+model S8word.FunsExternal S8wordRust.core.intrinsics.transmute
+model Shani.FunsExternal slhdsa.Intel.State
+model Shani.FunsExternal slhdsa.Intel.Word
+model Shani.FunsExternal slhdsa.Intel.abef
+model Shani.FunsExternal slhdsa.Intel.bsig0
+model Shani.FunsExternal slhdsa.Intel.bsig1
+model Shani.FunsExternal slhdsa.Intel.ch
+model Shani.FunsExternal slhdsa.Intel.decode
+model Shani.FunsExternal slhdsa.Intel.get
+model Shani.FunsExternal slhdsa.Intel.intelRound
+model Shani.FunsExternal slhdsa.Intel.maj
+model Shani.FunsExternal slhdsa.Intel.ssig0
+model Shani.FunsExternal slhdsa.Intel.ssig1
+model Shani.TypesExternal slhdsa.Intel.Xmm
+model Shani.TypesExternal slhdsa.Intel.instInhabitedXmm
+model Shani.TypesExternal slhdsa.Intel.instInhabitedXmm.default
+model Store256.FunsExternal StoreRust.Rows
+model Store256.FunsExternal StoreRust.arr16
+model Store256.FunsExternal StoreRust.arr4
+model Store256.FunsExternal StoreRust.core.core_arch.x86.unpack
+model Store256.FunsExternal StoreRust.instLaneReprArray__m512iOfNatOfNatNatRows
+model Wots.FunsExternal WotsRust.addressOf
+model Wots.FunsExternal WotsRust.hash.short_block
+model Wots.FunsExternal WotsRust.instMemoryElementI32_wots
+model Wotsapi.FunsExternal WotsApiRust.hash.thash_values
+model Wotsapi.FunsExternal WotsApiRust.wideAddress
+model Wotsapi.FunsExternal WotsApiRust.wideSeed
+model Wotsapi.FunsExternal WotsApiRust.wots.wide.recover
+model Wotswide.FunsExternal WotsWideRust.checkedAddress
+model Wotswide.FunsExternal WotsWideRust.sha256.x86.recover
+model Wotsx86.FunsExternal WotsX86Rust.asKernel
+model Wotsx86.FunsExternal WotsX86Rust.sha256.x86.avx512.recover
+model X86remainder.FunsExternal X86RemainderRust.sha256.stream.dedicated.get
+model X86remainder.FunsExternal X86RemainderRust.sha256.stream.hardware_backend.get
+model X86remainder.FunsExternal X86RemainderRust.sha256.stream.has_bmi2.get
+model X86remainder.FunsExternal X86RemainderRust.sha512.stream.dedicated.get
+model X86stream.FunsExternal X86StreamRust.sha256.stream.available.get
+model X86stream.FunsExternal X86StreamRust.sha512.stream.available.get
+model X86stream.FunsExternal X86StreamRust.vectorAvailable256
+model X86stream.FunsExternal X86StreamRust.vectorAvailable512
+support Chainavx2.Chunks ChainAvx2Rust.core.slice.Slice.as_chunks_mut
+support Chainavx2.Chunks ChainAvx2Rust.fullChunks
+support Chainavx2.Chunks ChainAvx2Rust.joinChunks
+support Chainavx2.Chunks ChainAvx2Rust.remainder
+support Parentdriver.Model slhdsa.PlatformParent.Driver.blockAddress
+support Parentdriver.Model slhdsa.PlatformParent.Driver.makeBlock
+support Rcni.Memory RcNiRust.Memory.readState
+support Rcni.Memory RcNiRust.Memory.shuffled
+support Rcni.Memory RcNiRust.Memory.store
+support X86platform.Hypertree slhdsa.X86.Platform.recover
+opaque ChainWideRust.shaNiAvailable
+opaque ChainX86Rust.avx2Available
+opaque GatherRust.avx512Available
+opaque RcDispatchRust.avx2
+opaque RcDispatchRust.sha
+opaque RcDispatchRust.sse41
+opaque RcDispatchRust.ssse3
+opaque X86RemainderRust.bmi2Available
+opaque X86StreamRust.avx2
+opaque X86StreamRust.avx512bw
+opaque X86StreamRust.avx512f
+opaque X86StreamRust.avx512vl
+opaque X86StreamRust.bmi2
+specification Slhdsa.Proofs.Basic
+specification Spec.Sha256
+specification Spec.Sha512
+specification Spec.Shake256
+specification Spec.SlhDsa

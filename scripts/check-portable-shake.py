@@ -32,7 +32,7 @@ def check(target, folder):
     subprocess.run([ROOT/".tools/aeneas/charon/bin/charon", "cargo", "--preset=aeneas",
                     *(arg for root in roots for arg in ("--start-from",root)), "--dest-file", folder/"slhdsa.llbc",
                     "--","--locked","--features","platform-sha2","--target",target],cwd=ROOT/"rust",check=True)
-    subprocess.run([ROOT/".tools/aeneas/bin/aeneas","-backend","lean","-abort-on-error","-no-progress-bar",
+    subprocess.run([ROOT/".tools/aeneas/bin/aeneas","-backend","lean", "-sequential","-abort-on-error","-no-progress-bar",
                     "-split-files","-dest",folder,folder/"slhdsa.llbc"],cwd=ROOT,check=True)
     if list(folder.glob("*External*")):
         raise ValueError("portable SHAKE extraction reached an external function or type")

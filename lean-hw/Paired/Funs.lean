@@ -26,7 +26,7 @@ noncomputable section
 namespace PairedRust
 
 /-- [slhdsa::sha512::paired::lane_step]:
-    Source: 'src/sha512/paired.rs', lines 6:0-24:1 -/
+    Source: 'src/sha512/paired.rs', lines 9:0-25:1 -/
 def sha512.paired.lane_step
   (I : Std.Usize) (v : Array core.core_arch.arm_shared.neon.uint64x2_t 4#usize)
   (w : Array core.core_arch.arm_shared.neon.uint64x2_t 8#usize)
@@ -70,6 +70,1449 @@ def sha512.paired.lane_step
     ok (Array.make 4#usize [ uxt5, ab, uxt6, ef ], w1)
   else ok (Array.make 4#usize [ uxt5, ab, uxt6, ef ], w)
 
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 0:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop0.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 0#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 0:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop0
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop0.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 1:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop1.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 1#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 1:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop1
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop1.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 2:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop2.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 2#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 2:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop2
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop2.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 3:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop3.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 3#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 3:
+    Source: 'src/sha512/paired.rs', lines 58:4-58:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop3
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop3.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 4:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop4.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 4#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 4:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop4
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop4.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 5:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop5.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 5#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 5:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop5
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop5.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 6:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop6.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 6#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 6:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop6
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop6.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 7:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop7.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 7#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 7:
+    Source: 'src/sha512/paired.rs', lines 59:4-59:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop7
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop7.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 8:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop8.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 8#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 8:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop8
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop8.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 9:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop9.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 9#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 9:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop9
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop9.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 10:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop10.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 10#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 10:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop10
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop10.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 11:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop11.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 11#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 11:
+    Source: 'src/sha512/paired.rs', lines 60:4-60:13 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop11
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop11.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 12:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop12.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 12#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 12:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop12
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop12.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 13:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop13.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 13#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 13:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop13
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop13.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 14:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop14.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 14#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 14:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop14
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop14.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 15:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop15.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 15#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 15:
+    Source: 'src/sha512/paired.rs', lines 61:4-61:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop15
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop15.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 16:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop16.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 16#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 16:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop16
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop16.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 17:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop17.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 17#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 17:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop17
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop17.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 18:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop18.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 18#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 18:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop18
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop18.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 19:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop19.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 19#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 19:
+    Source: 'src/sha512/paired.rs', lines 62:4-62:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop19
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop19.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 20:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop20.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 20#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 20:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop20
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop20.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 21:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop21.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 21#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 21:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop21
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop21.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 22:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop22.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 22#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 22:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop22
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop22.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 23:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop23.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 23#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 23:
+    Source: 'src/sha512/paired.rs', lines 63:4-63:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop23
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop23.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 24:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop24.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 24#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 24:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop24
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop24.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 25:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop25.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 25#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 25:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop25
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop25.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 26:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop26.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 26#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 26:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop26
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop26.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 27:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop27.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 27#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 27:
+    Source: 'src/sha512/paired.rs', lines 64:4-64:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop27
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop27.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 28:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop28.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 28#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 28:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop28
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop28.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 29:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop29.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 29#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 29:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop29
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop29.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 30:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop30.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 30#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 30:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop30
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop30.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 31:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop31.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 31#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 31:
+    Source: 'src/sha512/paired.rs', lines 65:4-65:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop31
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop31.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 32:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop32.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 32#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 32:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop32
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop32.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 33:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop33.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 33#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 33:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop33
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop33.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 34:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop34.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 34#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 34:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop34
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop34.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 35:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop35.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 35#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 35:
+    Source: 'src/sha512/paired.rs', lines 66:4-66:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop35
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop35.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 36:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop36.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 36#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 36:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop36
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop36.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 37:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop37.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 37#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 37:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop37
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop37.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 38:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop38.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 38#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 38:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop38
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop38.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop body 39:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop_body]
+def sha512.paired.rounds_lanes_loop39.body
+  {K_LANES : Std.Usize} (k : core.core_arch.arm_shared.neon.uint64x2_t)
+  (lanes : Array sha512.paired.Lane K_LANES) (l : Std.Usize) :
+  Result (ControlFlow ((Array sha512.paired.Lane K_LANES) × Std.Usize) (Array
+    sha512.paired.Lane K_LANES))
+  := do
+  if l < K_LANES
+  then
+    let (lane, index_mut_back) ← Array.index_mut_usize lanes l
+    let (a, a1) ← sha512.paired.lane_step 39#usize lane.state lane.schedule k
+    let l1 ← l + 1#usize
+    let a2 := index_mut_back { state := a, schedule := a1 }
+    ok (cont (a2, l1))
+  else ok (done lanes)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]: loop 39:
+    Source: 'src/sha512/paired.rs', lines 67:4-67:14 -/
+@[rust_loop]
+def sha512.paired.rounds_lanes_loop39
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : core.core_arch.arm_shared.neon.uint64x2_t) (l : Std.Usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  loop
+    (fun (lanes1, l1) => sha512.paired.rounds_lanes_loop39.body k lanes1 l1)
+    (lanes, l)
+
+/-- [slhdsa::sha512::paired::rounds_lanes]:
+    Source: 'src/sha512/paired.rs', lines 37:0-68:1 -/
+def sha512.paired.rounds_lanes
+  {K_LANES : Std.Usize} (lanes : Array sha512.paired.Lane K_LANES)
+  (k : Array Std.U64 80#usize) :
+  Result (Array sha512.paired.Lane K_LANES)
+  := do
+  let s ← lift (Array.to_slice k)
+  let i ← 2#usize * 0#usize
+  let k1 ← sha512.hw.arm.load_words s i
+  let lanes1 ← sha512.paired.rounds_lanes_loop0 lanes k1 0#usize
+  let s1 ← lift (Array.to_slice k)
+  let i1 ← 0#usize + 1#usize
+  let i2 ← 2#usize * i1
+  let k2 ← sha512.hw.arm.load_words s1 i2
+  let lanes2 ← sha512.paired.rounds_lanes_loop1 lanes1 k2 0#usize
+  let s2 ← lift (Array.to_slice k)
+  let i3 ← 0#usize + 2#usize
+  let i4 ← 2#usize * i3
+  let k3 ← sha512.hw.arm.load_words s2 i4
+  let lanes3 ← sha512.paired.rounds_lanes_loop2 lanes2 k3 0#usize
+  let s3 ← lift (Array.to_slice k)
+  let i5 ← 0#usize + 3#usize
+  let i6 ← 2#usize * i5
+  let k4 ← sha512.hw.arm.load_words s3 i6
+  let lanes4 ← sha512.paired.rounds_lanes_loop3 lanes3 k4 0#usize
+  let s4 ← lift (Array.to_slice k)
+  let i7 ← 2#usize * 4#usize
+  let k5 ← sha512.hw.arm.load_words s4 i7
+  let lanes5 ← sha512.paired.rounds_lanes_loop4 lanes4 k5 0#usize
+  let s5 ← lift (Array.to_slice k)
+  let i8 ← 4#usize + 1#usize
+  let i9 ← 2#usize * i8
+  let k6 ← sha512.hw.arm.load_words s5 i9
+  let lanes6 ← sha512.paired.rounds_lanes_loop5 lanes5 k6 0#usize
+  let s6 ← lift (Array.to_slice k)
+  let i10 ← 4#usize + 2#usize
+  let i11 ← 2#usize * i10
+  let k7 ← sha512.hw.arm.load_words s6 i11
+  let lanes7 ← sha512.paired.rounds_lanes_loop6 lanes6 k7 0#usize
+  let s7 ← lift (Array.to_slice k)
+  let i12 ← 4#usize + 3#usize
+  let i13 ← 2#usize * i12
+  let k8 ← sha512.hw.arm.load_words s7 i13
+  let lanes8 ← sha512.paired.rounds_lanes_loop7 lanes7 k8 0#usize
+  let s8 ← lift (Array.to_slice k)
+  let i14 ← 2#usize * 8#usize
+  let k9 ← sha512.hw.arm.load_words s8 i14
+  let lanes9 ← sha512.paired.rounds_lanes_loop8 lanes8 k9 0#usize
+  let s9 ← lift (Array.to_slice k)
+  let i15 ← 8#usize + 1#usize
+  let i16 ← 2#usize * i15
+  let k10 ← sha512.hw.arm.load_words s9 i16
+  let lanes10 ← sha512.paired.rounds_lanes_loop9 lanes9 k10 0#usize
+  let s10 ← lift (Array.to_slice k)
+  let i17 ← 8#usize + 2#usize
+  let i18 ← 2#usize * i17
+  let k11 ← sha512.hw.arm.load_words s10 i18
+  let lanes11 ← sha512.paired.rounds_lanes_loop10 lanes10 k11 0#usize
+  let s11 ← lift (Array.to_slice k)
+  let i19 ← 8#usize + 3#usize
+  let i20 ← 2#usize * i19
+  let k12 ← sha512.hw.arm.load_words s11 i20
+  let lanes12 ← sha512.paired.rounds_lanes_loop11 lanes11 k12 0#usize
+  let s12 ← lift (Array.to_slice k)
+  let i21 ← 2#usize * 12#usize
+  let k13 ← sha512.hw.arm.load_words s12 i21
+  let lanes13 ← sha512.paired.rounds_lanes_loop12 lanes12 k13 0#usize
+  let s13 ← lift (Array.to_slice k)
+  let i22 ← 12#usize + 1#usize
+  let i23 ← 2#usize * i22
+  let k14 ← sha512.hw.arm.load_words s13 i23
+  let lanes14 ← sha512.paired.rounds_lanes_loop13 lanes13 k14 0#usize
+  let s14 ← lift (Array.to_slice k)
+  let i24 ← 12#usize + 2#usize
+  let i25 ← 2#usize * i24
+  let k15 ← sha512.hw.arm.load_words s14 i25
+  let lanes15 ← sha512.paired.rounds_lanes_loop14 lanes14 k15 0#usize
+  let s15 ← lift (Array.to_slice k)
+  let i26 ← 12#usize + 3#usize
+  let i27 ← 2#usize * i26
+  let k16 ← sha512.hw.arm.load_words s15 i27
+  let lanes16 ← sha512.paired.rounds_lanes_loop15 lanes15 k16 0#usize
+  let s16 ← lift (Array.to_slice k)
+  let i28 ← 2#usize * 16#usize
+  let k17 ← sha512.hw.arm.load_words s16 i28
+  let lanes17 ← sha512.paired.rounds_lanes_loop16 lanes16 k17 0#usize
+  let s17 ← lift (Array.to_slice k)
+  let i29 ← 16#usize + 1#usize
+  let i30 ← 2#usize * i29
+  let k18 ← sha512.hw.arm.load_words s17 i30
+  let lanes18 ← sha512.paired.rounds_lanes_loop17 lanes17 k18 0#usize
+  let s18 ← lift (Array.to_slice k)
+  let i31 ← 16#usize + 2#usize
+  let i32 ← 2#usize * i31
+  let k19 ← sha512.hw.arm.load_words s18 i32
+  let lanes19 ← sha512.paired.rounds_lanes_loop18 lanes18 k19 0#usize
+  let s19 ← lift (Array.to_slice k)
+  let i33 ← 16#usize + 3#usize
+  let i34 ← 2#usize * i33
+  let k20 ← sha512.hw.arm.load_words s19 i34
+  let lanes20 ← sha512.paired.rounds_lanes_loop19 lanes19 k20 0#usize
+  let s20 ← lift (Array.to_slice k)
+  let i35 ← 2#usize * 20#usize
+  let k21 ← sha512.hw.arm.load_words s20 i35
+  let lanes21 ← sha512.paired.rounds_lanes_loop20 lanes20 k21 0#usize
+  let s21 ← lift (Array.to_slice k)
+  let i36 ← 20#usize + 1#usize
+  let i37 ← 2#usize * i36
+  let k22 ← sha512.hw.arm.load_words s21 i37
+  let lanes22 ← sha512.paired.rounds_lanes_loop21 lanes21 k22 0#usize
+  let s22 ← lift (Array.to_slice k)
+  let i38 ← 20#usize + 2#usize
+  let i39 ← 2#usize * i38
+  let k23 ← sha512.hw.arm.load_words s22 i39
+  let lanes23 ← sha512.paired.rounds_lanes_loop22 lanes22 k23 0#usize
+  let s23 ← lift (Array.to_slice k)
+  let i40 ← 20#usize + 3#usize
+  let i41 ← 2#usize * i40
+  let k24 ← sha512.hw.arm.load_words s23 i41
+  let lanes24 ← sha512.paired.rounds_lanes_loop23 lanes23 k24 0#usize
+  let s24 ← lift (Array.to_slice k)
+  let i42 ← 2#usize * 24#usize
+  let k25 ← sha512.hw.arm.load_words s24 i42
+  let lanes25 ← sha512.paired.rounds_lanes_loop24 lanes24 k25 0#usize
+  let s25 ← lift (Array.to_slice k)
+  let i43 ← 24#usize + 1#usize
+  let i44 ← 2#usize * i43
+  let k26 ← sha512.hw.arm.load_words s25 i44
+  let lanes26 ← sha512.paired.rounds_lanes_loop25 lanes25 k26 0#usize
+  let s26 ← lift (Array.to_slice k)
+  let i45 ← 24#usize + 2#usize
+  let i46 ← 2#usize * i45
+  let k27 ← sha512.hw.arm.load_words s26 i46
+  let lanes27 ← sha512.paired.rounds_lanes_loop26 lanes26 k27 0#usize
+  let s27 ← lift (Array.to_slice k)
+  let i47 ← 24#usize + 3#usize
+  let i48 ← 2#usize * i47
+  let k28 ← sha512.hw.arm.load_words s27 i48
+  let lanes28 ← sha512.paired.rounds_lanes_loop27 lanes27 k28 0#usize
+  let s28 ← lift (Array.to_slice k)
+  let i49 ← 2#usize * 28#usize
+  let k29 ← sha512.hw.arm.load_words s28 i49
+  let lanes29 ← sha512.paired.rounds_lanes_loop28 lanes28 k29 0#usize
+  let s29 ← lift (Array.to_slice k)
+  let i50 ← 28#usize + 1#usize
+  let i51 ← 2#usize * i50
+  let k30 ← sha512.hw.arm.load_words s29 i51
+  let lanes30 ← sha512.paired.rounds_lanes_loop29 lanes29 k30 0#usize
+  let s30 ← lift (Array.to_slice k)
+  let i52 ← 28#usize + 2#usize
+  let i53 ← 2#usize * i52
+  let k31 ← sha512.hw.arm.load_words s30 i53
+  let lanes31 ← sha512.paired.rounds_lanes_loop30 lanes30 k31 0#usize
+  let s31 ← lift (Array.to_slice k)
+  let i54 ← 28#usize + 3#usize
+  let i55 ← 2#usize * i54
+  let k32 ← sha512.hw.arm.load_words s31 i55
+  let lanes32 ← sha512.paired.rounds_lanes_loop31 lanes31 k32 0#usize
+  let s32 ← lift (Array.to_slice k)
+  let i56 ← 2#usize * 32#usize
+  let k33 ← sha512.hw.arm.load_words s32 i56
+  let lanes33 ← sha512.paired.rounds_lanes_loop32 lanes32 k33 0#usize
+  let s33 ← lift (Array.to_slice k)
+  let i57 ← 32#usize + 1#usize
+  let i58 ← 2#usize * i57
+  let k34 ← sha512.hw.arm.load_words s33 i58
+  let lanes34 ← sha512.paired.rounds_lanes_loop33 lanes33 k34 0#usize
+  let s34 ← lift (Array.to_slice k)
+  let i59 ← 32#usize + 2#usize
+  let i60 ← 2#usize * i59
+  let k35 ← sha512.hw.arm.load_words s34 i60
+  let lanes35 ← sha512.paired.rounds_lanes_loop34 lanes34 k35 0#usize
+  let s35 ← lift (Array.to_slice k)
+  let i61 ← 32#usize + 3#usize
+  let i62 ← 2#usize * i61
+  let k36 ← sha512.hw.arm.load_words s35 i62
+  let lanes36 ← sha512.paired.rounds_lanes_loop35 lanes35 k36 0#usize
+  let s36 ← lift (Array.to_slice k)
+  let i63 ← 2#usize * 36#usize
+  let k37 ← sha512.hw.arm.load_words s36 i63
+  let lanes37 ← sha512.paired.rounds_lanes_loop36 lanes36 k37 0#usize
+  let s37 ← lift (Array.to_slice k)
+  let i64 ← 36#usize + 1#usize
+  let i65 ← 2#usize * i64
+  let k38 ← sha512.hw.arm.load_words s37 i65
+  let lanes38 ← sha512.paired.rounds_lanes_loop37 lanes37 k38 0#usize
+  let s38 ← lift (Array.to_slice k)
+  let i66 ← 36#usize + 2#usize
+  let i67 ← 2#usize * i66
+  let k39 ← sha512.hw.arm.load_words s38 i67
+  let lanes39 ← sha512.paired.rounds_lanes_loop38 lanes38 k39 0#usize
+  let s39 ← lift (Array.to_slice k)
+  let i68 ← 36#usize + 3#usize
+  let i69 ← 2#usize * i68
+  let k40 ← sha512.hw.arm.load_words s39 i69
+  sha512.paired.rounds_lanes_loop39 lanes39 k40 0#usize
+
+/-- [slhdsa::sha512::paired::load_block]:
+    Source: 'src/sha512/paired.rs', lines 429:0-440:1 -/
+def sha512.paired.load_block
+  (block : Slice Std.U8) (off : Std.Usize) :
+  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 8#usize)
+  := do
+  let uxt ← sha512.hw.arm.load_be block off
+  let i ← off + 16#usize
+  let uxt1 ← sha512.hw.arm.load_be block i
+  let i1 ← off + 32#usize
+  let uxt2 ← sha512.hw.arm.load_be block i1
+  let i2 ← off + 48#usize
+  let uxt3 ← sha512.hw.arm.load_be block i2
+  let i3 ← off + 64#usize
+  let uxt4 ← sha512.hw.arm.load_be block i3
+  let i4 ← off + 80#usize
+  let uxt5 ← sha512.hw.arm.load_be block i4
+  let i5 ← off + 96#usize
+  let uxt6 ← sha512.hw.arm.load_be block i5
+  let i6 ← off + 112#usize
+  let uxt7 ← sha512.hw.arm.load_be block i6
+  ok (Array.make 8#usize [ uxt, uxt1, uxt2, uxt3, uxt4, uxt5, uxt6, uxt7 ])
+
+/-- [slhdsa::sha512::paired::store_trunc]:
+    Source: 'src/sha512/paired.rs', lines 416:0-424:1 -/
+def sha512.paired.store_trunc
+  {N : Std.Usize} (ab : core.core_arch.arm_shared.neon.uint64x2_t)
+  (cd : core.core_arch.arm_shared.neon.uint64x2_t) (out : Array Std.U8 N) :
+  Result (Array Std.U8 N)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s1 ← sha512.hw.arm.store_be s 0#usize ab
+  if N = 24#usize
+  then
+    let out1 := to_slice_mut_back s1
+    let (s2, to_slice_mut_back1) ← lift (Array.to_slice_mut out1)
+    let uxt ← sha512.hw.arm.ext1 ab cd
+    let s3 ← sha512.hw.arm.store_be s2 8#usize uxt
+    ok (to_slice_mut_back1 s3)
+  else
+    let out1 := to_slice_mut_back s1
+    let (s2, to_slice_mut_back1) ← lift (Array.to_slice_mut out1)
+    let s3 ← sha512.hw.arm.store_be s2 16#usize cd
+    ok (to_slice_mut_back1 s3)
+
 /-- [slhdsa::sha512::K]
     Source: 'src/sha512.rs', lines 9:0-30:2 -/
 @[global_simps, irreducible]
@@ -108,107 +1551,15 @@ def sha512.K : Array Std.U64 80#usize :=
     6902733635092675308#u64, 7801388544844847127#u64
     ]
 
-/-- [slhdsa::sha512::paired::paired_step]:
-    Source: 'src/sha512/paired.rs', lines 33:0-39:1 -/
-def sha512.paired.paired_step
-  (I : Std.Usize) (left : sha512.paired.Lane) (right : sha512.paired.Lane) :
-  Result (sha512.paired.Lane × sha512.paired.Lane)
-  := do
-  let s ← lift (Array.to_slice sha512.K)
-  let i ← 2#usize * I
-  let k ← sha512.hw.arm.load_words s i
-  let (a, a1) ← sha512.paired.lane_step I left.state left.schedule k
-  let (a2, a3) ← sha512.paired.lane_step I right.state right.schedule k
-  ok ({ state := a, schedule := a1 }, { state := a2, schedule := a3 })
-
-/-- [slhdsa::sha512::paired::load_block]:
-    Source: 'src/sha512/paired.rs', lines 106:0-117:1 -/
-def sha512.paired.load_block
-  (block : Array Std.U8 128#usize) :
-  Result (Array core.core_arch.arm_shared.neon.uint64x2_t 8#usize)
-  := do
-  let s ← lift (Array.to_slice block)
-  let uxt ← sha512.hw.arm.load_be s 0#usize
-  let s1 ← lift (Array.to_slice block)
-  let uxt1 ← sha512.hw.arm.load_be s1 16#usize
-  let s2 ← lift (Array.to_slice block)
-  let uxt2 ← sha512.hw.arm.load_be s2 32#usize
-  let s3 ← lift (Array.to_slice block)
-  let uxt3 ← sha512.hw.arm.load_be s3 48#usize
-  let s4 ← lift (Array.to_slice block)
-  let uxt4 ← sha512.hw.arm.load_be s4 64#usize
-  let s5 ← lift (Array.to_slice block)
-  let uxt5 ← sha512.hw.arm.load_be s5 80#usize
-  let s6 ← lift (Array.to_slice block)
-  let uxt6 ← sha512.hw.arm.load_be s6 96#usize
-  let s7 ← lift (Array.to_slice block)
-  let uxt7 ← sha512.hw.arm.load_be s7 112#usize
-  ok (Array.make 8#usize [ uxt, uxt1, uxt2, uxt3, uxt4, uxt5, uxt6, uxt7 ])
-
-/-- [slhdsa::sha512::paired::store_parent]: loop body 0:
-    Source: 'src/sha512/paired.rs', lines 98:4-101:5 -/
-@[rust_loop_body]
-def sha512.paired.store_parent_loop.body
-  {N : Std.Usize} (words : Array Std.U64 4#usize) (out : Array Std.U8 N)
-  (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 N) × Std.Usize) (Array Std.U8 N))
-  := do
-  let i1 ← N / 8#usize
-  if i < i1
-  then
-    let i2 ← 8#usize * i
-    let i3 ← i2 + 8#usize
-    let (s, index_mut_back) ←
-      core.array.Array.index_mut (core.ops.index.IndexMutSlice
-        (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) out
-        { start := i2, «end» := i3 }
-    let i4 ← Array.index_usize words i
-    let a ← lift (core.num.U64.to_be_bytes i4)
-    let s1 ← lift (Array.to_slice a)
-    let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
-    let i5 ← i + 1#usize
-    let out1 := index_mut_back s2
-    ok (cont (out1, i5))
-  else ok (done out)
-
-/-- [slhdsa::sha512::paired::store_parent]: loop 0:
-    Source: 'src/sha512/paired.rs', lines 98:4-101:5 -/
-@[rust_loop]
-def sha512.paired.store_parent_loop
-  {N : Std.Usize} (out : Array Std.U8 N) (words : Array Std.U64 4#usize)
-  (i : Std.Usize) :
-  Result (Array Std.U8 N)
-  := do
-  loop
-    (fun (out1, i1) => sha512.paired.store_parent_loop.body words out1 i1)
-    (out, i)
-
-/-- [slhdsa::sha512::paired::store_parent]:
-    Source: 'src/sha512/paired.rs', lines 92:0-102:1 -/
-def sha512.paired.store_parent
-  {N : Std.Usize}
-  (initial : Array core.core_arch.arm_shared.neon.uint64x2_t 4#usize)
-  (state : Array core.core_arch.arm_shared.neon.uint64x2_t 4#usize)
-  (out : Array Std.U8 N) :
-  Result (Array Std.U8 N)
-  := do
-  let uxt ← Array.index_usize initial 0#usize
-  let uxt1 ← Array.index_usize state 0#usize
-  let uxt2 ← sha512.hw.arm.add uxt uxt1
-  let uxt3 ← Array.index_usize initial 1#usize
-  let uxt4 ← Array.index_usize state 1#usize
-  let uxt5 ← sha512.hw.arm.add uxt3 uxt4
-  let words ← sha512.hw.arm.store_words uxt2 uxt5
-  sha512.paired.store_parent_loop out words 0#usize
-
 /-- [slhdsa::sha512::paired::compress_parents]:
-    Source: 'src/sha512/paired.rs', lines 43:0-88:1 -/
+    Source: 'src/sha512/paired.rs', lines 103:0-125:1 -/
 def sha512.paired.compress_parents
   {N : Std.Usize} (state : Array Std.U64 8#usize)
   (blocks : Array (Array Std.U8 128#usize) 2#usize)
   (out : Slice (Array Std.U8 N)) :
   Result (Slice (Array Std.U8 N))
   := do
+  let k ← core.hint.black_box sha512.K
   let s ← lift (Array.to_slice state)
   let uxt ← sha512.hw.arm.load_words s 0#usize
   let s1 ← lift (Array.to_slice state)
@@ -218,63 +1569,42 @@ def sha512.paired.compress_parents
   let s3 ← lift (Array.to_slice state)
   let uxt3 ← sha512.hw.arm.load_words s3 6#usize
   let a ← Array.index_usize blocks 0#usize
-  let a1 ← sha512.paired.load_block a
+  let s4 ← lift (Array.to_slice a)
+  let a1 ← sha512.paired.load_block s4 0#usize
   let a2 ← Array.index_usize blocks 1#usize
-  let a3 ← sha512.paired.load_block a2
-  let (left, right) ←
-    sha512.paired.paired_step 0#usize
-      { state := (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ]), schedule := a1
-      }
-      { state := (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ]), schedule := a3
-      }
-  let (left1, right1) ← sha512.paired.paired_step 1#usize left right
-  let (left2, right2) ← sha512.paired.paired_step 2#usize left1 right1
-  let (left3, right3) ← sha512.paired.paired_step 3#usize left2 right2
-  let (left4, right4) ← sha512.paired.paired_step 4#usize left3 right3
-  let (left5, right5) ← sha512.paired.paired_step 5#usize left4 right4
-  let (left6, right6) ← sha512.paired.paired_step 6#usize left5 right5
-  let (left7, right7) ← sha512.paired.paired_step 7#usize left6 right6
-  let (left8, right8) ← sha512.paired.paired_step 8#usize left7 right7
-  let (left9, right9) ← sha512.paired.paired_step 9#usize left8 right8
-  let (left10, right10) ← sha512.paired.paired_step 10#usize left9 right9
-  let (left11, right11) ← sha512.paired.paired_step 11#usize left10 right10
-  let (left12, right12) ← sha512.paired.paired_step 12#usize left11 right11
-  let (left13, right13) ← sha512.paired.paired_step 13#usize left12 right12
-  let (left14, right14) ← sha512.paired.paired_step 14#usize left13 right13
-  let (left15, right15) ← sha512.paired.paired_step 15#usize left14 right14
-  let (left16, right16) ← sha512.paired.paired_step 16#usize left15 right15
-  let (left17, right17) ← sha512.paired.paired_step 17#usize left16 right16
-  let (left18, right18) ← sha512.paired.paired_step 18#usize left17 right17
-  let (left19, right19) ← sha512.paired.paired_step 19#usize left18 right18
-  let (left20, right20) ← sha512.paired.paired_step 20#usize left19 right19
-  let (left21, right21) ← sha512.paired.paired_step 21#usize left20 right20
-  let (left22, right22) ← sha512.paired.paired_step 22#usize left21 right21
-  let (left23, right23) ← sha512.paired.paired_step 23#usize left22 right22
-  let (left24, right24) ← sha512.paired.paired_step 24#usize left23 right23
-  let (left25, right25) ← sha512.paired.paired_step 25#usize left24 right24
-  let (left26, right26) ← sha512.paired.paired_step 26#usize left25 right25
-  let (left27, right27) ← sha512.paired.paired_step 27#usize left26 right26
-  let (left28, right28) ← sha512.paired.paired_step 28#usize left27 right27
-  let (left29, right29) ← sha512.paired.paired_step 29#usize left28 right28
-  let (left30, right30) ← sha512.paired.paired_step 30#usize left29 right29
-  let (left31, right31) ← sha512.paired.paired_step 31#usize left30 right30
-  let (left32, right32) ← sha512.paired.paired_step 32#usize left31 right31
-  let (left33, right33) ← sha512.paired.paired_step 33#usize left32 right32
-  let (left34, right34) ← sha512.paired.paired_step 34#usize left33 right33
-  let (left35, right35) ← sha512.paired.paired_step 35#usize left34 right34
-  let (left36, right36) ← sha512.paired.paired_step 36#usize left35 right35
-  let (left37, right37) ← sha512.paired.paired_step 37#usize left36 right36
-  let (left38, right38) ← sha512.paired.paired_step 38#usize left37 right37
-  let (left39, right39) ← sha512.paired.paired_step 39#usize left38 right38
+  let s5 ← lift (Array.to_slice a2)
+  let a3 ← sha512.paired.load_block s5 0#usize
+  let lanes ←
+    sha512.paired.rounds_lanes
+      (Array.make 2#usize [
+        {
+          state := (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ]),
+          schedule := a1
+        },
+        {
+          state := (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ]),
+          schedule := a3
+        }
+        ]) k
+  let s6 ← lift (Array.to_slice state)
+  let initial0 ← sha512.hw.arm.load_words s6 0#usize
+  let s7 ← lift (Array.to_slice state)
+  let initial1 ← sha512.hw.arm.load_words s7 2#usize
+  let l ← Array.index_usize lanes 0#usize
+  let uxt4 ← Array.index_usize l.state 0#usize
+  let uxt5 ← sha512.hw.arm.add initial0 uxt4
+  let uxt6 ← Array.index_usize l.state 1#usize
+  let uxt7 ← sha512.hw.arm.add initial1 uxt6
   let (a4, index_mut_back) ← Slice.index_mut_usize out 0#usize
-  let a5 ←
-    sha512.paired.store_parent (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ])
-      left39.state a4
+  let a5 ← sha512.paired.store_trunc uxt5 uxt7 a4
+  let l1 ← Array.index_usize lanes 1#usize
+  let uxt8 ← Array.index_usize l1.state 0#usize
+  let uxt9 ← sha512.hw.arm.add initial0 uxt8
+  let uxt10 ← Array.index_usize l1.state 1#usize
+  let uxt11 ← sha512.hw.arm.add initial1 uxt10
   let out1 := index_mut_back a5
   let (a6, index_mut_back1) ← Slice.index_mut_usize out1 1#usize
-  let a7 ←
-    sha512.paired.store_parent (Array.make 4#usize [ uxt, uxt1, uxt2, uxt3 ])
-      right39.state a6
+  let a7 ← sha512.paired.store_trunc uxt9 uxt11 a6
   ok (index_mut_back1 a7)
 
 end PairedRust

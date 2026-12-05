@@ -1,6 +1,6 @@
 module
 public import Rcni.Memory
-public import Chainni.FunsExternal
+public import Chainni.TypesExternal
 public import Shani.Funs
 @[expose] public section
 open Aeneas Aeneas.Std Result

@@ -14,7 +14,7 @@ def check(target, scratch):
     run([ROOT / ".tools/aeneas/charon/bin/charon", "cargo", "--preset=aeneas",
          "--start-from", "crate::slh::message::continued", "--dest-file", llbc,
          "--", "--locked", "--features", "platform-sha2", "--target", target], ROOT / "rust")
-    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error", "-no-progress-bar",
+    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error", "-no-progress-bar",
          "-namespace", "SegmentedRust", "-split-files", "-dest", package, llbc], ROOT)
     for filename in ("Funs.lean", "Types.lean"):
         if (package / filename).read_bytes() != (LEAN / "Segmented" / filename).read_bytes():

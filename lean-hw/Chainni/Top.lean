@@ -1,4 +1,5 @@
 import Chainni.Initial
+import Chainportable.Proof
 open Aeneas Aeneas.Std Result
 namespace slhdsa.Intel.Chain
 
@@ -51,7 +52,7 @@ theorem chains_spec (N : Usize) (state : Array U32 8#usize) (blocks : Rows) (sta
     simp only at hbuf hsize hback
     step as ⟨ss,hss,ls⟩
     step as ⟨es,hes,le⟩
-    step with chain_blocks_portable_spec N hn state tail ss es (by omega) (by omega) as ⟨r,hr,done⟩
+    step with ChainPortableRust.chain_blocks_portable_spec N hn state tail ss es (by omega) (by omega) as ⟨r,hr,done⟩
     have h : InPlace.Processed (expected N state blocks start «end») blocks (back r) blocks.length := by
       rw [show blocks.length = 2*pairs.val+r.length by omega]
       apply InPlace.advance _ _ _ _ _ _ processed (by omega)

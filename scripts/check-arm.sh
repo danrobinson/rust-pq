@@ -3,7 +3,8 @@
 #
 # The Lean model of the Arm instructions (lean-hw/Arm.lean) is tied to real
 # hardware by vectors/arm-wrappers.txt: 2,961 calls of the twenty-eight
-# intrinsic wrappers (eighteen SHA-256, ten SHA-512) with the results one
+# intrinsic wrappers (eighteen SHA-256, ten SHA-512) and 64 calls of the one
+# wrapper only the platform-sha2 build has, with the results one
 # processor gave. This script replays the same
 # calls on the processor it runs on and fails on the first result that differs,
 # then runs every other test of the crate on the hardware backend. Run it on a
@@ -39,6 +40,8 @@ rustc --version
 
 echo "== The recorded calls against this processor's instructions"
 (cd rust && ARM_VECTORS_REQUIRE_ALL=1 cargo test --release --features hw-sha2 --lib arm_wrappers_match_the_record -- --exact --nocapture \
+    sha256::hw::vectors::arm_wrappers_match_the_record)
+(cd rust && ARM_VECTORS_REQUIRE_ALL=1 cargo test --release --features platform-sha2 --lib arm_wrappers_match_the_record -- --exact --nocapture \
     sha256::hw::vectors::arm_wrappers_match_the_record)
 
 echo "== All tests of the crate on the hardware backend"

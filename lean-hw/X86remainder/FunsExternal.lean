@@ -3,7 +3,6 @@ public import X86remainder.Types
 public import Rcdispatch.Funs
 public import Streamscalar.Funs
 public import Armstream.FunsExternal
-public import Chainwide.FunsExternal
 @[expose] public section
 open Aeneas.Std Result
 namespace X86RemainderRust

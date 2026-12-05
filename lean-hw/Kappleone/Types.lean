@@ -2,6 +2,7 @@
 -- [slhdsa]: type definitions
 module
 public import Aeneas
+public import Kappleone.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -20,9 +21,9 @@ set_option maxRecDepth 2048
 
 namespace KappleoneRust
 
-/-- [slhdsa::shake256::parallel::single::{closure}]
-    Source: 'src/shake256/parallel.rs', lines 343:41-343:62 -/
+/-- [slhdsa::shake256::parallel::sha3::single::{closure}]
+    Source: 'src/shake256/parallel.rs', lines 437:30-437:54 -/
 @[reducible]
-def shake256.parallel.single.closure := Array Std.U64 25#usize
+def shake256.parallel.sha3.single.closure := Unit
 
 end KappleoneRust

@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace PairedRust
 
 /-- [slhdsa::sha512::paired::Lane]
-    Source: 'src/sha512/paired.rs', lines 26:0-29:1 -/
+    Source: 'src/sha512/paired.rs', lines 27:0-30:1 -/
 structure sha512.paired.Lane where
   state : Array core.core_arch.arm_shared.neon.uint64x2_t 4#usize
   schedule : Array core.core_arch.arm_shared.neon.uint64x2_t 8#usize

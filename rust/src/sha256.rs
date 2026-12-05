@@ -987,6 +987,30 @@ pub(crate) mod hw {
             out
         }
 
+        /// The one wrapper only the `platform-sha2` build has: the last cases of the record.
+        #[cfg(feature = "platform-sha2")]
+        #[allow(unused_unsafe)]
+        fn platform_cases() -> String {
+            let mut out = String::new();
+            unsafe {
+                let mut rng = Rng(0x5354_4f52_455f_4245);
+                for _ in 0..64 {
+                    let len = 16 + (rng.next() % 49) as usize;
+                    let mut bs: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+                    let at = (rng.next() as usize) % (len - 15);
+                    let x = rng.v2();
+                    let before = hex(&bs);
+                    a5::store_be(&mut bs, at, v2(x));
+                    writeln!(out, "store_be64 {before} {at} {} = {}", words64(&x), hex(&bs)).unwrap();
+                }
+            }
+            out
+        }
+        #[cfg(not(feature = "platform-sha2"))]
+        fn platform_cases() -> String {
+            String::new()
+        }
+
         #[test]
         fn arm_wrappers_match_the_record() {
             let write = std::env::var_os("ARM_VECTORS_WRITE").is_some();
@@ -997,19 +1021,29 @@ pub(crate) mod hw {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vectors/arm-wrappers.txt");
             let v256 = has256.then(sha256_cases);
             let v512 = has512.then(sha512_cases);
+            // The `platform-sha2` wrapper is compiled with the SHA-512 features too.
+            let platform = (has512 && cfg!(feature = "platform-sha2")).then(platform_cases);
             if write {
-                std::fs::write(path, format!("{}{}", v256.as_ref().unwrap(), v512.as_ref().unwrap())).unwrap();
+                assert!(cfg!(feature = "platform-sha2"), "write the record from a platform-sha2 build");
+                std::fs::write(
+                    path,
+                    format!("{}{}{}", v256.as_ref().unwrap(), v512.as_ref().unwrap(), platform.as_ref().unwrap()),
+                )
+                .unwrap();
             }
             let recorded = std::fs::read_to_string(path).unwrap();
-            let (r256, r512) = recorded.split_at(recorded.find("load_words64 ").unwrap());
-            for (name, now, expected) in [("SHA-256", v256, r256), ("SHA-512", v512, r512)] {
+            let (r256, rest) = recorded.split_at(recorded.find("load_words64 ").unwrap());
+            let (r512, rplatform) = rest.split_at(rest.find("store_be64 ").unwrap());
+            for (name, now, expected) in
+                [("SHA-256", v256, r256), ("SHA-512", v512, r512), ("platform SHA-512", platform, rplatform)]
+            {
                 if let Some(now) = now {
                     assert_eq!(expected.lines().count(), now.lines().count(), "{name} case count");
                     for (i, (r, n)) in expected.lines().zip(now.lines()).enumerate() {
                         assert_eq!(r, n, "{name} case {}", i + 1);
                     }
                 } else {
-                    std::eprintln!("Skipping {name} wrapper replay: CPU extension unavailable");
+                    std::eprintln!("Skipping {name} wrapper replay: CPU extension or build feature unavailable");
                 }
             }
         }

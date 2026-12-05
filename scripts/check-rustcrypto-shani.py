@@ -66,7 +66,7 @@ def main():
              *(arg for name in HELPERS for arg in ("--opaque", start + name)),
              "--dest-file", llbc, "--", "--locked", "--manifest-path", manifest,
              "--target", TARGET, "--target-dir", scratch / "target"], ROOT / "rust")
-        run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
+        run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error",
              "-no-progress-bar", "-namespace", "RcNiRust", "-split-files",
              "-dest", target, llbc], ROOT)
         for name in ("Funs.lean", "Types.lean"):

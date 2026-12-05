@@ -18,14 +18,12 @@ def schedule(folder):
     src = (ROOT / "rust/src/sha512/paired.rs").read_text()
     start = src.index("unsafe fn rounds_lanes")
     rounds = src[start : src.index("\n}", start) + 2]
-    # Replace the pointer load with checked indexing into an array of constant
-    # word positions. The extracted lane body consumes two words per call.
-    load = "vld1q_u64(k_ptr.add(2 * $i))"
-    if rounds.count(load) != 1:
+    # Replace the two-word load with a slice of an array of constant word
+    # positions. The extracted lane body consumes two words per call.
+    load = "arm::load_words(k, 2 * $i)"
+    if rounds.count(load) != 1 or "k: &[u64; 80]" not in rounds:
         raise ValueError("review the paired round-constant load")
-    rounds = rounds.replace("k_ptr: *const u64", "k_ptr: &[u64; 80]").replace(
-        load, "&k_ptr[2*$i..2*$i+2]"
-    )
+    rounds = rounds.replace(load, "&k[2*$i..2*$i+2]")
     probe = """
 struct Lane { state: (usize,usize), schedule:(usize,usize) }
 fn lane_step<const I:usize>(s:&mut (usize,usize), w:&mut (usize,usize), k:&[u64]) {

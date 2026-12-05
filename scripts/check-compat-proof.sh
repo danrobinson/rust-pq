@@ -7,7 +7,7 @@ root=$PWD
 export PATH="$HOME/.cargo/bin:$HOME/.elan/bin:$PATH"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-(cd compat && "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas \
+(cd compat && CARGO_TARGET_DIR="$root/compat/target/charon" "$root/.tools/aeneas/charon/bin/charon" cargo --preset=aeneas \
   --dest-file "$scratch/facade.llbc" --opaque 'slhdsa::params::Params' \
   --start-from '{impl crate::params::DerAlgorithm for _}' \
   --start-from '{impl crate::params::Core for _}' \
@@ -21,7 +21,7 @@ trap 'rm -rf "$scratch"' EXIT
   --start-from '{impl core::convert::TryFrom for crate::verifying_key::VerifyingKey}::try_from' \
   --start-from '{impl core::convert::TryFrom for crate::signing_key::SigningKey}::try_from' \
   -- --locked)
-"$root/.tools/aeneas/bin/aeneas" -backend lean -abort-on-error -no-progress-bar \
+"$root/.tools/aeneas/bin/aeneas" -backend lean -sequential -abort-on-error -no-progress-bar \
   -dest "$scratch" -split-files "$scratch/facade.llbc"
 for f in Types Funs; do
   case "${1:-}" in

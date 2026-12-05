@@ -29,16 +29,20 @@ struct Lane {
     schedule: [arm::V; 8],
 }
 
+/// All eighty rounds in every lane, with the round constants of `k`.
+/// Each step is two rounds; all lanes consume the same two constants.
 #[cfg_attr(target_feature = "sha3", inline(always))]
 #[cfg_attr(not(target_feature = "sha3"), inline, target_feature(enable = "neon,sha3"))]
 #[allow(unused_unsafe)]
-unsafe fn rounds_lanes<const K_LANES: usize>(lanes: &mut [Lane; K_LANES], k_ptr: *const u64) {
+unsafe fn rounds_lanes<const K_LANES: usize>(lanes: &mut [Lane; K_LANES], k: &[u64; 80]) {
     macro_rules! step {
         ($i:expr) => {{
-            let k = vld1q_u64(k_ptr.add(2 * $i));
+            let k = arm::load_words(k, 2 * $i);
             let mut l = 0;
             while l < K_LANES {
-                lane_step::<{ $i }>(&mut lanes[l].state, &mut lanes[l].schedule, k);
+                // One borrow of the lane: its two fields are disjoint parts of it.
+                let lane = &mut lanes[l];
+                lane_step::<{ $i }>(&mut lane.state, &mut lane.schedule, k);
                 l += 1;
             }
         }};
@@ -74,7 +78,7 @@ fn compress_block_lanes_in_place<const K_LANES: usize, const L: usize>(
     msgs: &[[u8; L]; K_LANES],
     off: usize,
 ) {
-    let k_ptr = core::hint::black_box(super::K.as_ptr());
+    let k = core::hint::black_box(&super::K);
     let z = vdupq_n_u64(0);
     let mut lanes = core::array::from_fn::<Lane, K_LANES, _>(|l| Lane {
         state: [
@@ -87,7 +91,7 @@ fn compress_block_lanes_in_place<const K_LANES: usize, const L: usize>(
     });
     let _ = z;
     // SAFETY: target_feature enables neon,sha3.
-    unsafe { rounds_lanes::<K_LANES>(&mut lanes, k_ptr) };
+    unsafe { rounds_lanes::<K_LANES>(&mut lanes, k) };
     for l in 0..K_LANES {
         add_store_state(&mut acc[l], &lanes[l].state);
     }
@@ -101,7 +105,7 @@ pub(super) fn compress_parents<const N: usize>(
     blocks: &[[u8; 128]; 2],
     out: &mut [[u8; N]],
 ) {
-    let k_ptr = core::hint::black_box(super::K.as_ptr());
+    let k = core::hint::black_box(&super::K);
     let initial = [
         arm::load_words(state, 0),
         arm::load_words(state, 2),
@@ -113,7 +117,7 @@ pub(super) fn compress_parents<const N: usize>(
         Lane { state: initial, schedule: load_block(&blocks[1], 0) },
     ];
     // SAFETY: target_feature enables neon,sha3.
-    unsafe { rounds_lanes::<2>(&mut lanes, k_ptr) };
+    unsafe { rounds_lanes::<2>(&mut lanes, k) };
     let initial0 = arm::load_words(state, 0);
     let initial1 = arm::load_words(state, 2);
     store_trunc::<N>(arm::add(initial0, lanes[0].state[0]), arm::add(initial1, lanes[0].state[1]), &mut out[0]);
@@ -257,7 +261,7 @@ fn compress_parents_4_active<const N: usize>(
     blocks: &[[u8; 128]; 4],
     out: &mut [[u8; N]],
 ) {
-    let k_ptr = core::hint::black_box(super::K.as_ptr());
+    let k = core::hint::black_box(&super::K);
     let initial = [
         arm::load_words(state, 0),
         arm::load_words(state, 2),
@@ -271,7 +275,7 @@ fn compress_parents_4_active<const N: usize>(
         Lane { state: initial, schedule: load_block(&blocks[3], 0) },
     ];
     // SAFETY: target_feature enables neon,sha3.
-    unsafe { rounds_lanes::<4>(&mut lanes, k_ptr) };
+    unsafe { rounds_lanes::<4>(&mut lanes, k) };
     let initial0 = arm::load_words(state, 0);
     let initial1 = arm::load_words(state, 2);
     for l in 0..4 {
@@ -353,13 +357,13 @@ fn compress_multi_1_active<const N: usize>(state: &[u64; 8], msg: &[u8]) -> [u8;
     let len = msg.len();
     let mut off = 0;
     while off < len {
-        let k_ptr = core::hint::black_box(super::K.as_ptr());
+        let k = core::hint::black_box(&super::K);
         let mut v = acc;
         let mut w = load_block(msg, off);
         macro_rules! step {
             ($i:expr) => {
                 // SAFETY: target_feature enables neon,sha3.
-                unsafe { lane_step::<{ $i }>(&mut v, &mut w, vld1q_u64(k_ptr.add(2 * $i))) };
+                unsafe { lane_step::<{ $i }>(&mut v, &mut w, arm::load_words(k, 2 * $i)) };
             };
         }
         macro_rules! group {
@@ -404,19 +408,18 @@ fn add_store_state(acc: &mut [u64; 8], delta: &[arm::V; 4]) {
     }
 }
 
+/// The first `N` bytes of the big-endian words of `ab` then `cd`, for `N` of 24 or 32.
+/// Any other `N` panics in the wrapper's bounds check or leaves bytes past 32 unwritten.
 #[cfg_attr(target_feature = "sha3", inline(always))]
 #[cfg_attr(not(target_feature = "sha3"), inline, target_feature(enable = "neon,sha3"))]
 #[allow(unused_unsafe)]
 fn store_trunc<const N: usize>(ab: arm::V, cd: arm::V, out: &mut [u8; N]) {
-    unsafe {
-        let ab_be = vrev64q_u8(vreinterpretq_u8_u64(ab));
-        let cd_be = vrev64q_u8(vreinterpretq_u8_u64(cd));
-        vst1q_u8(out.as_mut_ptr(), ab_be);
-        if N == 24 {
-            vst1_u8(out.as_mut_ptr().add(16), vget_low_u8(cd_be));
-        } else {
-            vst1q_u8(out.as_mut_ptr().add(16), cd_be);
-        }
+    arm::store_be(out, 0, ab);
+    if N == 24 {
+        // Words 1 and 2 at bytes 8..24. Word 1 is written a second time with the same value.
+        arm::store_be(out, 8, arm::ext1(ab, cd));
+    } else {
+        arm::store_be(out, 16, cd);
     }
 }
 
