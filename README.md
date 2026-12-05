@@ -439,6 +439,11 @@ opam; see the Aeneas README), and, for `security/`, VCVio at `.tools/VCVio-upstr
 (cd quantum && scripts/check-integration.sh)
 ```
 
+The first two build the Lean proofs, then run their checks at the same time, one per processor
+([scripts/parallel.py](scripts/parallel.py)). `CHECK_JOBS=N` sets another number, and `CHECK_LOGS=DIR`
+keeps each check's output in `DIR`. A check that fails does not stop the others. With the proofs
+already built each takes 8 to 9 minutes on a 36-core machine, as long as its slowest translation.
+
 ## Security
 
 The main claim concerns **existential unforgeability under adaptive chosen-message attack (EUF-CMA)**. A quantum attacker sees an honestly generated public key, asks for classical signatures of its choice, and wins by producing a valid signature on a fresh message. For all twelve pure SHA-2 and SHAKE parameter sets, Lean also proves strong unforgeability, which counts a fresh valid message/signature pair. The game uses the modeled pure byte API, including its context handling. [Quantum forgery experiments](quantum/PQ/Interactive/EUFCMA.lean) · [Pure byte scheme](security/Reduction/Bytes.lean)

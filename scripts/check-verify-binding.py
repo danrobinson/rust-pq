@@ -13,7 +13,9 @@ For a target this script
      translation lean-hw/Slhdsa with a fresh translation for this target;
   4. with --bound FILE, requires every other translated file to be one that FILE says
      was compared with a fresh translation for this target (scripts/check-verify.sh
-     collects FILE from the checks it runs);
+     collects FILE from the checks it runs). Those checks run at the same time as
+     this one, so check-verify.sh passes --needs FILE2 instead, which records the
+     requirement, and settles it at the end with --covered FILE2 --bound FILE;
   5. compares the list with verify/proof/<target>.txt, or rewrites it with --write.
 """
 import argparse
@@ -55,7 +57,7 @@ def translate(scratch, target, feature, roots, opaque):
          *(arg for name in opaque for arg in ("--opaque", name)),
          "--dest-file", llbc, "--", "--locked", "--features", feature, "--target", target],
         ROOT / "rust", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error", "-no-progress-bar",
+    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error", "-no-progress-bar",
          "-split-files", "-dest", out, llbc], ROOT, stdout=subprocess.DEVNULL)
     return out
 
@@ -134,7 +136,15 @@ def arm(target, feature, scratch):
     return "\n".join(l for l in out.splitlines() if "depends on axioms" not in l) + "\n", tables(fresh)
 
 
-def check(target, bound, write):
+def covered(target, others, bound):
+    compared = {tuple(line.split()) for line in Path(bound).read_text().splitlines()}
+    missing = [f for f in others if (f.split(".")[0], target) not in compared]
+    if missing:
+        raise ValueError(f"{target}: no check compared these with a fresh translation: {missing}")
+    print(f"{target}: all {len(others)} separately translated files were compared with fresh translations")
+
+
+def check(target, bound, write, needs=None):
     feature, whole_crate = TARGETS[target]
     stored = tables(LEAN / "Slhdsa")
     with tempfile.TemporaryDirectory() as temp:
@@ -165,15 +175,14 @@ def check(target, bound, write):
     others = [f for f in files if f.split(".")[0] != "Slhdsa"]
     if whole_crate == "own" and others:
         raise ValueError(f"{target}: unexpected translations {others}")
-    if bound is None:
+    if needs is not None:
+        with open(needs, "a") as out:
+            out.writelines(f"{f} {target}\n" for f in others)
+    elif bound is None:
         if others:
             print(f"{target}: {len(others)} separately translated files not checked for coverage (no --bound)")
     else:
-        compared = {tuple(line.split()) for line in Path(bound).read_text().splitlines()}
-        missing = [f for f in others if (f.split(".")[0], target) not in compared]
-        if missing:
-            raise ValueError(f"{target}: no check compared these with a fresh translation: {missing}")
-        print(f"{target}: all {len(others)} separately translated files were compared with fresh translations")
+        covered(target, others, bound)
     record = [
         f"# What the theorems about `verify` rest on: {target}, `slhdsa` with feature `{feature}`.",
         "# Written by scripts/check-verify-binding.py --write. scripts/check-verify.sh fails when the",
@@ -218,7 +227,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", action="append", choices=list(TARGETS))
     parser.add_argument("--bound", metavar="FILE", help="lines `<package> <target>`: translations already compared")
+    parser.add_argument("--needs", metavar="FILE",
+                        help="write the separately translated files to FILE instead of looking for them in --bound")
+    parser.add_argument("--covered", metavar="FILE", help="only check that --bound covers what --needs wrote to FILE")
     parser.add_argument("--write", action="store_true", help="rewrite verify/proof/<target>.txt")
     args = parser.parse_args()
+    if args.covered:
+        if not args.bound:
+            parser.error("--covered needs --bound")
+        needed = [line.split() for line in Path(args.covered).read_text().splitlines()]
+        for target in TARGETS:
+            covered(target, [f for f, wanted in needed if wanted == target], args.bound)
+        sys.exit(0)
+    if args.needs:
+        Path(args.needs).write_text("")
     for target in args.target or TARGETS:
-        check(target, args.bound, args.write)
+        check(target, args.bound, args.write, args.needs)

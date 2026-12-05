@@ -113,7 +113,7 @@ def main():
              "--target", TARGET, "--target-dir", scratch / "target"], ROOT / "rust")
         lower_slice_metadata(llbc)
         target = scratch / "Rcavx"
-        run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
+        run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error",
              "-no-progress-bar", "-namespace", "RcAvxRust", "-split-files", "-dest", target, llbc], ROOT)
         for name in ("Funs.lean", "Types.lean"):
             if (target / name).read_bytes() != (LEAN / "Rcavx" / name).read_bytes():

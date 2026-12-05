@@ -35,7 +35,7 @@ def extract(crate, target, package, scratch, roots, cuts, includes=(), *, featur
          *(arg for item in cuts for arg in ("--opaque", item)),
          *(arg for item in includes for arg in ("--include", item)),
          "--dest-file", llbc, "--", "--locked", "--features", features, "--target", target], ROOT / crate)
-    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error", "-no-progress-bar",
+    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error", "-no-progress-bar",
          "-split-files", "-dest", dest, llbc], ROOT)
     return dest
 

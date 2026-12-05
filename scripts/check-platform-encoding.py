@@ -32,7 +32,7 @@ def extract(target, scratch):
                     *(arg for root in roots for arg in ("--start-from", root)),
                     "--dest-file", output/"slhdsa.llbc", "--", "--locked", "--features",
                     "platform-sha2", "--target", target], cwd=ROOT/"rust", check=True)
-    subprocess.run([ROOT/".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error", "-no-progress-bar",
+    subprocess.run([ROOT/".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error", "-no-progress-bar",
                     "-split-files", "-dest", output, output/"slhdsa.llbc"], cwd=ROOT, check=True)
     if list(output.glob("*External*")):
         raise ValueError(f"{target}: unexpected external call or type")

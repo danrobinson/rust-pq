@@ -26,7 +26,7 @@ def extract(scratch, target, package, namespace, root_names, boundary_names, fla
          "--dest-file", filename, "--", "--locked", "--target", target,
          *(["--manifest-path", manifest] if manifest else ["--features", features])],
         ROOT / "rust", env=environment)
-    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
+    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error",
          "-no-progress-bar", "-namespace", namespace, "-split-files", "-dest", out, filename], ROOT)
     return out
 

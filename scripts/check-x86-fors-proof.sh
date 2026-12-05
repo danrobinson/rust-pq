@@ -10,7 +10,7 @@ trap 'rm -rf "$scratch"' EXIT
   --opaque 'crate::sha256::x86::fors_leaves' --opaque 'crate::sha256::x86::fors_parents' \
   --opaque 'crate::sha512::parents::parents' --opaque 'crate::hash::thash_pair' \
   --dest-file "$scratch/xfors.llbc" -- --locked --features platform-sha2 --target x86_64-unknown-linux-gnu)
-"$root/.tools/aeneas/bin/aeneas" -backend lean -abort-on-error -no-progress-bar -namespace XForsRust \
+"$root/.tools/aeneas/bin/aeneas" -backend lean -sequential -abort-on-error -no-progress-bar -namespace XForsRust \
   -split-files -dest "$scratch/Xfors" "$scratch/xfors.llbc"
 # Qualify the namespace where Aeneas also named a Rust local "address".
 sed 's/let a3 ← address.Adrs.with_word3 address i1/let a3 ← XForsRust.address.Adrs.with_word3 address i1/' "$scratch/Xfors/Funs.lean" > "$scratch/qualified.lean"

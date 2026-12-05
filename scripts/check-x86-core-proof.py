@@ -65,7 +65,7 @@ def check(scratch, entries, bindings, module, namespace, rust_target="x86_64-unk
          *(arg for name in opaque for arg in ("--opaque", name)),
          "--dest-file", llbc, "--", "--locked", "--features", "platform-sha2",
          "--target", rust_target], ROOT / "rust")
-    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
+    run([ROOT / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error",
          "-no-progress-bar", "-split-files", "-dest", target, llbc], ROOT)
     bind(target, scratch, entries, bindings, module, namespace, audit)
 

@@ -127,7 +127,7 @@ def check_parallel(target, scratch, *, scalar_shake=False):
                    *(a for c in cuts for a in ("--opaque", c)),
                    "--dest-file", lib, "--", "--locked", "--features", "parallel,platform-sha2",
                    "--target", target], root / "rust")
-    facade["run"]([root / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-abort-on-error",
+    facade["run"]([root / ".tools/aeneas/bin/aeneas", "-backend", "lean", "-sequential", "-abort-on-error",
                    "-no-progress-bar", "-split-files", "-dest", dest, lib], root)
     portable = lean.parent / "lean/Slhdsa"
     if set(decls(dest / "Types.lean", "slhdsa")) - set(decls(portable / "Types.lean", "slhdsa")):

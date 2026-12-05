@@ -45,7 +45,10 @@ scripts/check-verify.sh
 ```
 
 run from the repository root, with the tools the root README lists under
-Reproducing. It takes 30 to 45 minutes and stops at the first failure. It runs
+Reproducing. It builds the Lean proofs, then runs its checks at the same time,
+one per processor, and reports every one that failed; with the proofs already
+built that takes about 8 minutes on a 36-core machine, and about 15 with nothing
+built. It runs
 the NIST vectors through this crate, translates the Rust afresh for both targets, has Lean check the theorems
 against the fresh translation, and fails if any translated file the six
 functions reach was not compared with a fresh translation.

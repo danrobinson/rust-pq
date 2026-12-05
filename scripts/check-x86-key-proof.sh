@@ -14,7 +14,7 @@ done
   --opaque 'crate::sha256::x86::chain_blocks' --opaque 'crate::sha256::x86::avx512_available' \
   --opaque 'crate::xmss::wide::batch_root' --opaque 'crate::xmss::hash2' --opaque 'crate::hash::thash_values' \
   --dest-file "$scratch/x86key.llbc" -- --locked --features platform-sha2 --target x86_64-unknown-linux-gnu)
-"$root/.tools/aeneas/bin/aeneas" -backend lean -abort-on-error -no-progress-bar -namespace X86KeyRust \
+"$root/.tools/aeneas/bin/aeneas" -backend lean -sequential -abort-on-error -no-progress-bar -namespace X86KeyRust \
   -split-files -dest "$scratch/X86key" "$scratch/x86key.llbc"
 # Source positions move when an unrelated function changes size. Compare every
 # declaration, type, term, source path and macro origin, as check-platform-proof.sh does.

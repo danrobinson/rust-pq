@@ -10,7 +10,7 @@
 #     FIPS 205 `slh_verify` returns and does not panic, for every message shorter
 #     than 2^61 bytes, with no axioms beyond propext, Classical.choice, Quot.sound;
 #   - every other translated file those six functions reach was also compared
-#     with a fresh translation for that target (step 5 fails on one that was not);
+#     with a fresh translation for that target (step 3 fails on one that was not);
 #   - what is left to trust is the list in verify/proof/<target>.txt, and it has
 #     not changed: the hand-written models of processor instructions, the
 #     processor-feature constants, and the FIPS 205 specification in lean/Spec.
@@ -19,27 +19,22 @@
 # scripts/check.sh does. It also trusts what every such proof trusts: Lean,
 # Charon and Aeneas, rustc, and the Aeneas model of the Rust core library.
 #
-# Needs Rust, Lean and Aeneas as README.md describes under Reproducing. 30 to 45 minutes.
+# Needs Rust, Lean and Aeneas as README.md describes under Reproducing. The Lean
+# proofs are built first; the checks then run at the same time, one per processor
+# (CHECK_JOBS sets another number, CHECK_LOGS a directory to keep their output in).
+# With the proofs built it takes as long as its slowest check, the translation of
+# the SHA-512 block driver: 8 minutes on a 36-core machine, where the same checks
+# one after another took 41. With nothing built yet it took 15. Every check runs
+# even after one has failed.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$HOME/.elan/bin:$PATH"
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-bound="$scratch/bound"
-: > "$bound"
 x86=x86_64-unknown-linux-gnu
 
-step() { printf '\n== %s\n' "$1"; }
-# Run a check quietly; on failure show the end of its output and stop.
-quiet() {
-  name=$1; shift
-  "$@" > "$scratch/$name.log" 2>&1 || { tail -40 "$scratch/$name.log"; echo "FAILED: $name"; exit 1; }
-}
-
-step "1. verify/: the NIST vectors, and the build of slhdsa each target gets"
-quiet tests sh -c 'cd verify && cargo test --release --locked'
-grep "test result" "$scratch/tests.log"
-python3 - <<'PY'
+# The NIST vectors through verify/, and the build of slhdsa each target gets.
+job_tests() {
+  (cd verify && cargo test --release --locked)
+  python3 - <<'PY'
 import re, subprocess
 from pathlib import Path
 locked = dict(re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', Path("rust/Cargo.lock").read_text()))
@@ -57,30 +52,68 @@ for target, wanted in (("x86_64-unknown-linux-gnu", "hw-sha2,platform-sha2"), ("
             raise SystemExit(f"{target}: {name} {version} is not the proved {locked.get(name)}")
     print(f"{target}: compiles; slhdsa with [{wanted}]; dependencies at the proved versions")
 PY
+}
+if [ "${1:-}" = --job ] && [ "$#" -eq 2 ]; then
+  "job_$2"
+  exit 0
+fi
+[ "$#" -eq 0 ] || { echo "usage: scripts/check-verify.sh" >&2; exit 2; }
 
-step "2. Lean: the proofs build"
-quiet lean sh -c 'cd lean-hw && lake build Slhdsa X86platform.Public'
-echo "lean-hw: Slhdsa and X86platform.Public built"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+logs=${CHECK_LOGS:-$scratch/logs}
+bound="$scratch/bound"
+: > "$bound"
+export KERNEL_SCOPE=sha2 BOUND_TRANSLATIONS="$bound"
+step() { printf '\n== %s\n' "$1"; }
+# The Lean build directories, which nothing may write while the checks of step 2 run.
+frozen="--frozen lean/.lake/build --frozen lean-hw/.lake/build --frozen .tools/aeneas/backends/lean/.lake/build"
 
-step "3. x86-64 and AArch64: each SHA-2 kernel against a fresh translation"
-quiet kernels env BOUND_TRANSLATIONS="$bound" KERNEL_SCOPE=sha2 ./scripts/check-platform-proof.sh
-echo "$(sort -u "$bound" | wc -l | tr -d ' ') translations compared, $(grep -c "depends on axioms: \[propext, Classical.choice, Quot.sound\]" "$scratch/kernels.log") theorems on standard axioms"
+step "1. Lean: the proofs build"
+# Everything a check below imports. Lake does not stop two builds from compiling
+# the same module at once, so the checks must find nothing left to build:
+# scripts/parallel.py --frozen fails the run if one of them built anything.
+kernels_lean=$(./scripts/check-platform-proof.sh --modules lean)
+kernels_hw=$(./scripts/check-platform-proof.sh --modules lean-hw)
+{
+  (cd lean && lake build $kernels_lean) &&
+  (cd lean-hw && lake build Slhdsa X86platform.Public Rcni.Top Rcavx.Top X86stream.Top Segmented.Instances \
+     Segmentedapi.Top Keccakasm.ReleaseWitness Slhdsa.Proofs.Hw.Wrappers Slhdsa.Proofs.Hw512.Wrappers Paired.Wrappers \
+     $kernels_hw)
+} > "$scratch/lean.log" 2>&1 || { tail -40 "$scratch/lean.log"; echo "FAILED: the Lean build"; exit 1; }
+echo "lean and lean-hw: every module the checks import is built"
 
-step "4. x86-64: the RustCrypto compression functions it falls back to, and the message digest"
-# Each of these compares the stored translation named after it with a fresh one
-# for x86_64-unknown-linux-gnu, and stops if they differ.
-quiet shani python3 scripts/check-rustcrypto-shani.py;                   echo "Rcni $x86" >> "$bound"
-quiet avx2 python3 scripts/check-rustcrypto-avx2.py;                     echo "Rcavx $x86" >> "$bound"
-quiet dispatch python3 scripts/check-x86-sha-dispatch.py --target "$x86"; echo "Rcdispatch $x86" >> "$bound"
-quiet continued ./scripts/check-segmented-continuation.py;               echo "Segmented $x86" >> "$bound"
-quiet digest ./scripts/check-segmented-api-proof.py;                     echo "Segmentedapi $x86" >> "$bound"
-echo "Rcni, Rcavx, Rcdispatch, Segmented, Segmentedapi compared"
+step "2. the checks, at the same time"
+# binding      both targets: the six verify theorems against a fresh translation, and what
+#              they rest on (verify/proof/<target>.txt)
+# kernel-*     x86-64 and AArch64: each SHA-2 kernel against a fresh translation
+# Rcni ... Segmentedapi
+#              x86-64: the RustCrypto compression functions it falls back to, and the
+#              message digest. Each compares the stored translation named after it with
+#              a fresh one for x86_64-unknown-linux-gnu, and stops if they differ.
+# tests        verify/: the NIST vectors, and the build of slhdsa each target gets
+# wrappers     AArch64: the hand-written model of the wrappers, on the cases recorded
+#              from a processor
+# The slow ones are listed first so that they start first.
+{
+  printf 'binding\tpython3 scripts/check-verify-binding.py --needs "%s"\n' "$scratch/needs"
+  for name in $(./scripts/check-platform-proof.sh --list); do
+    printf 'kernel-%s\tsh scripts/check-platform-proof.sh --job %s\n' "$name" "$name"
+  done
+  printf 'Rcni\tpython3 scripts/check-rustcrypto-shani.py && echo "Rcni %s" >> "%s"\n' "$x86" "$bound"
+  printf 'Rcavx\tpython3 scripts/check-rustcrypto-avx2.py && echo "Rcavx %s" >> "%s"\n' "$x86" "$bound"
+  printf 'Rcdispatch\tpython3 scripts/check-x86-sha-dispatch.py --target %s && echo "Rcdispatch %s" >> "%s"\n' "$x86" "$x86" "$bound"
+  printf 'Segmented\t./scripts/check-segmented-continuation.py && echo "Segmented %s" >> "%s"\n' "$x86" "$bound"
+  printf 'Segmentedapi\t./scripts/check-segmented-api-proof.py && echo "Segmentedapi %s" >> "%s"\n' "$x86" "$bound"
+  printf 'tests\tsh scripts/check-verify.sh --job tests\n'
+  printf 'wrappers\tcd lean-hw && lake env lean --run ArmTest.lean ../vectors/arm-wrappers.txt\n'
+} | python3 scripts/parallel.py $frozen "$logs"
 
-step "5. both targets: the six verify theorems against a fresh translation, and what they rest on"
-python3 scripts/check-verify-binding.py --bound "$bound"
-
-step "6. AArch64: the hand-written model of the wrappers, on the cases recorded from a processor"
-quiet wrappers sh -c 'cd lean-hw && lake build Keccakasm.ReleaseWitness Slhdsa.Proofs.Hw.Wrappers Slhdsa.Proofs.Hw512.Wrappers Paired.Wrappers && lake env lean --run ArmTest.lean ../vectors/arm-wrappers.txt'
-tail -1 "$scratch/wrappers.log"
+step "3. what the checks covered"
+grep "test result\|compiles;" "$logs/tests.log"
+echo "$(sort -u "$bound" | wc -l | tr -d ' ') translations compared with fresh ones, $(cat "$logs"/kernel-*.log | grep -c "^'.*' depends on axioms: \[propext, Classical.choice, Quot.sound\]$") kernel theorems on the standard axioms"
+grep -E "^[a-z0-9_]+-unknown-linux-gnu: " "$logs/binding.log"
+python3 scripts/check-verify-binding.py --covered "$scratch/needs" --bound "$bound"
+tail -1 "$logs/wrappers.log"
 
 printf '\nverify: all checks passed. What is trusted: verify/proof/*.txt\n'
